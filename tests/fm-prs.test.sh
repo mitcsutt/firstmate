@@ -147,6 +147,18 @@ test_review_source_and_mine() {
   pass "review and mine read the search results"
 }
 
+test_combined_sources_dedupe() {
+  local out
+  printf 'pr=https://github.com/o/r/pull/1\n' > "$HOME_DIR/state/task-a.meta"
+  out=$(FM_TEST_SEARCH="1 10" prs mine review fleet o/r#1 --json) || fail "combined exited non-zero"
+  assert_equals "mine review fleet explicit" "$(field .source "$out")" "source lists the words"
+  assert_equals 2 "$(field '.prs | length' "$out")" "deduplicated"
+  assert_equals "explicit,fleet,mine,review" "$(field '.prs[] | select(.number==1) | .sources | sort | join(",")' "$out")" "PR 1 sources"
+  assert_equals "mine,review" "$(field '.prs[] | select(.number==10) | .sources | sort | join(",")' "$out")" "PR 10 sources"
+  rm -f "$HOME_DIR/state/task-a.meta"
+  pass "source words combine, deduplicate, and each row lists every source"
+}
+
 test_fleet_owner_from_meta_and_secondmate() {
   local out sm="$TMP_ROOT/sm-home"
   mkdir -p "$sm/state"
@@ -213,6 +225,6 @@ test_help_and_usage() {
 
 fm_test_run test_rerequest_needed test_rerequest_not_needed test_lanes_and_contract \
   test_unknown_retried_once_never_clean test_merged_explicit_ref_is_later \
-  test_review_source_and_mine test_fleet_owner_from_meta_and_secondmate \
+  test_review_source_and_mine test_combined_sources_dedupe test_fleet_owner_from_meta_and_secondmate \
   test_owner_does_not_hide_rerequest test_lane_filter_toon_and_write \
   test_errors_continue_and_exit_nonzero test_batched_calls test_help_and_usage

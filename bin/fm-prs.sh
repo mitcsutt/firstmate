@@ -7,8 +7,8 @@
 # calls. A PR whose mergeability GitHub has not computed (UNKNOWN) is re-read
 # once and, if still unknown, reported as sync=unknown, never as clean.
 #
-# Usage: fm-prs.sh mine|review|fleet [options]
-#        fm-prs.sh <pr-url|owner/repo#N>... [options]
+# Usage: fm-prs.sh mine|review|fleet|<pr-url|owner/repo#N>... [options]
+#   source words and explicit refs may be combined in one call
 #   mine     open PRs authored by the gh user
 #   review   open PRs with a review requested from the gh user directly
 #   fleet    every pr= recorded in this home's state/*.meta plus each home
@@ -45,7 +45,11 @@
 #     "rerequest_needed":[logins],"threads_open":int,"reply_needed":int,
 #     "assignees":[logins],"owner":"<firstmate task id>"|null,"why":"...",
 #     "checked_at":ISO8601,
-#     "repo":"owner/repo","number":int}]}      # repo and number are extras
+#     "repo":"owner/repo","number":int,         # repo and number are extras
+#     "sources":["mine"|"review"|"fleet"|"explicit"]}]}
+# Source words combine in one call (fm-prs.sh mine review fleet --write PATH);
+# a PR found by several is listed once with every source in "sources", and the
+# top-level "source" lists the words given, space-separated.
 # required and codeowner_missing are null when the branch rule is unreadable.
 # reply_needed counts open threads whose last comment is not by the PR author;
 # thread counts cover the first 100 threads. Sorted yours, theirs, later; oldest
@@ -63,7 +67,7 @@ die() {
   exit 2
 }
 
-MODE='' LANE='' JSON=0 WRITE='' REFS=()
+MODES=() LANE='' JSON=0 WRITE='' REFS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --help | -h) usage; exit 0 ;;
@@ -71,14 +75,15 @@ while [ $# -gt 0 ]; do
     --lane) [ $# -ge 2 ] || die "--lane needs yours|theirs|later"; LANE=$2; shift ;;
     --write) [ $# -ge 2 ] || die "--write needs a path"; WRITE=$2; shift ;;
     --*) die "unknown option: $1" ;;
-    mine | review | fleet) [ -z "$MODE" ] && [ ${#REFS[@]} -eq 0 ] || die "give one source"; MODE=$1 ;;
-    *) [ -z "$MODE" ] || die "give one source"; REFS+=("$1") ;;
+    mine | review | fleet) MODES+=("$1") ;;
+    *) REFS+=("$1") ;;
   esac
   shift
 done
-[ -n "$MODE" ] || [ ${#REFS[@]} -gt 0 ] || die "usage: fm-prs.sh mine|review|fleet|<pr-url|owner/repo#N>... [--lane L] [--json] [--write PATH]"
+[ ${#MODES[@]} -gt 0 ] || [ ${#REFS[@]} -gt 0 ] || die "usage: fm-prs.sh mine|review|fleet|<pr-url|owner/repo#N>... [--lane L] [--json] [--write PATH]"
 case "$LANE" in '' | yours | theirs | later) ;; *) die "--lane must be yours, theirs or later" ;; esac
-[ -n "$MODE" ] || MODE=refs
+[ ${#REFS[@]} -eq 0 ] || MODES+=(explicit)
+SOURCE="${MODES[*]}"
 command -v gh >/dev/null 2>&1 || die "gh is required"
 command -v jq >/dev/null 2>&1 || die "jq is required"
 
@@ -190,21 +195,27 @@ read_lines() {  # <var> : fill array from stdin
   return 0
 }
 
-case "$MODE" in
-  mine) NODES=$(fetch_search 'is:pr is:open archived:false author:@me') ;;
-  review) NODES=$(fetch_search 'is:pr is:open archived:false user-review-requested:@me') ;;
-  fleet)
-    if [ ${#FLEET_REFS[@]} -gt 0 ]; then
-      NODES=$(fetch_refs "${FLEET_REFS[@]}")
-    else NODES=''; fi
-    NODES=$(printf '%s\n' "$NODES" | jq -c 'select(.state == "OPEN")' 2>/dev/null || true)
-    ;;
-  refs)
-    read_lines NORM < <(parse_refs "${REFS[@]}")
-    if [ ${#NORM[@]} -gt 0 ]; then NODES=$(fetch_refs "${NORM[@]}"); else NODES=''; fi
-    ;;
-esac
-NODES=$(printf '%s\n' "$NODES" | jq -sc '.')
+ALL=''
+for m in "${MODES[@]}"; do
+  case "$m" in
+    mine) part=$(fetch_search 'is:pr is:open archived:false author:@me') ;;
+    review) part=$(fetch_search 'is:pr is:open archived:false user-review-requested:@me') ;;
+    fleet)
+      part=''
+      if [ ${#FLEET_REFS[@]} -gt 0 ]; then
+        part=$(fetch_refs "${FLEET_REFS[@]}" | jq -c 'select(.state == "OPEN")' 2>/dev/null || true)
+      fi
+      ;;
+    explicit)
+      read_lines NORM < <(parse_refs "${REFS[@]}")
+      part=''
+      if [ ${#NORM[@]} -gt 0 ]; then part=$(fetch_refs "${NORM[@]}"); fi
+      ;;
+  esac
+  [ -z "$part" ] || ALL+=$(printf '%s\n' "$part" | jq -c --arg s "$m" '. + {sources: [$s]}')$'\n'
+done
+NODES=$(printf '%s' "$ALL" | jq -sc 'group_by(.url) | map(.[0] + {sources: (map(.sources[]) | unique_by(.))})')
+
 
 # UNKNOWN mergeability is re-read once, then shown as unknown.
 read_lines UNKNOWN < <(printf '%s' "$NODES" | jq -r '.[] | select(.state == "OPEN" and (.mergeable == "UNKNOWN" or .mergeStateStatus == "UNKNOWN")) | "\(.repository.nameWithOwner)#\(.number)"')
@@ -225,7 +236,7 @@ def sync:
   elif .mergeStateStatus == "CLEAN" or .mergeStateStatus == "HAS_HOOKS" then "clean"
   elif .mergeStateStatus == "UNSTABLE" then "unstable"
   else "unknown" end;
-def row($source):
+def row:
   . as $p
   | ($p.author.login // "ghost") as $author
   | ($p.commits.nodes[0].commit.statusCheckRollup // {}) as $ro
@@ -257,7 +268,7 @@ def row($source):
   | (days($p.updatedAt)) as $idle
   | ($p.repository.nameWithOwner) as $repo
   | (if $p.state != "OPEN" then ["later", ($p.state | ascii_downcase)]
-     elif $source == "review" then ["yours", "review requested from you (\($author))"]
+     elif ($p.sources | index("review")) != null then ["yours", "review requested from you (\($author))"]
      elif ($rerequest | length) > 0 then ["yours", "changes requested by \($rerequest | join(", ")); fix pushed, reviewer not re-requested"]
      elif $owner != null then ["theirs", "worker \($owner) owns it"]
      elif $review == "changes" and ($crlogins | length) > 0 and ($crlogins | all(. as $l | $reqlogins | index($l))) then
@@ -281,13 +292,13 @@ def row($source):
                                      elif $rule.requiresCodeOwnerReviews then $coPending else false end)},
      rerequest_needed: $rerequest, threads_open: ($open | length), reply_needed: $reply,
      assignees: [($p.assignees.nodes // [])[].login], owner: $owner, why: $lane[1], checked_at: $now,
-     repo: $repo, number: $p.number};
-map(row($source))
+     repo: $repo, number: $p.number, sources: $p.sources};
+map(row)
 | sort_by([(if .lane == "yours" then 0 elif .lane == "theirs" then 1 else 2 end), -.age_days])'
 
-ROWS=$(printf '%s' "$NODES" | jq -c --arg now "$NOW" --arg source "$MODE" --argjson owners "$OWNERS" "$ENRICH") \
+ROWS=$(printf '%s' "$NODES" | jq -c --arg now "$NOW" --argjson owners "$OWNERS" "$ENRICH") \
   || { printf 'fm-prs: unreadable response\n' >&2; exit 1; }
-DOC=$(jq -nc --arg now "$NOW" --arg source "$MODE" --argjson prs "$ROWS" '{schema: "fm-prs.v1", generated_at: $now, source: $source, prs: $prs}')
+DOC=$(jq -nc --arg now "$NOW" --arg source "$SOURCE" --argjson prs "$ROWS" '{schema: "fm-prs.v1", generated_at: $now, source: $source, prs: $prs}')
 
 if [ -n "$WRITE" ]; then
   mkdir -p "$(dirname "$WRITE")"
