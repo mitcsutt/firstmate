@@ -19,6 +19,8 @@
 #                 "RECORD_HYGIENE: <record inconsistency found in this home>"
 #                 (only with config/record-hygiene present),
 #                 "BACKLOG_RECONCILE: code-root <file> is not this home's <file>; ...",
+#                 "PROVIDER_MISMATCH: <surface> carries CLAUDE_CODE_USE_<X>=<v> but firstmate runs on <its provider>; <remediation>"
+#                 (primary home only; bin/fm-provider-check.sh owns the check and runs on demand),
 #                 "TANGLE: <remediation>",
 #                 "SECONDMATE_SYNC: secondmate <id>: skipped: <reason>",
 #                 "NUDGE_SECONDMATES: secondmate <id>: send failed: <reason>",
@@ -1793,6 +1795,9 @@ if network_phase; then
 fi
 local_phase && detect_local_config
 local_phase && [ -e "$CONFIG/record-hygiene" ] && record_hygiene_report
+if local_phase && [ ! -e "$FM_HOME/.fm-secondmate-home" ] && [ -x "$SCRIPT_DIR/fm-provider-check.sh" ]; then
+  "$SCRIPT_DIR/fm-provider-check.sh" 2>/dev/null || true
+fi
 
 if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
   # secondmate_sync consumes SECONDMATE_RESPAWNED_IDS from the liveness sweep, so
