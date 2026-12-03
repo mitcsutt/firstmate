@@ -7767,8 +7767,25 @@ if [ -n "$WORKER_ACCOUNT" ]; then
     LAUNCH="PI_CODING_AGENT_DIR=$(shell_quote "$WORKER_ACCOUNT_ROOT") $LAUNCH"
     ;;
   esac
-elif [ "$HARNESS" = claude ] && [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
-  LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
+elif [ "$HARNESS" = claude ]; then
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
+    LAUNCH="CLAUDE_CONFIG_DIR=$(shell_quote "$CLAUDE_CONFIG_DIR") $LAUNCH"
+  fi
+  # The pane daemon's environment is whatever its starting process had, so an
+  # unpinned worker would inherit a provider switch firstmate itself no longer
+  # runs on. Mirror firstmate's own provider: set each switch it has, unset the
+  # rest, so a worker always spends the same provider as the firstmate that
+  # launched it.
+  PROVIDER_PREFIX="env"
+  PROVIDER_SET=""
+  for PROVIDER_VAR in $FM_WORKER_ACCOUNT_CLAUDE_PROVIDER_SWITCHES; do
+    if [ -n "${!PROVIDER_VAR:-}" ]; then
+      PROVIDER_SET="$PROVIDER_SET $PROVIDER_VAR=$(shell_quote "${!PROVIDER_VAR}")"
+    else
+      PROVIDER_PREFIX="$PROVIDER_PREFIX -u $PROVIDER_VAR"
+    fi
+  done
+  LAUNCH="$PROVIDER_PREFIX$PROVIDER_SET $LAUNCH"
 fi
 # Like CLAUDE_CONFIG_DIR above, FM_HOME cannot be left to pane inheritance:
 # every worker gets its home explicitly, or its bin/*.sh scripts fall back to

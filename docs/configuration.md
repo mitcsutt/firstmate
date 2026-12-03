@@ -1854,6 +1854,7 @@ Each relaunch installs a fresh worker extension with the home's current list, so
 
 A home that mixes accounts for one runner, such as a work login and a personal one, can pin the account its own Claude and Pi workers launch on.
 The pin is opt-in: without a home-wide or per-secondmate pin, pane-backed Claude launches keep receiving firstmate's own `CLAUDE_CONFIG_DIR` when it is set.
+They also mirror firstmate's own provider switches, such as `CLAUDE_CODE_USE_BEDROCK`: each switch firstmate has is set on the launch and each one it lacks is unset, so a worker never inherits a provider from the long-lived pane daemon's environment that firstmate itself does not run on.
 Unpinned Pi launches use the destination pane's ambient account.
 
 Both files are local and gitignored.
