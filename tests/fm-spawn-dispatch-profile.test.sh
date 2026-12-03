@@ -2142,7 +2142,7 @@ test_claude_forwards_firstmate_config_dir_when_set() {
   status=$?
   expect_code 0 "$status" "claude spawn with CLAUDE_CONFIG_DIR set should succeed"
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
-  assert_contains "$launch" "CLAUDE_CONFIG_DIR='$CASE_DIR/claude-work' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions $(claude_worker_add_dirs "$HOME_DIR" "$id")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}'" \
+  assert_contains "$launch" "env -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY -u CLAUDE_CODE_USE_ANTHROPIC_AWS -u CLAUDE_CODE_USE_MANTLE CLAUDE_CONFIG_DIR='$CASE_DIR/claude-work' env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude --dangerously-skip-permissions $(claude_worker_add_dirs "$HOME_DIR" "$id")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}'" \
     "claude launch did not forward firstmate's CLAUDE_CONFIG_DIR to the crewmate pane"
   pass "claude forwards firstmate's CLAUDE_CONFIG_DIR so the crewmate uses the same credential store"
 }
@@ -2205,6 +2205,56 @@ test_claude_omits_config_dir_prefix_when_unset() {
   assert_not_contains "$launch" "CLAUDE_CONFIG_DIR=" \
     "claude launch must not add a config-dir prefix when firstmate has no CLAUDE_CONFIG_DIR set"
   pass "claude omits the config-dir prefix when firstmate runs with the single-store default"
+}
+
+# Runs the recorded launch in a destination pane whose environment carries
+# $2 for CLAUDE_CODE_USE_BEDROCK (empty for unset), and prints what the worker saw.
+claude_provider_seen_in_pane() {
+  local launch=$1 pane_value=$2 seen="$CASE_DIR/provider-seen"
+  cat > "$FAKEBIN_DIR/claude" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${CLAUDE_CODE_USE_BEDROCK-unset}" > "$FM_PROVIDER_SEEN"
+SH
+  chmod +x "$FAKEBIN_DIR/claude"
+  if [ -n "$pane_value" ]; then
+    FM_PROVIDER_SEEN="$seen" CLAUDE_CODE_USE_BEDROCK="$pane_value" PATH="$FAKEBIN_DIR:$PATH" \
+      bash -c "$launch" || fail "the destination-pane launch command failed"
+  else
+    (unset CLAUDE_CODE_USE_BEDROCK
+      FM_PROVIDER_SEEN="$seen" PATH="$FAKEBIN_DIR:$PATH" bash -c "$launch") ||
+      fail "the destination-pane launch command failed"
+  fi
+  cat "$seen"
+}
+
+test_claude_worker_drops_pane_provider_firstmate_lacks() {
+  local rec id out status launch
+  id=profile-claude-provider-off-z18c
+  rec=$(make_spawn_case profile-claude-provider-off claude "$id")
+  read_case_record "$rec"
+  out=$(unset CLAUDE_CODE_USE_BEDROCK
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn without a provider switch should succeed"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  [ "$(claude_provider_seen_in_pane "$launch" 1)" = unset ] ||
+    fail "a worker inherited the pane's Bedrock switch that firstmate does not run on"
+  pass "a claude worker drops a provider switch firstmate itself does not run on"
+}
+
+test_claude_worker_mirrors_firstmate_provider() {
+  local rec id out status launch
+  id=profile-claude-provider-on-z18d
+  rec=$(make_spawn_case profile-claude-provider-on claude "$id")
+  read_case_record "$rec"
+  out=$(CLAUDE_CODE_USE_BEDROCK=1 \
+    run_ship_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$LAUNCH_LOG" "$id" "$PROJ_DIR")
+  status=$?
+  expect_code 0 "$status" "claude spawn with a provider switch should succeed"
+  launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
+  [ "$(claude_provider_seen_in_pane "$launch" "")" = 1 ] ||
+    fail "a worker did not receive firstmate's own Bedrock switch"
+  pass "a claude worker runs on firstmate's own provider switch"
 }
 
 test_non_claude_harness_ignores_config_dir() {
@@ -2756,7 +2806,7 @@ claude_expected_launch() {  # <launch> <home> <id> <permission-flag>
   [ "$(printf '%s' "$doorbell" | "$ROOT/bin/fm-operational-input.sh" doorbell-kind)" = launch-brief ] \
     || doorbell="not a launch-brief doorbell"
   quoted="'$(printf '%s' "$doorbell" | sed "s/'/'\\\\''/g")'"
-  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")export FM_HOME='$2'; env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
+  printf '%s' "export COMPACT_ADVISER_DISABLE=1; $(task_inbox_export "$2" "$3")$(fm_test_launch_git_prefix "$1")export FM_HOME='$2'; env -u CLAUDE_CODE_USE_BEDROCK -u CLAUDE_CODE_USE_VERTEX -u CLAUDE_CODE_USE_FOUNDRY -u CLAUDE_CODE_USE_ANTHROPIC_AWS -u CLAUDE_CODE_USE_MANTLE env -u CURSOR_AGENT -u CURSOR_INVOKED_AS -u GEMINI_CLI CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false CLAUDE_CODE_SEND_FEEDBACK=0 claude $4 $(claude_worker_add_dirs "$2" "$3")--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false}}' $CLAUDE_CONTROL_CHANNEL_FLAG $quoted"
 }
 
 test_claude_permission_mode_absent_defaults_to_bypass() {
@@ -3098,6 +3148,8 @@ test_claude_forwards_firstmate_config_dir_when_set
 test_lavish_server_address_is_exported_to_worker_launch
 test_lavish_absent_config_preserves_destination_ambient
 test_claude_omits_config_dir_prefix_when_unset
+test_claude_worker_drops_pane_provider_firstmate_lacks
+test_claude_worker_mirrors_firstmate_provider
 test_claude_permission_mode_absent_defaults_to_bypass
 test_claude_permission_mode_auto_opts_into_model_reviewed_launch
 test_claude_permission_mode_bypass_swaps_only_the_permission_flag
