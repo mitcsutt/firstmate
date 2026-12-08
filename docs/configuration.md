@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), and [Calm preference](#calm-preference-configcalm) |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and the [captain surface](#captain-surface-configcaptain-surface) for asks |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -201,6 +201,42 @@ The file's contents are trimmed of surrounding whitespace, so `spaceship` with o
 The extension reads this file at load and re-reads it on every `session_start`, so a mid-session change takes effect at the next session rather than mid-run.
 [`calm.md`](calm.md#spaceship-variant-configcalm-ship) owns what each presentation renders and how long it stays on screen.
 This file is local to each Firstmate home and is not part of secondmate inherited configuration.
+
+## Captain surface (config/captain-surface)
+
+The optional local, gitignored `config/captain-surface` file chooses where the main home shows the asks waiting on the captain.
+`bin/fm-dashboard.sh surface` is its one reader, and the captain-asks skill and session start both use it.
+`FM_CAPTAIN_SURFACE` overrides the file for one session or a test.
+
+### Values and default
+
+| Value or file state | Result |
+| --- | --- |
+| `lavish` | The captain-asks skill keeps its Lavish asks page, and nothing new runs. |
+| `dashboard` | The firstmate dashboard is the asks surface: firstmate writes ask records with `bin/fm-ask.sh`, and a local page shows them live, one at a time or all together, and sends each answer to firstmate after a few seconds in which it can be undone. While the server is unreachable the page keeps answers and sends them when it is back. The page also has a Backlog tab, whose "Start now" sends a queued item to firstmate the same way, once per item, with a nudge when firstmate has not picked it up, and a Done tab of recently finished work with its links. An absolute local path the page shows, in an ask, a backlog item or a finished job's report, shows as its file name and opens in the default app for that file type; the server opens only paths that exist and that the page itself shows. |
+| Absent, unreadable, or unrecognized | Defaults to `lavish`. |
+
+A secondmate home always resolves to `lavish`, because the captain talks only to the main home.
+The file is not part of secondmate inherited configuration.
+
+### Switching
+
+To switch on, write `dashboard` to `config/captain-surface`, then run `bin/fm-dashboard.sh ensure` or start a new session.
+`bin/fm-dashboard.sh open` then opens the page.
+To switch off, write `lavish` to the file or delete it, then run `bin/fm-dashboard.sh ensure` to stop the server.
+Every full locked session start runs `bin/fm-dashboard.sh ensure` in the background, so the server follows the file without another step.
+The captain-asks skill carries the open asks across at its next ask, in either direction.
+The terminal stays a full answering channel alongside the page.
+
+### Dashboard settings
+
+| File | Effect |
+| --- | --- |
+| `config/dashboard-port` | The local port, default 4390; `FM_DASHBOARD_PORT` overrides it. |
+| `config/dashboard-alerts` | `off` silences the desktop alert for each new question. |
+| `config/dashboard-github` | `off` stops the Done tab reading your merged PRs from GitHub (`gh`); `FM_DASHBOARD_GITHUB` overrides it. |
+
+`bin/fm-dashboard.sh --help` owns the commands, and `bin/fm-dashboard.mjs` owns the page's HTTP surface.
 
 ## Pi bash timeout cap
 

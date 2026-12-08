@@ -1,0 +1,645 @@
+#!/usr/bin/env bash
+# Tests for the firstmate dashboard (bin/fm-dashboard.sh and its server,
+# bin/fm-dashboard.mjs): lifecycle, the state API and its host check, live
+# server-sent events, desktop alerts, answers from the page, bringing a snoozed
+# ask back, start requests and nudges, plain backlog fields, the done feed,
+# opening files the page shows, and the captain surface switch.
+set -u
+
+# shellcheck source=tests/lib.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+command -v curl >/dev/null 2>&1 || { echo "skip: curl not found"; exit 0; }
+
+DASH="$ROOT/bin/fm-dashboard.sh"
+ASK="$ROOT/bin/fm-ask.sh"
+TMP_ROOT=$(fm_test_tmproot fm-dashboard)
+TASKS_AXI_BIN=$(command -v tasks-axi || true)
+STARTED="$TMP_ROOT/.started"
+: > "$STARTED"
+
+stop_all() {
+  local home
+  if [ -f "$STARTED" ]; then
+    while IFS= read -r home; do
+      [ -n "$home" ] && dash "$home" stop >/dev/null 2>&1
+    done < "$STARTED"
+  fi
+  fm_test_cleanup
+}
+trap stop_all EXIT
+
+# shellcheck source=tests/captain-hold-helpers.sh
+. "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
+
+add_notifier() {  # <home>
+  local home=$1
+  cat > "$home/notifier" <<EOF
+#!/bin/sh
+printf '%s|%s|%s\n' "\$1" "\$2" "\$3" >> "$home/notified"
+EOF
+  chmod +x "$home/notifier"
+}
+
+dash_home() {  # <name>
+  local home="$TMP_ROOT/$1"
+  mkdir -p "$home/state" "$home/config" "$home/data"
+  add_notifier "$home"
+  printf '%s\n' "$home"
+}
+
+dash() {  # <home> <args...>
+  local home=$1
+  shift
+  PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_DATA_OVERRIDE="$home/data" \
+    FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
+    FM_DASHBOARD_PORT=0 FM_DASHBOARD_GITHUB=off FM_DASHBOARD_NOTIFIER="$home/notifier" "$DASH" "$@"
+}
+
+ask() {  # <home> <args...>
+  local home=$1
+  shift
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
+}
+
+start() {  # <home>; prints the URL
+  printf '%s\n' "$1" >> "$STARTED"
+  dash "$1" start
+}
+
+wait_for() {  # <command...>; up to 8 s
+  local i
+  for ((i = 0; i < 80; i++)); do
+    "$@" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+file_has() {  # <file> <text>
+  [ -f "$1" ] && grep -qF -- "$2" "$1"
+}
+
+state_has() {  # <url> <text>
+  curl -sf "${1}api/state" | grep -qF -- "$2"
+}
+
+test_lifecycle_start_status_url_stop() {
+  local home url again out rc
+  home=$(dash_home life)
+  out=$(dash "$home" status)
+  rc=$?
+  expect_code 3 "$rc" "status before start"
+  assert_equals stopped "$out" "status says stopped"
+  url=$(start "$home") || fail "start: $url"
+  case "$url" in http://127.0.0.1:[1-9]*/) ;; *) fail "start printed a local URL, got: $url" ;; esac
+  again=$(dash "$home" start) || fail "second start"
+  assert_equals "$url" "$again" "a second start reuses the running server"
+  out=$(dash "$home" status) || fail "status while running"
+  assert_contains "$out" "running $url pid " "status names the URL and pid"
+  assert_equals "$url" "$(dash "$home" url)" "url prints the running URL"
+  assert_equals "$url" "$(jq -r .url "$home/state/dashboard/server.json")" "server.json records the URL"
+  assert_equals stopped "$(dash "$home" stop)" "stop"
+  [ ! -e "$home/state/dashboard/server.json" ] || fail "stop removes server.json"
+  dash "$home" status >/dev/null
+  rc=$?
+  expect_code 3 "$rc" "status after stop"
+  dash "$home" url >/dev/null 2>&1
+  rc=$?
+  expect_code 1 "$rc" "url refuses while stopped"
+  pass "lifecycle: start, status, url and stop"
+}
+
+test_state_api_serves_records_holds_and_refuses_foreign_hosts() {
+  local home url body code headers
+  home=$(dash_home api)
+  ask "$home" add --title "Merge web 1234?" --option "Merge" --option "Wait" --recommend 1 >/dev/null || fail "add Q1"
+  ask "$home" add --title "Settled already" >/dev/null || fail "add Q2"
+  ask "$home" close Q2 --outcome "Merged" >/dev/null || fail "close Q2"
+  cat > "$home/state/captain-view.json" <<'EOF'
+{"schema":"fm-captain-view.v1","cards":[
+ {"key":"(main)/infra-5678","state":"waiting-on","waiting_on":"Carol","title":"acme-infra 5678","reason":"approved, waiting on Carol","asked":"2026-12-08T00:00:00Z"},
+ {"key":"(main)/other","state":"needs-you","waiting_on":null,"title":"Not a wait","reason":"x","asked":null}]}
+EOF
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals fm-dashboard-state.v1 "$(jq -r .schema <<<"$body")" "state schema"
+  assert_equals "Q1 Q2" "$(jq -r '[.asks[].id] | join(" ")' <<<"$body")" "open asks and asks closed today"
+  assert_equals "Merged" "$(jq -r '.asks[] | select(.id == "Q2") | .outcome' <<<"$body")" "closed ask keeps its outcome"
+  assert_equals "Carol" "$(jq -r '.waiting_holds | map(.waiting_on) | join(",")' <<<"$body")" "only waiting-on holds are listed"
+  headers=$(curl -s -D - -o /dev/null "$url") || fail "GET /"
+  assert_contains "$headers" "Content-Security-Policy: default-src 'self'" "the page carries its CSP"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "${url}api/state")
+  assert_equals 403 "$code" "a foreign Host is refused"
+  code=$(curl -s -o /dev/null -w '%{http_code}' "${url}app.js")
+  assert_equals 200 "$code" "the page script is served"
+  code=$(curl -s --path-as-is -o /dev/null -w '%{http_code}' "${url}../fm-ask.mjs")
+  assert_equals 404 "$code" "nothing outside the page files is served"
+  pass "state API serves records and holds and refuses foreign hosts"
+}
+
+test_events_push_a_new_ask_live() {
+  local home url out pid
+  home=$(dash_home sse)
+  url=$(start "$home") || fail "start: $url"
+  out="$home/events.out"
+  curl -sN --max-time 15 "${url}api/events" > "$out" 2>/dev/null &
+  pid=$!
+  wait_for file_has "$out" "event: state" || { kill "$pid" 2>/dev/null; fail "the stream opens with a state event"; }
+  ask "$home" add --title "Fresh question for the stream" >/dev/null || fail "add"
+  wait_for file_has "$out" "Fresh question for the stream" || { kill "$pid" 2>/dev/null; fail "a new ask reaches the open stream"; }
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  pass "events push a new ask to an open page"
+}
+
+test_alerts_fire_for_new_questions_only() {
+  local home url
+  home=$(dash_home alerts)
+  ask "$home" add --title "Already here at start" >/dev/null || fail "add Q1"
+  url=$(start "$home") || fail "start: $url"
+  ask "$home" add --title "Brand new question" >/dev/null || fail "add Q2"
+  ask "$home" add --title "Just a wait" --kind wait --waiting-on Carol >/dev/null || fail "add Q3"
+  wait_for file_has "$home/notified" "Brand new question" || fail "a new question raises an alert"
+  assert_contains "$(cat "$home/notified")" "Firstmate: Q2 needs you|Brand new question|${url}#Q2" "the alert names the ask and links its card"
+  assert_not_contains "$(cat "$home/notified")" "Already here at start" "asks present at start are not re-announced"
+  assert_not_contains "$(cat "$home/notified")" "Just a wait" "waits never alert"
+  printf 'off\n' > "$home/config/dashboard-alerts"
+  ask "$home" add --title "Silenced question" >/dev/null || fail "add Q4"
+  wait_for state_has "$url" "Silenced question" || fail "Q4 reaches the state"
+  sleep 0.5
+  assert_not_contains "$(cat "$home/notified")" "Silenced question" "dashboard-alerts off silences alerts"
+  pass "alerts fire for new questions only"
+}
+
+POST_OUT="$TMP_ROOT/post.out"
+post() {  # <url> <json> [origin] [content-type]; prints the status code, body in $POST_OUT
+  curl -s -o "$POST_OUT" -w '%{http_code}' -H "Origin: ${3-${1%/}}" \
+    -H "Content-Type: ${4-application/json}" --data "$2" "${1}api/answer"
+}
+
+field() {  # <home> <id> <jq>
+  jq -r "$3" "$1/state/asks/$2.json"
+}
+
+note_of() {  # <home> <id>; the note body delivered for that ask
+  local nid
+  nid=$(field "$1" "$2" .answer.note_id)
+  cat "$1/state/inbox/$nid.note" "$1/state/inbox/handled/$nid.note" 2>/dev/null
+}
+
+test_page_answer_reaches_firstmate_and_is_recorded() {
+  local home url code
+  home=$(dash_home answer)
+  ask "$home" add --title "Merge web 1234?" --option "Merge now" --option "Wait for Bob" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Merge now","note":"ship it\nthen tell Alice"}')
+  assert_equals 200 "$code" "the answer is accepted: $(cat "$POST_OUT")"
+  assert_equals answered "$(field "$home" Q1 .status)" "the ask is answered"
+  assert_equals "dashboard announced dash-Q1-r1-answer" \
+    "$(field "$home" Q1 '[.answer.via, .answer.delivery, .answer.request_id] | join(" ")')" "the record names how it was sent"
+  assert_contains "$(note_of "$home" Q1)" \
+    "Captain answer from the dashboard [merge-web-1234] Q1 Merge web 1234?: Merge now | comment: ship it / then tell Alice" \
+    "firstmate gets the answer in one line"
+  [ -s "$home/state/.wake-queue" ] || fail "the answer wakes firstmate"
+  assert_equals false "$(curl -sf "${url}api/state" | jq -r '.asks[0].acknowledged')" "not yet acknowledged"
+  mkdir -p "$home/state/inbox/handled"
+  mv "$home/state/inbox/$(field "$home" Q1 .answer.note_id).note" "$home/state/inbox/handled/"
+  assert_equals true "$(curl -sf "${url}api/state" | jq -r '.asks[0].acknowledged')" "a handled note shows firstmate has it"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Merge now"}')
+  assert_equals 409 "$code" "an answered ask is not answered twice"
+  pass "a page answer reaches firstmate and is recorded"
+}
+
+test_answers_are_refused_when_unsafe_or_stale() {
+  local home url code
+  home=$(dash_home refuse)
+  ask "$home" add --title "Pick one" --option A --option B >/dev/null || fail "add Q1"
+  ask "$home" add --title "Carol reviews" --kind wait --waiting-on Carol >/dev/null || fail "add Q2"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"A"}' "")
+  assert_equals 403 "$code" "no Origin"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"A"}' "http://evil.example")
+  assert_equals 403 "$code" "a foreign Origin"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"A"}' "${url%/}" "text/plain")
+  assert_equals 415 "$code" "a non-JSON content type"
+  code=$(post "$url" '{"id":"Q1","revision":7,"action":"answer","choice":"A"}')
+  assert_equals 409 "$code" "a stale revision"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"C"}')
+  assert_equals 400 "$code" "an option the ask does not offer"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer"}')
+  assert_equals 400 "$code" "an empty answer"
+  code=$(post "$url" '{"id":"Q2","revision":1,"action":"answer","note":"ok"}')
+  assert_equals 409 "$code" "a wait on someone else"
+  code=$(post "$url" '{"id":"Q9","revision":1,"action":"answer","note":"ok"}')
+  assert_equals 404 "$code" "an unknown ask"
+  assert_equals open "$(field "$home" Q1 .status)" "nothing was recorded"
+  [ ! -d "$home/state/inbox" ] || [ -z "$(find "$home/state/inbox" -name '*.note')" ] || fail "nothing was sent to firstmate"
+  pass "answers are refused when unsafe or stale"
+}
+
+test_later_defers_and_drop_answers() {
+  local home url code until
+  home=$(dash_home later)
+  ask "$home" add --title "Cache cost follow-up" >/dev/null || fail "add Q1"
+  ask "$home" add --title "Rename the bucket" >/dev/null || fail "add Q2"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"later","until":"+2h","note":"after lunch"}')
+  assert_equals 200 "$code" "later is accepted: $(cat "$POST_OUT")"
+  assert_equals sleeping "$(field "$home" Q1 .status)" "later defers the ask"
+  until=$(field "$home" Q1 .until)
+  assert_contains "$(note_of "$home" Q1)" "Q1 Cache cost follow-up: Later, until $until | comment: after lunch" "firstmate learns it was deferred"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"later","until":"2001-01-01"}')
+  assert_equals 400 "$code" "a past time is refused"
+  code=$(post "$url" '{"id":"Q2","revision":1,"action":"drop"}')
+  assert_equals 200 "$code" "drop is accepted"
+  assert_equals "answered drop" "$(field "$home" Q2 '[.status, .answer.action] | join(" ")')" "drop answers the ask"
+  assert_contains "$(note_of "$home" Q2)" "Q2 Rename the bucket: Drop it, I'm not doing this" "firstmate learns it was dropped"
+  pass "later defers and drop answers"
+}
+
+test_held_ask_answers_through_the_hold_intake() {
+  local home url code
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "held ask answers through the hold intake # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home held)
+  add_notifier "$home"
+  run_captain "$home" hold pick-colour --title "Pick a colour" --reason "Which colour ships?" --repo sample >/dev/null \
+    || fail "hold"
+  [ "$(jq -r .counts.total "$home/state/captain-view.json")" = 1 ] || fail "the hold is open"
+  ask "$home" add --title "Pick a colour" --option Red --option Blue --task pick-colour >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Red","note":"the bright one"}')
+  assert_equals 200 "$code" "the held answer is accepted: $(cat "$POST_OUT")"
+  assert_contains "$(note_of "$home" Q1)" "Captain answered held task pick-colour from the dashboard (Q1)" "firstmate is woken about the held task"
+  assert_contains "$(note_of "$home" Q1)" "Red | comment: the bright one" "the note carries the answer"
+  assert_equals 0 "$(jq -r .counts.total "$home/state/captain-view.json")" "the intake resolved the hold"
+  pass "held ask answers through the hold intake"
+}
+
+post_work() {  # <url> <json> [origin]; prints the status code, body in $POST_OUT
+  curl -s -o "$POST_OUT" -w '%{http_code}' -H "Origin: ${3-${1%/}}" \
+    -H "Content-Type: application/json" --data "$2" "${1}api/work"
+}
+
+post_open() {  # <url> <json> [origin]; prints the status code, body in $POST_OUT
+  curl -s -o "$POST_OUT" -w '%{http_code}' -H "Origin: ${3-${1%/}}" \
+    -H "Content-Type: application/json" --data "$2" "${1}api/open"
+}
+
+test_local_paths_in_an_ask_open_in_their_default_app() {
+  local home url code script other
+  home=$(dash_home openfile)
+  script="$home/data/note-capture-test.md"
+  other="$home/data/secret.md"
+  printf 'steps\n' > "$script"
+  printf 'private\n' > "$other"
+  cat > "$home/opener" <<EOF
+#!/bin/sh
+printf '%s\n' "\$1" >> "$home/opened"
+EOF
+  chmod +x "$home/opener"
+  ask "$home" add --title "Install 0.8.0?" \
+    --context "Rollback commands are in the script: $script. Nothing is deleted." \
+    --option "Done" >/dev/null || fail "add"
+  ask "$home" add --title "Other" --context "See $other" >/dev/null || fail "add other"
+  url=$(FM_DASHBOARD_OPENER="$home/opener" start "$home") || fail "start: $url"
+  code=$(post_open "$url" "{\"id\":\"Q1\",\"path\":\"$script\"}" "http://evil.example")
+  assert_equals 403 "$code" "another origin cannot open files"
+  code=$(post_open "$url" "{\"id\":\"Q1\",\"path\":\"$other\"}")
+  assert_equals 403 "$code" "a path another ask names is not opened for this one"
+  code=$(post_open "$url" '{"id":"Q1","path":"/etc/hosts"}')
+  assert_equals 403 "$code" "a path the ask does not name is refused"
+  code=$(post_open "$url" '{"id":"Q9","path":"/etc/hosts"}')
+  assert_equals 404 "$code" "an unknown ask opens nothing"
+  code=$(post_open "$url" '{"id":"Q1","path":"relative.md"}')
+  assert_equals 400 "$code" "a relative path is refused"
+  [ ! -e "$home/opened" ] || fail "nothing opened yet: $(cat "$home/opened")"
+  code=$(post_open "$url" "{\"id\":\"Q1\",\"path\":\"$script\"}")
+  assert_equals 200 "$code" "the named file opens: $(cat "$POST_OUT")"
+  wait_for test -s "$home/opened" || fail "the opener ran"
+  assert_equals "$script" "$(cat "$home/opened")" "the opener got exactly that path"
+  mv "$script" "$script.moved"
+  code=$(post_open "$url" "{\"id\":\"Q1\",\"path\":\"$script\"}")
+  assert_equals 404 "$code" "a named file that no longer exists is not opened"
+  pass "local paths in an ask open in their default app, and nothing else does"
+}
+
+test_done_feed_and_wait_links() {
+  local home url body now old
+  home=$(dash_home donefeed)
+  now=$(date +%s)
+  old=$((now - 40 * 86400))
+  {
+    printf 'working [at=%s]: still going\n' "$now"
+    printf 'done [corr=abc] [at=%s]: [pr=https://github.com/o/r/pull/9] corr=abc shipped the fix\n' "$now"
+    printf 'done [at=%s]: far too old\n' "$old"
+    printf 'done: no stamp at all\n'
+  } > "$home/state/mate-a.status"
+  ask "$home" add --title "Settled" >/dev/null || fail "add"
+  ask "$home" close Q1 --outcome "Merged it" >/dev/null || fail "close"
+  cat > "$home/state/captain-view.json" <<'EOF'
+{"schema":"fm-captain-view.v1","cards":[
+ {"key":"(main)/infra-5678","state":"waiting-on","waiting_on":"Carol","title":"acme-infra 5678","reason":"approved",
+  "links":[{"label":"acme-infra 5678","url":"https://github.com/o/acme-infra/pull/5678"},{"label":"bad","url":"javascript:x"}]}]}
+EOF
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals off "$(jq -r .sources.github <<<"$body")" "GitHub reads are off in tests"
+  assert_equals "report ask" "$(jq -r '[.done[].source] | unique | sort | reverse | join(" ")' <<<"$body")" "status lines and closed asks feed done"
+  assert_equals "shipped the fix|https://github.com/o/r/pull/9|mate-a" \
+    "$(jq -r '.done[] | select(.source == "report") | [.title, .url, .who] | join("|")' <<<"$body")" "a done line keeps its PR and drops its tags"
+  assert_not_contains "$body" "far too old" "lines past the window are left out"
+  assert_not_contains "$body" "no stamp at all" "lines without a time are left out"
+  assert_equals "Merged it" "$(jq -r '.done[] | select(.source == "ask") | .detail' <<<"$body")" "a closed ask carries its outcome"
+  assert_equals "https://github.com/o/acme-infra/pull/5678" "$(jq -r '.waiting_holds[0].links | map(.url) | join(",")' <<<"$body")" \
+    "a waiting hold carries only its http links"
+  pass "the done feed merges reports and closed asks, and waits carry links"
+}
+
+test_backlog_and_work_on_this_now() {
+  local home url body code nid
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "backlog and work on this now # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home workq)
+  add_notifier "$home"
+  tasks_in "$home" add queued-one "Audit the ECR tags" >/dev/null || fail "add queued"
+  tasks_in "$home" add busy-one "Already running" --start >/dev/null || fail "add in flight"
+  cat > "$home/state/captain-view.json" <<'EOF'
+{"schema":"fm-captain-view.v1","cards":[
+ {"key":"mate-a/cache-cost","state":"needs-you","waiting_on":null,"title":"Cache cost direction","reason":"pick A, B or C"}]}
+EOF
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals true "$(jq -r .backlog.available <<<"$body")" "the backlog is readable"
+  assert_equals "busy-one:in_flight cache-cost:held queued-one:queued" \
+    "$(jq -r '[.backlog.items[] | "\(.id):\(.state)"] | sort | join(" ")' <<<"$body")" "in-flight, held and queued items are listed"
+  assert_equals mate-a "$(jq -r '.backlog.items[] | select(.id == "cache-cost") | .owner' <<<"$body")" "a held card names its home"
+  code=$(post_work "$url" '{"task":"queued-one","request":"abc123"}' "http://evil.example")
+  assert_equals 403 "$code" "a foreign Origin is refused"
+  code=$(post_work "$url" '{"task":"busy-one","request":"abc123"}')
+  assert_equals 409 "$code" "an item already in flight is refused"
+  code=$(post_work "$url" '{"task":"nope","request":"abc123"}')
+  assert_equals 404 "$code" "an unknown item is refused"
+  code=$(post_work "$url" '{"task":"queued-one","request":"x"}')
+  assert_equals 400 "$code" "a missing request id is refused"
+  [ ! -d "$home/state/inbox" ] || [ -z "$(find "$home/state/inbox" -name '*.note')" ] || fail "refusals send nothing"
+  code=$(post_work "$url" '{"task":"queued-one","request":"abc123","note":"after lunch"}')
+  assert_equals 200 "$code" "work on this now is accepted: $(cat "$POST_OUT")"
+  nid=$(jq -r '.["queued-one"].note_id' "$home/state/dashboard/work.json")
+  assert_contains "$(cat "$home/state/inbox/$nid.note")" \
+    "Captain from the dashboard: work on this now [backlog queued-one] Audit the ECR tags | comment: after lunch" \
+    "firstmate gets the request in one line"
+  [ -s "$home/state/.wake-queue" ] || fail "the request wakes firstmate"
+  code=$(post_work "$url" '{"task":"queued-one","request":"abc123","note":"after lunch"}')
+  assert_equals 200 "$code" "a retried click is accepted"
+  assert_equals "$nid" "$(jq -r .work.note_id "$POST_OUT")" "a retried click replays the same note"
+  assert_equals 1 "$(find "$home/state/inbox" -maxdepth 1 -name '*.note' | wc -l | tr -d ' ')" "no second note"
+  assert_equals false "$(curl -sf "${url}api/state" | jq -r '.backlog.items[] | select(.id == "queued-one") | .work.acknowledged')" \
+    "not yet acknowledged"
+  mkdir -p "$home/state/inbox/handled" "$home/state/inbox/.replies"
+  mv "$home/state/inbox/$nid.note" "$home/state/inbox/handled/"
+  printf 'id=%s\nat=2026-12-08T03:00:00Z\nseq=1\n--\nProject is at capacity; starting it next.\n' "$nid" > "$home/state/inbox/.replies/$nid"
+  body=$(curl -sf "${url}api/state")
+  assert_equals "true|Project is at capacity; starting it next." \
+    "$(jq -r '.backlog.items[] | select(.id == "queued-one") | "\(.work.acknowledged)|\(.work.reply)"' <<<"$body")" \
+    "the row shows firstmate has it and its reply"
+  pass "the backlog lists open items and work on this now reaches firstmate"
+}
+
+test_wake_brings_a_snoozed_ask_back_without_sending() {
+  local home url code notes
+  home=$(dash_home wake)
+  ask "$home" add --title "Cache cost follow-up" --option "Run it" >/dev/null || fail "add Q1"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"wake"}')
+  assert_equals 409 "$code" "an open ask has nothing to bring back"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"later","until":"+2h"}')
+  assert_equals 200 "$code" "later is accepted: $(cat "$POST_OUT")"
+  notes=$(find "$home/state/inbox" -name '*.note' | wc -l | tr -d ' ')
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"wake"}')
+  assert_equals 409 "$code" "a stale revision cannot bring it back"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"wake"}')
+  assert_equals 200 "$code" "bring back is accepted: $(cat "$POST_OUT")"
+  assert_equals "open null" "$(field "$home" Q1 '[.status, (.until | tostring)] | join(" ")')" "the ask is open again with no wake time"
+  assert_equals null "$(jq -r .warning "$POST_OUT")" "bringing it back carries no delivery warning"
+  assert_equals "$notes" "$(find "$home/state/inbox" -name '*.note' | wc -l | tr -d ' ')" "nothing new is sent to firstmate"
+  code=$(post "$url" '{"id":"Q1","revision":3,"action":"answer","choice":"Run it"}')
+  assert_equals 200 "$code" "the woken ask can be answered"
+  pass "bring back wakes a snoozed ask without sending anything"
+}
+
+post_nudge() {  # <url> <json>; prints the status code, body in $POST_OUT
+  curl -s -o "$POST_OUT" -w '%{http_code}' -H "Origin: ${1%/}" \
+    -H "Content-Type: application/json" --data "$2" "${1}api/work/nudge"
+}
+
+pending_notes() {  # <home>
+  find "$1/state/inbox" -maxdepth 1 -name '*.note' | wc -l | tr -d ' '
+}
+
+test_one_start_request_per_task_and_nudge() {
+  local home url code nid
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "one start request per task and nudge # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home nudge)
+  add_notifier "$home"
+  tasks_in "$home" add queued-one "Audit the ECR tags" >/dev/null || fail "add queued"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post_nudge "$url" '{"task":"queued-one"}')
+  assert_equals 404 "$code" "nothing to nudge before a start request"
+  code=$(post_work "$url" '{"task":"queued-one","request":"first1"}')
+  assert_equals 200 "$code" "the first start is accepted: $(cat "$POST_OUT")"
+  nid=$(jq -r .work.note_id "$POST_OUT")
+  code=$(post_work "$url" '{"task":"queued-one","request":"second2","note":"again"}')
+  assert_equals 200 "$code" "a second start is accepted"
+  assert_equals "true $nid" "$(jq -r '"\(.work.reused) \(.work.note_id)"' "$POST_OUT")" "a second start returns the open request"
+  assert_equals 1 "$(pending_notes "$home")" "a second start sends nothing"
+  code=$(post_nudge "$url" '{"task":"queued-one"}')
+  assert_equals 200 "$code" "a nudge is accepted: $(cat "$POST_OUT")"
+  assert_equals "reminded 1" "$(jq -r '"\(.work.how) \(.work.nudges)"' "$POST_OUT")" "an alerted request gets a reminder"
+  assert_equals 2 "$(pending_notes "$home")" "the reminder is one short note"
+  grep -rqF "reminder, still waiting on the start request for [backlog queued-one] (inbox note $nid). It is the same request" \
+    "$home/state/inbox" || fail "the reminder names the same request"
+  code=$(post_nudge "$url" '{"task":"queued-one"}')
+  assert_equals 429 "$code" "a second nudge inside a minute is refused"
+  assert_equals 1 "$(curl -sf "${url}api/state" | jq -r '.backlog.items[] | select(.id == "queued-one") | .work.nudges')" \
+    "the page sees the nudge count"
+  mkdir -p "$home/state/inbox/handled"
+  mv "$home/state/inbox/$nid.note" "$home/state/inbox/handled/"
+  code=$(post_nudge "$url" '{"task":"queued-one"}')
+  assert_equals 409 "$code" "an acknowledged request is not nudged"
+  code=$(post_work "$url" '{"task":"queued-one","request":"third3"}')
+  assert_equals 200 "$code" "after firstmate has it, a new start can be sent"
+  assert_equals false "$(jq -r .work.reused "$POST_OUT")" "that start is a new request"
+  [ "$(jq -r .work.note_id "$POST_OUT")" != "$nid" ] || fail "the new request is a new note"
+  pass "a task holds one start request, and a nudge reminds without starting twice"
+}
+
+test_backlog_rows_carry_plain_fields() {
+  local home url body long
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "backlog rows carry plain fields # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home plainrows)
+  add_notifier "$home"
+  long="Finish acme-notes on local branch acme-notes (repo: acme-plugins). Three steps left: refresh the explainer and republish it, then restart the sessions so they load 0.9.0. Plan in $home/data/plan.md and ENG-1234."
+  tasks_in "$home" add om-finish "$long" >/dev/null || fail "add long"
+  tasks_in "$home" update om-finish --pr https://github.com/o/acme-plugins/pull/42 >/dev/null || fail "link a PR"
+  tasks_in "$home" add after-om "Retest after acme-notes lands" >/dev/null || fail "add gated"
+  tasks_in "$home" block after-om --by om-finish >/dev/null || fail "block"
+  tasks_in "$home" add nat-call "Decide the NAT direction" >/dev/null || fail "add held"
+  tasks_in "$home" hold nat-call --reason "pick A, B or C" --kind captain >/dev/null || fail "hold"
+  tasks_in "$home" add remeasure "Re-measure runner cost" >/dev/null || fail "add dated"
+  tasks_in "$home" hold remeasure --reason "after the cut-over settles" --until 2099-12-19 >/dev/null || fail "date gate"
+  run_captain "$home" hold infra-merge --title "acme-infra 5678 node pool" --waiting-on Carol --reason "approved, Carol merges" >/dev/null \
+    || fail "hold waiting on someone"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals "false|Finish acme-notes on local branch acme-notes" \
+    "$(jq -r '.backlog.items[] | select(.id == "om-finish") | "\(.truncated)|\(.headline)"' <<<"$body")" "a long note keeps its full text and gets a headline"
+  assert_contains "$(jq -r '.backlog.items[] | select(.id == "om-finish") | .title' <<<"$body")" "ENG-1234." "the title is no longer cut"
+  assert_not_contains "$(jq -r '.backlog.items[] | select(.id == "om-finish") | .title + .summary' <<<"$body")" "pull/86" \
+    "the PR tasks-axi prints after the title is a link, not text"
+  assert_equals "acme-plugins" "$(jq -r '.backlog.items[] | select(.id == "om-finish") | .project' <<<"$body")" "the repo aside becomes the project"
+  assert_contains "$(jq -r '.backlog.items[] | select(.id == "om-finish") | .summary' <<<"$body")" "Three steps left" "the rest is the summary"
+  assert_equals "https://github.com/o/acme-plugins/pull/42|$home/data/plan.md|ENG-1234" \
+    "$(jq -r '[.backlog.items[] | select(.id == "om-finish") | .links[] | (.url // .path // .ticket)] | join("|")' <<<"$body")" \
+    "links come from the PR, the path and the ticket key"
+  assert_equals "work om-finish Finish acme-notes on local branch acme-notes" \
+    "$(jq -r '.backlog.items[] | select(.id == "after-om") | .waiting_on | "\(.kind) \(.items[0].id) \(.items[0].title)"' <<<"$body")" \
+    "a blocked item waits on the other work by name"
+  assert_equals "captain pick A, B or C" \
+    "$(jq -r '.backlog.items[] | select(.id == "nat-call") | .waiting_on | "\(.kind) \(.text)"' <<<"$body")" "a captain hold waits on the captain"
+  assert_equals "person Carol approved, Carol merges|null" \
+    "$(jq -r '.backlog.items[] | select(.id == "infra-merge") | "\(.waiting_on | "\(.kind) \(.who) \(.text)")|\(.summary)"' <<<"$body")" \
+    "a hold waiting on someone names them, and the hold's own body lines stay out of the summary"
+  assert_equals "date 2099-12-19" \
+    "$(jq -r '.backlog.items[] | select(.id == "remeasure") | .waiting_on | "\(.kind) \(.until)"' <<<"$body")" "a date gate waits on the date"
+  [ -n "$(jq -r '.backlog.items[] | select(.id == "om-finish") | .created' <<<"$body")" ] || fail "rows carry their created date"
+  pass "backlog rows carry the full title, headline, project, waits and links"
+}
+
+test_done_feed_hides_tests_and_repeats_and_links_finished_items() {
+  local home url body now
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "done feed tidy # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home donetidy)
+  add_notifier "$home"
+  now=$(date +%s)
+  printf 'done [at=%s]: [report=%s/data/r.md] audit written\n' "$now" "$home" > "$home/state/mate-a.status"
+  printf 'report\n' > "$home/data/r.md"
+  tasks_in "$home" add ship-it "Ship the lint rule" >/dev/null || fail "add"
+  tasks_in "$home" "done" ship-it --pr https://github.com/o/r/pull/5 >/dev/null || fail "done"
+  ask "$home" add --title "[TEST] seeded ask" >/dev/null || fail "add Q1"
+  ask "$home" close Q1 --outcome "test" >/dev/null || fail "close Q1"
+  ask "$home" add --title "Merge web 1234?" --option "Merge it" >/dev/null || fail "add Q2"
+  ask "$home" add --title "Merge web 1234?" --option "Merge it" >/dev/null || fail "add Q3"
+  tasks_in "$home" add pick-colour "Pick a colour" >/dev/null || fail "add held"
+  tasks_in "$home" hold pick-colour --reason "which colour" --kind captain >/dev/null || fail "hold"
+  ask "$home" add --title "Which colour?" --task pick-colour >/dev/null || fail "add Q4"
+  tasks_in "$home" "done" pick-colour >/dev/null || fail "settle the hold"
+  url=$(start "$home") || fail "start: $url"
+  [ "$(post "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"Merge it","note":"go"}')" = 200 ] || fail "answer Q3"
+  ask "$home" close Q2 --outcome "Merged" >/dev/null || fail "close Q2"
+  ask "$home" close Q3 --outcome "Merged" >/dev/null || fail "close Q3"
+  wait_for state_has "$url" '"ask":"Q3"' || fail "Q3 reaches the done feed"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_not_contains "$(jq -c .done <<<"$body")" "[TEST] seeded ask" "test asks are hidden"
+  assert_equals "Q3" "$(jq -r '[.done[] | select(.source == "ask") | .ask] | join(" ")' <<<"$body")" "a same-day repeat shows once"
+  assert_equals "answer|Merge it|go" \
+    "$(jq -r '.done[] | select(.source == "ask") | .answer | "\(.action)|\(.choice)|\(.note)"' <<<"$body")" "a decision carries the captain's answer"
+  assert_equals "https://github.com/o/r/pull/5" \
+    "$(jq -r '.done[] | select(.source == "backlog") | .url' <<<"$body")" "a finished backlog item links its PR"
+  assert_not_contains "$(jq -c '[.done[] | select(.source == "backlog") | .task]' <<<"$body")" "pick-colour" \
+    "a held item an ask settled is a decision, not a finished job"
+  assert_equals "$home/data/r.md" "$(jq -r '.done[] | select(.source == "report") | .report' <<<"$body")" "a done line keeps its report path"
+  pass "the done feed hides test asks and repeats, carries answers and links finished items"
+}
+
+test_files_the_page_shows_open_without_an_ask() {
+  local home url code plan report
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "files the page shows open # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home openany)
+  add_notifier "$home"
+  plan="$home/data/plan.md"
+  report="$home/data/audit.md"
+  printf 'plan\n' > "$plan"
+  printf 'audit\n' > "$report"
+  printf 'secret\n' > "$home/data/secret.md"
+  cat > "$home/opener" <<EOF
+#!/bin/sh
+printf '%s\n' "\$1" >> "$home/opened"
+EOF
+  chmod +x "$home/opener"
+  tasks_in "$home" add om-finish "Finish acme-notes, plan in $plan" >/dev/null || fail "add"
+  printf 'done [at=%s]: [report=%s] audit written\n' "$(date +%s)" "$report" > "$home/state/mate-a.status"
+  url=$(FM_DASHBOARD_OPENER="$home/opener" start "$home") || fail "start: $url"
+  code=$(post_open "$url" "{\"path\":\"$home/data/secret.md\"}")
+  assert_equals 403 "$code" "a path the page does not show is refused"
+  code=$(post_open "$url" "{\"path\":\"$plan\"}" "http://evil.example")
+  assert_equals 403 "$code" "another origin cannot open files"
+  code=$(post_open "$url" "{\"path\":\"$plan\"}")
+  assert_equals 200 "$code" "a path in a backlog note opens: $(cat "$POST_OUT")"
+  code=$(post_open "$url" "{\"path\":\"$report\"}")
+  assert_equals 200 "$code" "a finished job's report opens: $(cat "$POST_OUT")"
+  wait_for file_has "$home/opened" "$report" || fail "the opener ran for the report"
+  wait_for file_has "$home/opened" "$plan" || fail "the opener ran for the plan"
+  assert_equals 2 "$(wc -l < "$home/opened" | tr -d ' ')" "the opener got exactly those paths"
+  pass "files the page shows open without naming an ask, and nothing else does"
+}
+
+test_surface_switch_starts_and_stops_the_server() {
+  local home out
+  home=$(dash_home surface)
+  printf '%s\n' "$home" >> "$STARTED"
+  assert_equals lavish "$(dash "$home" surface)" "absent file means lavish"
+  printf '# chosen surface\nbogus\n' > "$home/config/captain-surface"
+  assert_equals lavish "$(dash "$home" surface)" "an unrecognized value means lavish"
+  assert_equals dashboard "$(FM_CAPTAIN_SURFACE=dashboard dash "$home" surface)" "the environment overrides the file"
+  printf 'dashboard\n' > "$home/config/captain-surface"
+  assert_equals dashboard "$(dash "$home" surface)" "dashboard opts in"
+  out=$(dash "$home" ensure) || fail "ensure on: $out"
+  dash "$home" status >/dev/null || fail "ensure starts the server in dashboard mode"
+  printf 'lavish\n' > "$home/config/captain-surface"
+  assert_equals stopped "$(dash "$home" ensure)" "ensure stops the server in lavish mode"
+  dash "$home" status >/dev/null && fail "the server is stopped"
+  printf 'dashboard\n' > "$home/config/captain-surface"
+  printf 'mate\n' > "$home/.fm-secondmate-home"
+  assert_equals lavish "$(dash "$home" surface)" "a secondmate home is always lavish"
+  pass "the surface switch starts and stops the server"
+}
+
+fm_test_run \
+  test_lifecycle_start_status_url_stop \
+  test_state_api_serves_records_holds_and_refuses_foreign_hosts \
+  test_events_push_a_new_ask_live \
+  test_alerts_fire_for_new_questions_only \
+  test_page_answer_reaches_firstmate_and_is_recorded \
+  test_answers_are_refused_when_unsafe_or_stale \
+  test_later_defers_and_drop_answers \
+  test_held_ask_answers_through_the_hold_intake \
+  test_local_paths_in_an_ask_open_in_their_default_app \
+  test_done_feed_and_wait_links \
+  test_backlog_and_work_on_this_now \
+  test_wake_brings_a_snoozed_ask_back_without_sending \
+  test_one_start_request_per_task_and_nudge \
+  test_backlog_rows_carry_plain_fields \
+  test_done_feed_hides_tests_and_repeats_and_links_finished_items \
+  test_files_the_page_shows_open_without_an_ask \
+  test_surface_switch_starts_and_stops_the_server

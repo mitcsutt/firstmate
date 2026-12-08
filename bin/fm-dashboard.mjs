@@ -1,0 +1,1287 @@
+// fm-dashboard.mjs - the firstmate dashboard server.
+//
+// bin/fm-dashboard.sh starts, stops and describes this process and owns the
+// operator-facing usage; this file owns the HTTP surface. It renders the ask
+// records owned by bin/fm-ask.mjs plus the waiting-on holds in
+// state/captain-view.json, pushes every change to open pages over server-sent
+// events, and raises a desktop notification when a question needs the captain.
+// It also shows this home's backlog (through bin/fm-tasks-axi.sh) and a feed of
+// finished work, and hands a "work on this now" request for a queued item to
+// firstmate the same way it hands over answers.
+//
+// HTTP surface (127.0.0.1 only):
+//   GET  /                   the page (bin/fm-dashboard-ui/)
+//   GET  /api/state          the current snapshot (schema fm-dashboard-state.v1)
+//   GET  /api/events         server-sent events; one `state` event per change
+//   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer())
+//   POST /api/work           ask firstmate to start one queued backlog item (see work())
+//   POST /api/work/nudge     remind firstmate of a start request it has not picked up (see nudge())
+//   POST /api/open           open a local file the page shows in its default app (see openFile())
+// Every request must carry a Host of 127.0.0.1:<port> or localhost:<port>, which
+// blocks DNS rebinding. Responses carry no CORS headers, so no other origin can
+// read them. A POST must also carry an Origin of this server and a JSON content
+// type, which a cross-site form or script cannot send without a preflight this
+// server never grants.
+//
+// Runtime record: state/dashboard/server.json (schema fm-dashboard-server.v1:
+// pid, port, url, home, started_at), written once listening and removed on a
+// clean exit. Work requests sent from the page are kept in
+// state/dashboard/work.json (task id -> {at, note, request_id, note_id,
+// delivery, nudges, nudged_at}) so a reload still shows them. A task holds one
+// request at a time: until firstmate acknowledges it, another start replays it.
+//
+// Backlog rows carry the item's full title (read with `show --full` when the
+// list shortens it, minus the links tasks-axi prints after it), a headline and
+// summary split from it, the project, what the item waits on (the captain, a
+// date, other work, or the person a captain-view waiting-on card names), its
+// links and its created date, so the page can read as sentences rather than
+// notes.
+//
+// The done feed covers the last DONE_DAYS days and merges four sources: asks
+// closed in that window (with the captain's answer, minus test asks and
+// same-day repeats), `done` status lines in state/*.status that carry an at=
+// stamp, backlog items whose closed date falls in it (minus held items an ask
+// settled), and PRs the gh user authored that merged in it. The GitHub read is
+// cached for GITHUB_TTL_MS and
+// is skipped when config/dashboard-github (or FM_DASHBOARD_GITHUB) says off.
+
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  AskError, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, validId, withLock,
+} from './fm-ask.mjs';
+
+const UI_FILES = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+  + "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const POLL_MS = 2000;
+const WAKE_CHECK_MS = 15000;
+const DEBOUNCE_MS = 200;
+const HEARTBEAT_MS = 25000;
+const BODY_LIMIT = 64 * 1024;
+// Delivery runs while the ask lock is held, so it must finish well inside the
+// lock's 30 s staleness window.
+const DELIVERY_TIMEOUT_MS = 20000;
+const ACTIONS = new Set(['answer', 'later', 'drop', 'wake']);
+// A nudge re-rings a start request at most this often.
+const NUDGE_GAP_MS = 60000;
+const DONE_DAYS = 30;
+const DAY_MS = 86400000;
+const BACKLOG_TTL_MS = 30000;
+const GITHUB_TTL_MS = 5 * 60000;
+const STATUS_TAIL_BYTES = 256 * 1024;
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function oneLine(value, max) {
+  const s = String(value ?? '').replace(/\s*\n\s*/g, ' / ').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (s.length > max) throw new HttpError(400, `text is longer than ${max} characters`);
+  return s;
+}
+
+function parseArgs(argv) {
+  const out = { port: 4390 };
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--port' && i + 1 < argv.length) {
+      out.port = Number(argv[i + 1]);
+      i += 1;
+    } else {
+      throw new Error(`unknown argument: ${argv[i]}`);
+    }
+  }
+  if (!Number.isInteger(out.port) || out.port < 0 || out.port > 65535) throw new Error('--port must be 0-65535');
+  return out;
+}
+
+function readSetting(configDir, name) {
+  try {
+    for (const raw of fs.readFileSync(path.join(configDir, name), 'utf8').split('\n')) {
+      const line = raw.replace(/#.*/, '').trim();
+      if (line) return line;
+    }
+  } catch {
+    // absent or unreadable: default
+  }
+  return '';
+}
+
+// Reads one TOON table (`name[N]{a,b,c}:` then indented comma rows) as
+// objects; a `-` cell reads as empty.
+export function parseToonTable(text) {
+  const lines = String(text).split('\n');
+  const at = lines.findIndex((l) => /^\w+\[\d+\]\{[^}]*\}:\s*$/.test(l));
+  if (at < 0) return [];
+  const fields = /\{([^}]*)\}/.exec(lines[at])[1].split(',');
+  const rows = [];
+  for (const line of lines.slice(at + 1)) {
+    if (!line.startsWith('  ')) break;
+    const cells = [];
+    let i = 2;
+    while (i <= line.length) {
+      if (line[i] === '"') {
+        let v = '';
+        i += 1;
+        while (i < line.length && line[i] !== '"') {
+          if (line[i] === '\\' && i + 1 < line.length) {
+            const c = line[i + 1];
+            v += c === 'n' ? '\n' : c === 't' ? '\t' : c;
+            i += 2;
+          } else {
+            v += line[i];
+            i += 1;
+          }
+        }
+        cells.push(v);
+        i += 2;
+      } else {
+        const end = line.indexOf(',', i);
+        cells.push(line.slice(i, end < 0 ? line.length : end));
+        i = end < 0 ? line.length + 1 : end + 1;
+      }
+    }
+    const row = {};
+    fields.forEach((f, idx) => {
+      const v = cells[idx] ?? '';
+      row[f] = v === '-' ? '' : v;
+    });
+    rows.push(row);
+  }
+  return rows;
+}
+
+// tasks-axi shortens a long title to its first line plus a "... (truncated"
+// marker; keep the first line and say it was cut.
+function cleanTitle(raw) {
+  const s = String(raw || '');
+  const cut = s.indexOf('\n... (truncated');
+  const title = (cut < 0 ? s : s.slice(0, cut)).replace(/\s+/g, ' ').trim();
+  return { title, truncated: cut >= 0 };
+}
+
+function unquoteToon(v) {
+  if (!v.startsWith('"') || !v.endsWith('"') || v.length < 2) return v;
+  let out = '';
+  for (let i = 1; i < v.length - 1; i += 1) {
+    if (v[i] === '\\' && i + 1 < v.length - 1) {
+      const c = v[i + 1];
+      out += c === 'n' ? '\n' : c === 't' ? '\t' : c;
+      i += 1;
+    } else {
+      out += v[i];
+    }
+  }
+  return out;
+}
+
+// Reads the `  key: value` lines of one `tasks-axi show` record; a `-` reads
+// as empty.
+export function parseToonRecord(text) {
+  const out = {};
+  for (const line of String(text).split('\n')) {
+    const m = /^ {2}([a-z_]+): (.*)$/.exec(line);
+    if (!m) continue;
+    const v = unquoteToon(m[2]);
+    out[m[1]] = v === '-' ? '' : v;
+  }
+  return out;
+}
+
+function firstParagraph(body) {
+  const para = String(body || '').trim().split(/\n\s*\n/)[0] || '';
+  const text = para.split('\n').filter((l) => !/^#+\s/.test(l) && !/^Captain hold [a-z]+:/.test(l.trim()))
+    .join(' ').replace(/\s+/g, ' ').trim();
+  return text || null;
+}
+
+const TICKET_RE = /\b(?!(?:SHA|ISO|UTF|RFC|AES|TLS|SSL|HTTP|CVE)-)[A-Z][A-Z0-9]{1,9}-\d{3,7}\b/g;
+const URL_RE = /https?:\/\/[^\s<>"'`)\]]+[^\s<>"'`)\].,;:!?]/g;
+
+// Splits a backlog note written as one long line into a short headline and the
+// rest, and lifts a "(repo: name)" aside out as the project.
+export function splitNote(full) {
+  let text = String(full || '').replace(/\s+/g, ' ').trim();
+  let project = null;
+  const repo = /\s*\(repo: ([\w.-]+)\)/.exec(text);
+  if (repo) {
+    project = repo[1];
+    text = (text.slice(0, repo.index) + text.slice(repo.index + repo[0].length)).trim();
+  }
+  if (text.length <= 100) return { headline: text, summary: null, project };
+  let cut = -1;
+  const sentence = /[.!?](\s)/g;
+  let m;
+  while ((m = sentence.exec(text))) {
+    if (m.index >= 20) {
+      cut = m.index + 1;
+      break;
+    }
+  }
+  if (cut < 0 || cut > 140) {
+    const clause = text.slice(24, 120).search(/: | - |; |, /);
+    cut = clause < 0 ? -1 : clause + 24;
+  }
+  if (cut < 0) {
+    const space = text.lastIndexOf(' ', 100);
+    return { headline: `${text.slice(0, space > 40 ? space : 100)}…`, summary: text, project };
+  }
+  const headline = text.slice(0, cut).replace(/[:;,.-]\s*$/, '').trim();
+  const summary = text.slice(cut).replace(/^[\s:;,-]+/, '').trim();
+  return { headline, summary: summary ? summary.charAt(0).toUpperCase() + summary.slice(1) : null, project };
+}
+
+// tasks-axi's markdown rows print a task's own links after its title; the
+// page shows those as chips, so they come out of the text.
+export function dropListedLinks(title, listed) {
+  let t = String(title || '').trim();
+  const tails = String(listed || '').split(',').map((p) => /^\w+:(\S+)$/.exec(p.trim())).filter(Boolean).map((m) => ` ${m[1]}`);
+  for (let cut = true; cut;) {
+    cut = false;
+    for (const tail of tails) {
+      if (t.endsWith(tail)) {
+        t = t.slice(0, -tail.length).trimEnd();
+        cut = true;
+      }
+    }
+  }
+  return t;
+}
+
+// Every link a backlog note carries: tasks-axi's kind:url links, URLs and
+// ticket keys in its text, and absolute local paths.
+export function noteLinks(listed, ...texts) {
+  const out = [];
+  const seen = new Set();
+  const add = (l) => {
+    const k = l.url || l.path || l.ticket;
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    out.push(l);
+  };
+  for (const part of String(listed || '').split(',')) {
+    const m = /^(\w+):(.+)$/.exec(part.trim());
+    if (!m) continue;
+    if (/^https?:\/\/\S+$/.test(m[2])) add({ kind: m[1], url: m[2] });
+    else if (m[2].startsWith('/')) add({ kind: m[1], path: m[2] });
+  }
+  for (const t of texts) {
+    const s = String(t || '');
+    for (const u of s.matchAll(URL_RE)) add({ kind: 'url', url: u[0] });
+    for (const p of s.replace(URL_RE, ' ').matchAll(LOCAL_PATH_RE)) add({ kind: 'file', path: p[0] });
+    for (const k of s.replace(URL_RE, ' ').matchAll(TICKET_RE)) add({ kind: 'ticket', ticket: k[0] });
+  }
+  return out;
+}
+
+// One `done` status line -> {at, text, pr, report}, or null. The at= stamp is
+// epoch seconds or an ISO time; a line without one has no place in the feed.
+export function parseDoneLine(line) {
+  const m = /^done\b((?:\s*\[[^\]]*\])*)\s*:\s*(.*)$/.exec(String(line).trim());
+  if (!m) return null;
+  const stamp = /\[at=([^\]]+)\]/.exec(m[1]);
+  if (!stamp) return null;
+  const at = /^\d+$/.test(stamp[1]) ? new Date(Number(stamp[1]) * 1000) : new Date(stamp[1]);
+  if (Number.isNaN(at.getTime())) return null;
+  let text = m[2];
+  let pr = null;
+  let report = null;
+  for (;;) {
+    const t = /^\[(pr|report)=([^\]]+)\]\s*/.exec(text);
+    if (!t) break;
+    if (t[1] === 'pr') pr = t[2];
+    else report = t[2];
+    text = text.slice(t[0].length);
+  }
+  text = text.replace(/^corr=\S+\s+/, '').trim();
+  if (text.length > 600) text = `${text.slice(0, 597).trimEnd()}...`;
+  return { at: at.toISOString(), text, pr: pr && /^https?:\/\/\S+$/.test(pr) ? pr : null, report };
+}
+
+// An absolute local path in ask text: at least two segments, not inside a URL,
+// no trailing dot. bin/fm-dashboard-ui/app.js matches the same pattern, so the
+// page only offers links this server will open.
+const LOCAL_PATH_RE = /(?<![\w/.~:-])\/(?:[\w.@%+~-]+\/)+[\w.@%+~-]*[\w@%+~-]/g;
+
+// Every local path written in an ask's own text, which bounds what POST
+// /api/open may open for that ask.
+export function askPaths(rec) {
+  const texts = [rec.title, rec.context, rec.since, rec.command, rec.next, rec.outcome];
+  for (const o of rec.options || []) texts.push(o.label, o.detail);
+  const found = new Set();
+  for (const t of texts) {
+    if (typeof t === 'string') for (const m of t.matchAll(LOCAL_PATH_RE)) found.add(m[0]);
+  }
+  return [...found];
+}
+
+export function createDashboard({ env = process.env, now = () => new Date() } = {}) {
+  const dirs = homeDirs(env);
+  const dataDir = env.FM_DATA_OVERRIDE || path.join(dirs.home, 'data');
+  const workFile = path.join(dirs.state, 'dashboard', 'work.json');
+  const repliesDir = path.join(dirs.state, 'inbox', '.replies');
+  let backlogCache = { at: 0, sig: '', value: null };
+  let github = { at: 0, status: 'pending', items: [], running: false, error: null };
+  const uiDir = path.join(dirs.root, 'bin', 'fm-dashboard-ui');
+  const runDir = path.join(dirs.state, 'dashboard');
+  const handledDir = path.join(dirs.state, 'inbox', 'handled');
+  const viewFile = path.join(dirs.state, 'captain-view.json');
+  let port = 0;
+  let snapshotJson = '';
+  let signature = '';
+  let debounce = null;
+  const clients = new Set();
+  const lastStatus = new Map();
+  const alertedWake = new Set();
+  let primed = false;
+
+  function viewCards() {
+    try {
+      return JSON.parse(fs.readFileSync(viewFile, 'utf8')).cards || [];
+    } catch {
+      return [];
+    }
+  }
+
+  function cardLinks(c) {
+    return (Array.isArray(c.links) ? c.links : [])
+      .filter((l) => l && /^https?:\/\/\S+$/.test(String(l.url || '')))
+      .map((l) => ({ label: String(l.label || l.url), url: String(l.url) }));
+  }
+
+  function waitingHolds() {
+    return viewCards()
+      .filter((c) => c.state === 'waiting-on')
+      .map((c) => ({
+        key: c.key, title: c.title, waiting_on: c.waiting_on, detail: c.reason, asked: c.asked, links: cardLinks(c),
+      }));
+  }
+
+  function backlogSignature() {
+    const st = fs.statSync(path.join(dataDir, 'backlog.md'), { throwIfNoEntry: false });
+    const view = fs.statSync(viewFile, { throwIfNoEntry: false });
+    return `${st ? st.mtimeMs : 0}:${view ? view.mtimeMs : 0}`;
+  }
+
+  // One task's untruncated title and body, cached until the backlog changes.
+  const fullCache = new Map();
+  function fullTask(id, sig) {
+    const hit = fullCache.get(id);
+    if (hit && hit.sig === sig) return hit.value;
+    const run = spawnSync(path.join(dirs.root, 'bin', 'fm-tasks-axi.sh'), ['show', id, '--full'],
+      { env, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
+    const rec = run.error || run.status !== 0 ? null : parseToonRecord(run.stdout);
+    const value = rec && rec.title ? { title: rec.title, body: rec.body || '' } : null;
+    fullCache.set(id, { sig, value });
+    return value;
+  }
+
+  // Rows for the Backlog tab: this home's in-flight, held and queued items,
+  // plus captain-held cards other homes publish into captain-view.json.
+  function readBacklog(force = false) {
+    const t = Date.now();
+    const sig = backlogSignature();
+    if (!force && backlogCache.value && sig === backlogCache.sig && t - backlogCache.at < BACKLOG_TTL_MS) {
+      return backlogCache.value;
+    }
+    const run = spawnSync(path.join(dirs.root, 'bin', 'fm-tasks-axi.sh'),
+      ['list', '--fields', 'closed,hold_kind,hold_until,hold_reason,blocked_by,links,created,body', '--limit', '1000'],
+      { env, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
+    let value;
+    if (run.error || run.status !== 0) {
+      const why = String(run.stderr || '').trim().split('\n').filter(Boolean).slice(-1)[0]
+        || (run.error ? run.error.message : `exit ${run.status}`);
+      value = { available: false, error: why, items: [], done: [] };
+    } else {
+      const items = [];
+      const done = [];
+      const since = new Date(now().getTime() - DONE_DAYS * DAY_MS).toISOString().slice(0, 10);
+      const rows = parseToonTable(run.stdout);
+      for (const r of rows) {
+        const cut = cleanTitle(r.title);
+        r.full = dropListedLinks(cut.title, r.links);
+        r.truncated = cut.truncated;
+        const shown = r.state !== 'done' || (r.closed && r.closed >= since);
+        if (shown && (cut.truncated || /\n\.\.\. \(truncated/.test(r.body || ''))) {
+          const full = fullTask(r.id, sig);
+          if (full) {
+            r.full = dropListedLinks(full.title.replace(/\s+/g, ' ').trim(), r.links) || r.full;
+            r.body = full.body;
+            r.truncated = false;
+          }
+        }
+      }
+      const titles = new Map(rows.map((r) => [r.id, r.full]));
+      const waitingOn = new Map(viewCards().filter((c) => c.state === 'waiting-on' && c.waiting_on)
+        .map((c) => [String(c.key || '').replace(/^\(main\)\//, ''), c.waiting_on]));
+      for (const r of rows) {
+        const { full: title, truncated, body } = r;
+        const { headline, summary, project } = splitNote(title);
+        const links = noteLinks(r.links, title, body);
+        if (r.state === 'done') {
+          if (r.closed) done.push({ id: r.id, title, headline, closed: r.closed, links });
+          continue;
+        }
+        const blockers = String(r.blocked_by || '').split(',').map((s) => s.trim()).filter((s) => s && s !== 'none');
+        let waiting = null;
+        const reason = r.hold_reason ? cleanTitle(r.hold_reason).title : null;
+        if (r.hold_kind === 'captain' && waitingOn.has(r.id)) waiting = { kind: 'person', who: waitingOn.get(r.id), text: reason };
+        else if (r.hold_kind === 'captain') waiting = { kind: 'captain', text: reason };
+        else if (r.hold_until) waiting = { kind: 'date', until: r.hold_until, text: r.hold_reason ? cleanTitle(r.hold_reason).title : null };
+        else if (blockers.length) {
+          waiting = { kind: 'work', items: blockers.map((id) => ({ id, title: titles.has(id) ? splitNote(titles.get(id)).headline : null })) };
+        } else if (r.hold_kind) waiting = { kind: 'other', text: r.hold_reason ? cleanTitle(r.hold_reason).title : null };
+        items.push({
+          id: r.id,
+          state: r.state,
+          kind: r.kind || null,
+          repo: r.repo || null,
+          title,
+          truncated,
+          headline,
+          summary: firstParagraph(body) || summary,
+          project: r.repo || project,
+          owner: null,
+          hold_kind: r.hold_kind || null,
+          hold_reason: r.hold_reason ? cleanTitle(r.hold_reason).title : null,
+          hold_until: r.hold_until || null,
+          blocked_by: blockers,
+          waiting_on: waiting,
+          created: r.created || null,
+          links,
+        });
+      }
+      const ids = new Set(items.map((i) => i.id));
+      for (const c of viewCards()) {
+        if (c.state !== 'needs-you' && c.state !== 'dated') continue;
+        const key = String(c.key || '');
+        const slash = key.indexOf('/');
+        const owner = slash > 0 ? key.slice(0, slash) : null;
+        const id = slash > 0 ? key.slice(slash + 1) : key;
+        if (!id || ids.has(id)) continue;
+        ids.add(id);
+        const title = String(c.title || id).replace(/\s+/g, ' ').trim();
+        const { headline, summary, project } = splitNote(title);
+        const until = c.state === 'dated' ? (c.until || null) : null;
+        items.push({
+          id,
+          state: 'held',
+          kind: null,
+          repo: null,
+          title,
+          truncated: false,
+          headline,
+          summary,
+          project,
+          owner: owner === '(main)' ? null : owner,
+          hold_kind: until ? null : 'captain',
+          hold_reason: c.reason || null,
+          hold_until: until,
+          blocked_by: [],
+          waiting_on: until ? { kind: 'date', until, text: c.reason || null } : { kind: 'captain', text: c.reason || null },
+          created: c.asked || null,
+          links: [...cardLinks(c).map((l) => ({ kind: 'url', ...l })), ...noteLinks('', c.reason).filter((l) => !l.url)],
+        });
+      }
+      value = { available: true, error: null, items, done };
+    }
+    backlogCache = { at: t, sig, value };
+    return value;
+  }
+
+  function readWork() {
+    try {
+      const v = JSON.parse(fs.readFileSync(workFile, 'utf8'));
+      return v && typeof v === 'object' ? v : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function noteHandled(id) {
+    return Boolean(id) && /^[A-Za-z0-9._-]+$/.test(id) && fs.existsSync(path.join(handledDir, `${id}.note`));
+  }
+
+  function noteReply(id) {
+    if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return null;
+    try {
+      const text = fs.readFileSync(path.join(repliesDir, id), 'utf8');
+      const cut = text.indexOf('\n--\n');
+      return cut < 0 ? null : text.slice(cut + 4).trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function githubSetting() {
+    const v = env.FM_DASHBOARD_GITHUB || readSetting(dirs.config, 'dashboard-github');
+    return v === 'off' ? 'off' : 'on';
+  }
+
+  // Refreshes the merged-PR cache in the background; a snapshot never waits on it.
+  function refreshGithub() {
+    if (githubSetting() === 'off') {
+      github = { at: 0, status: 'off', items: [], running: false, error: null };
+      return;
+    }
+    if (github.running || (github.at && Date.now() - github.at < GITHUB_TTL_MS)) return;
+    github.running = true;
+    const since = new Date(now().getTime() - DONE_DAYS * DAY_MS).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    let out = '';
+    let err = '';
+    const finish = (status, items, error) => {
+      github = { at: Date.now(), status, items, running: false, error };
+      schedule();
+    };
+    let child;
+    try {
+      child = spawn('gh', ['search', 'prs', '--author', '@me', '--merged', `merged:>=${since}`,
+        '--json', 'repository,number,title,url,closedAt', '--limit', '100'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      finish('error', [], e.message);
+      return;
+    }
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => finish('error', [], e.message));
+    child.on('close', (code) => {
+      if (!github.running) return;
+      try {
+        if (code !== 0) throw new Error(err.trim().split('\n').slice(-1)[0] || `gh exit ${code}`);
+        finish('ok', JSON.parse(out).map((pr) => ({
+          at: new Date(pr.closedAt).toISOString(),
+          source: 'github',
+          tag: 'merged',
+          title: `${pr.repository.name} ${pr.number}: ${pr.title}`,
+          url: pr.url,
+        })), null);
+      } catch (e) {
+        finish('error', [], e.message);
+      }
+    });
+  }
+
+  function statusDone(since) {
+    const out = [];
+    let names = [];
+    try {
+      names = fs.readdirSync(dirs.state).filter((n) => n.endsWith('.status'));
+    } catch {
+      return out;
+    }
+    for (const name of names) {
+      const file = path.join(dirs.state, name);
+      let text = '';
+      try {
+        const st = fs.statSync(file);
+        if (st.mtimeMs < since.getTime()) continue;
+        const len = Math.min(st.size, STATUS_TAIL_BYTES);
+        const buf = Buffer.alloc(len);
+        const fd = fs.openSync(file, 'r');
+        try {
+          fs.readSync(fd, buf, 0, len, st.size - len);
+        } finally {
+          fs.closeSync(fd);
+        }
+        text = buf.toString('utf8');
+      } catch {
+        continue;
+      }
+      const who = name.slice(0, -'.status'.length);
+      for (const line of text.split('\n')) {
+        const d = parseDoneLine(line);
+        if (!d || new Date(d.at) < since) continue;
+        out.push({ at: d.at, source: 'report', tag: 'done', title: d.text, url: d.pr, report: d.report, who });
+      }
+    }
+    return out;
+  }
+
+  function doneFeed(asksAll, backlog) {
+    const since = new Date(now().getTime() - DONE_DAYS * DAY_MS);
+    const items = [];
+    const seenAsk = new Set();
+    const closed = asksAll
+      .filter((r) => r.status === 'closed' && r.closed_at && new Date(r.closed_at) >= since && !/^\s*\[TEST\]/i.test(r.title))
+      .sort((a, b) => String(b.closed_at).localeCompare(String(a.closed_at)));
+    for (const r of closed) {
+      const repeat = `${new Date(r.closed_at).toDateString()}|${r.title.trim().toLowerCase()}`;
+      if (seenAsk.has(repeat)) continue;
+      seenAsk.add(repeat);
+      const a = r.answer;
+      items.push({
+        at: r.closed_at, source: 'ask', tag: 'closed', title: `${r.id} ${r.title}`, detail: r.outcome || null,
+        url: (r.links && r.links[0] && r.links[0].url) || null, ask: r.id, links: r.links || [],
+        answer: a ? { via: a.via, action: a.action, choice: a.choice || null, note: a.note || null, at: a.at || null } : null,
+      });
+    }
+    // A held item an ask settled is the captain's decision, which the page
+    // already shows with that ask, not a finished job.
+    const decided = new Set(asksAll.filter((r) => r.task).map((r) => r.task));
+    for (const b of backlog.done || []) {
+      const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(b.closed);
+      if (!day || decided.has(b.id)) continue;
+      // Backlog Done carries only a date; noon local keeps it inside that day.
+      const at = new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 12, 0, 0, 0);
+      if (at < since) continue;
+      const first = (b.links || []).find((l) => l.url);
+      items.push({
+        at: at.toISOString(), day_only: true, source: 'backlog', tag: 'done', title: b.title, headline: b.headline,
+        task: b.id, url: first ? first.url : null, links: b.links || [],
+      });
+    }
+    items.push(...statusDone(since));
+    items.push(...github.items.filter((g) => new Date(g.at) >= since));
+    return items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  }
+
+  function acknowledged(rec) {
+    const id = rec.answer && rec.answer.note_id;
+    if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return false;
+    return fs.existsSync(path.join(handledDir, `${id}.note`));
+  }
+
+  function snapshot() {
+    const t = now();
+    const startOfDay = new Date(t);
+    startOfDay.setHours(0, 0, 0, 0);
+    const all = listAsks(dirs.asks);
+    const asks = all
+      .filter((r) => r.status !== 'closed' || (r.closed_at && new Date(r.closed_at) >= startOfDay))
+      .map((r) => ({
+        ...r,
+        awake: r.status === 'sleeping' && Boolean(r.until) && new Date(r.until) <= t,
+        acknowledged: acknowledged(r),
+      }));
+    refreshGithub();
+    const backlog = readBacklog();
+    const work = readWork();
+    const items = backlog.items.map((i) => {
+      const w = work[i.id];
+      return w ? { ...i, work: { ...w, acknowledged: noteHandled(w.note_id), reply: noteReply(w.note_id) } } : i;
+    });
+    return {
+      schema: 'fm-dashboard-state.v1',
+      generated: t.toISOString(),
+      answering: true,
+      asks,
+      waiting_holds: waitingHolds(),
+      backlog: { available: backlog.available, error: backlog.error, items },
+      done: doneFeed(all, backlog),
+      sources: { github: github.status, github_error: github.error, done_days: DONE_DAYS },
+    };
+  }
+
+  function notifierCommand(title, message, url) {
+    if (env.FM_DASHBOARD_NOTIFIER) return [env.FM_DASHBOARD_NOTIFIER, [title, message, url]];
+    if (process.platform !== 'darwin') return null;
+    const dirsOnPath = (env.PATH || '').split(':').concat(['/opt/homebrew/bin', '/usr/local/bin']);
+    for (const d of dirsOnPath) {
+      const p = path.join(d, 'terminal-notifier');
+      try {
+        fs.accessSync(p, fs.constants.X_OK);
+        return [p, ['-title', title, '-message', message, '-open', url, '-group', `fm-dashboard-${url.split('#')[1] || 'page'}`]];
+      } catch {
+        // keep looking
+      }
+    }
+    const q = (s) => `"${String(s).replace(/[\\"]/g, '\\$&')}"`;
+    return ['osascript', ['-e', `display notification ${q(message)} with title ${q(title)}`]];
+  }
+
+  function notify(rec, why) {
+    if (readSetting(dirs.config, 'dashboard-alerts') === 'off') return;
+    const cmd = notifierCommand(`Firstmate: ${rec.id} ${why}`, rec.title, `http://127.0.0.1:${port}/#${rec.id}`);
+    if (!cmd) return;
+    try {
+      const child = spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true });
+      child.on('error', () => {});
+      child.unref();
+    } catch {
+      // a missing notifier never breaks the page
+    }
+  }
+
+  // Alerts fire for questions that appear, reopen, or wake from Later while
+  // this server runs; records already present at start are not re-announced.
+  function alerts(snap) {
+    for (const rec of snap.asks) {
+      if (rec.kind === 'wait') continue;
+      const prev = lastStatus.get(rec.id);
+      lastStatus.set(rec.id, rec.status);
+      if (!primed) {
+        if (rec.awake) alertedWake.add(`${rec.id}@${rec.until}`);
+        continue;
+      }
+      if (rec.status === 'open' && prev !== 'open') notify(rec, prev === undefined ? 'needs you' : 'is back');
+      const wakeKey = `${rec.id}@${rec.until}`;
+      if (rec.awake && !alertedWake.has(wakeKey)) {
+        alertedWake.add(wakeKey);
+        notify(rec, 'is back from Later');
+      }
+    }
+    primed = true;
+  }
+
+  function broadcast() {
+    for (const res of clients) res.write(`event: state\ndata: ${snapshotJson}\n\n`);
+  }
+
+  function refresh() {
+    let snap;
+    try {
+      snap = snapshot();
+    } catch (err) {
+      process.stderr.write(`fm-dashboard: snapshot failed: ${err.message}\n`);
+      return;
+    }
+    alerts(snap);
+    const { generated, ...rest } = snap;
+    const json = JSON.stringify(snap);
+    const sig = JSON.stringify(rest);
+    snapshotJson = json;
+    if (sig !== signature) {
+      signature = sig;
+      broadcast();
+    }
+  }
+
+  function schedule() {
+    if (debounce) return;
+    debounce = setTimeout(() => {
+      debounce = null;
+      refresh();
+    }, DEBOUNCE_MS);
+  }
+
+  function watchDir(dir, filter) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const w = fs.watch(dir, (_event, name) => {
+        if (!filter || !name || filter(String(name))) schedule();
+      });
+      w.on('error', () => {});
+      return w;
+    } catch {
+      return null;
+    }
+  }
+
+  function hostAllowed(req) {
+    const host = req.headers.host || '';
+    return host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+  }
+
+  function send(res, code, type, body, extra = {}) {
+    res.writeHead(code, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      ...extra,
+    });
+    res.end(body);
+  }
+
+  function sendJson(res, code, value) {
+    send(res, code, 'application/json; charset=utf-8', `${JSON.stringify(value)}\n`);
+  }
+
+  function originAllowed(req) {
+    const origin = req.headers.origin || '';
+    return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size <= BODY_LIMIT) chunks.push(chunk);
+      });
+      req.on('end', () => {
+        if (size > BODY_LIMIT) reject(new HttpError(413, 'the answer is too large'));
+        else resolve(Buffer.concat(chunks).toString('utf8'));
+      });
+      req.on('error', reject);
+    });
+  }
+
+  // The text firstmate reads, in the shape Lavish answers already carry.
+  function answerText(a) {
+    let what = a.choice || '(comment only)';
+    if (a.action === 'later') what = `Later, until ${a.until}`;
+    if (a.action === 'drop') what = "Drop it, I'm not doing this";
+    return { what, comment: a.note ? ` | comment: ${a.note}` : '' };
+  }
+
+  // Hands the answer to firstmate through bin/fm-inbox.sh, which records it
+  // durably and appends one wake before returning. A held ask's answer or drop
+  // goes through the keyed-answer intake; everything else is a plain note. The
+  // request id is fixed per ask revision and action, so a retry replays rather
+  // than sending twice.
+  function deliver(rec, a) {
+    const requestId = `dash-${rec.id}-r${rec.revision}-${a.action}`;
+    const { what, comment } = answerText(a);
+    const args = rec.task && a.action !== 'later'
+      ? ['answer', '--request-id', requestId, '--source', `the dashboard (${rec.id})`, '--json',
+        ...(a.choice && a.action === 'answer' ? ['--label', a.choice] : []),
+        ...(rec.task_home ? ['--home', rec.task_home] : []),
+        ...(rec.release && a.action === 'answer' ? ['--release'] : []),
+        '--', rec.task, `${what}${comment}`]
+      : ['note', '--request-id', requestId, '--json', '--',
+        `Captain answer from the dashboard [${rec.key}] ${rec.id} ${rec.title}: ${what}${comment}`];
+    const { receipt, status } = inbox(args);
+    return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
+  }
+
+  function parseAnswer(raw) {
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'the request body is not JSON');
+    }
+    if (!body || typeof body !== 'object') throw new HttpError(400, 'the request body must be an object');
+    if (!validId(String(body.id || ''))) throw new HttpError(400, 'id must look like Q12');
+    if (!Number.isInteger(body.revision)) throw new HttpError(400, 'revision must be an integer');
+    if (!ACTIONS.has(body.action)) throw new HttpError(400, 'action must be answer, later, drop or wake');
+    return {
+      id: body.id,
+      revision: body.revision,
+      action: body.action,
+      choice: oneLine(body.choice, 500),
+      note: oneLine(body.note, 8000),
+      until: body.until === undefined || body.until === null ? '' : String(body.until),
+    };
+  }
+
+  // POST /api/answer {id, revision, action: answer|later|drop, choice?, note?, until?}
+  // Delivers to firstmate and records the answer under the ask lock, so the
+  // record never says "sent" for something firstmate did not receive. 409 when
+  // the ask changed since the page rendered it or is no longer answerable.
+  function answer(a) {
+    const t = now();
+    if (a.action === 'wake') return wake(a, t);
+    let until = null;
+    if (a.action === 'later') {
+      try {
+        until = parseUntil(a.until, t);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+      if (new Date(until) <= t) throw new HttpError(400, 'pick a time in the future');
+    }
+    try {
+      return mutateAsk(dirs.asks, a.id, (rec) => {
+        if (rec.revision !== a.revision) {
+          throw new HttpError(409, `${rec.id} changed since the page showed it; read it again before answering`);
+        }
+        if (rec.kind === 'wait') throw new HttpError(409, `${rec.id} is waiting on ${rec.waiting_on}, not on you`);
+        if (rec.status !== 'open' && rec.status !== 'sleeping') {
+          throw new HttpError(409, `${rec.id} is already ${rec.status}`);
+        }
+        if (a.action === 'answer' && !a.choice && !a.note) throw new HttpError(400, 'pick an option or write a note');
+        if (a.choice && !(rec.options || []).some((o) => o.label === a.choice)) {
+          throw new HttpError(400, `"${a.choice}" is not one of ${rec.id}'s options`);
+        }
+        const sent = deliver(rec, { ...a, until });
+        return recordAnswer(rec, {
+          via: 'dashboard', action: a.action, choice: a.choice || null, note: a.note || null, until, ...sent,
+        }, t);
+      }, t);
+    } catch (err) {
+      if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
+      throw err;
+    }
+  }
+
+  // {action: wake} brings a snoozed ask back now. Firstmate already knows it
+  // was deferred and acts only on an answer, so nothing is sent.
+  function wake(a, t) {
+    try {
+      return mutateAsk(dirs.asks, a.id, (rec) => {
+        if (rec.revision !== a.revision) {
+          throw new HttpError(409, `${rec.id} changed since the page showed it; read it again first`);
+        }
+        if (rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is ${rec.status}, not snoozed`);
+        rec.status = 'open';
+        rec.until = null;
+        return rec;
+      }, t);
+    } catch (err) {
+      if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
+      throw err;
+    }
+  }
+
+  function parseWork(raw) {
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'the request body is not JSON');
+    }
+    if (!body || typeof body !== 'object') throw new HttpError(400, 'the request body must be an object');
+    const task = String(body.task || '');
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(task)) throw new HttpError(400, 'task must be a backlog task id');
+    const request = String(body.request || '');
+    if (!/^[A-Za-z0-9]{6,40}$/.test(request)) throw new HttpError(400, 'request must be a short random id');
+    return { task, request, note: oneLine(body.note, 8000) };
+  }
+
+  // Runs bin/fm-inbox.sh with --json and returns its receipt and exit status;
+  // anything but a receipt (exit 0, or 3 for saved-but-not-alerted) is a 502.
+  function inbox(args) {
+    const run = spawnSync(path.join(dirs.root, 'bin', 'fm-inbox.sh'), args, {
+      env, encoding: 'utf8', timeout: DELIVERY_TIMEOUT_MS, maxBuffer: 1024 * 1024,
+    });
+    const lines = String(run.stdout || '').trim().split('\n');
+    let receipt = null;
+    try {
+      receipt = JSON.parse(lines[lines.length - 1]);
+    } catch {
+      receipt = null;
+    }
+    if (run.error || (run.status !== 0 && run.status !== 3) || !receipt || !receipt.id) {
+      const why = String(run.stderr || '').trim().split('\n').filter(Boolean).slice(-2).join(' ')
+        || (run.error ? run.error.message : `exit ${run.status}`);
+      throw new HttpError(502, `firstmate did not receive it: ${why}`);
+    }
+    return { receipt, status: run.status };
+  }
+
+  function writeWork(task, record) {
+    withLock(dirs.asks, () => {
+      const all = readWork();
+      all[task] = record;
+      fs.mkdirSync(path.dirname(workFile), { recursive: true });
+      const tmp = `${workFile}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(all, null, 2)}\n`);
+      fs.renameSync(tmp, workFile);
+    });
+  }
+
+  // POST /api/work {task, request, note?}
+  // Hands one queued item to firstmate as an inbox note, then records it. A
+  // task holds one request until firstmate acknowledges it, so a second start
+  // returns the open request (reused: true) instead of sending another note,
+  // and the page's request id makes a retried click replay rather than resend.
+  function work(w) {
+    const backlog = readBacklog(true);
+    if (!backlog.available) throw new HttpError(503, `the backlog cannot be read: ${backlog.error}`);
+    const item = backlog.items.find((i) => i.id === w.task);
+    if (!item) throw new HttpError(404, `${w.task} is not an open item in this backlog`);
+    const open = readWork()[w.task];
+    if (open && open.note_id && !noteHandled(open.note_id)) return { task: w.task, reused: true, ...open };
+    if (item.state !== 'queued') throw new HttpError(409, `${w.task} is ${item.state.replace('_', ' ')}, not queued`);
+    const requestId = `dash-work-${w.task}-${w.request}`;
+    const text = `Captain from the dashboard: work on this now [backlog ${w.task}] ${item.title}`
+      + ` | comment: ${w.note || '(none)'}`;
+    const { receipt, status } = inbox(['note', '--request-id', requestId, '--json', '--', text]);
+    const record = {
+      at: now().toISOString(), note: w.note || null, request_id: requestId, note_id: receipt.id,
+      delivery: status === 3 ? 'saved' : 'announced', nudges: 0, nudged_at: null,
+    };
+    writeWork(w.task, record);
+    return { task: w.task, text, reused: false, ...record };
+  }
+
+  // POST /api/work/nudge {task}
+  // Reminds firstmate of a start request it has not acknowledged. A request
+  // that was saved but never alerted is announced; one already announced gets a
+  // short reminder note that names the same request, so the work still starts
+  // once. At most one nudge per NUDGE_GAP_MS.
+  function nudge(task) {
+    const rec = readWork()[task];
+    if (!rec || !rec.note_id) throw new HttpError(404, `there is no start request for ${task}`);
+    if (noteHandled(rec.note_id)) throw new HttpError(409, `firstmate already has the request for ${task}`);
+    const t = now();
+    if (rec.nudged_at && t - new Date(rec.nudged_at) < NUDGE_GAP_MS) {
+      throw new HttpError(429, 'firstmate was nudged less than a minute ago');
+    }
+    const announced = inbox(['announce', '--json', rec.note_id]);
+    let how = 'announced';
+    if (announced.receipt.outcome !== 'created') {
+      const n = (rec.nudges || 0) + 1;
+      const text = `Captain from the dashboard: reminder, still waiting on the start request for [backlog ${task}]`
+        + ` (inbox note ${rec.note_id}). It is the same request, not a new one.`;
+      const sent = inbox(['note', '--request-id', `dash-nudge-${task}-${rec.note_id}-${n}`, '--json', '--', text]);
+      how = sent.status === 3 ? 'saved' : 'reminded';
+    }
+    const record = { ...rec, nudges: (rec.nudges || 0) + 1, nudged_at: t.toISOString() };
+    writeWork(task, record);
+    return { task, how, ...record };
+  }
+
+  function parseOpen(raw) {
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'the request body is not JSON');
+    }
+    if (!body || typeof body !== 'object') throw new HttpError(400, 'the request body must be an object');
+    const id = body.id === undefined || body.id === null ? null : String(body.id);
+    if (id !== null && !validId(id)) throw new HttpError(400, 'id must look like Q12');
+    const file = String(body.path || '');
+    if (!file.startsWith('/') || file.length > 4096) throw new HttpError(400, 'path must be an absolute path');
+    return { id, file };
+  }
+
+  function openerCommand(file) {
+    if (env.FM_DASHBOARD_OPENER) return [env.FM_DASHBOARD_OPENER, [file]];
+    if (process.platform === 'darwin') return ['/usr/bin/open', [file]];
+    return ['xdg-open', [file]];
+  }
+
+  // Every local path the page shows outside the asks: backlog links and
+  // report paths in the done feed.
+  function shownPaths() {
+    const found = new Set();
+    const backlog = readBacklog();
+    for (const i of [...backlog.items, ...(backlog.done || [])]) {
+      for (const l of i.links || []) if (l.path) found.add(l.path);
+    }
+    for (const d of statusDone(new Date(now().getTime() - DONE_DAYS * DAY_MS))) {
+      if (d.report && d.report.startsWith('/')) found.add(d.report);
+      for (const m of String(d.title).matchAll(LOCAL_PATH_RE)) found.add(m[0]);
+    }
+    return found;
+  }
+
+  // POST /api/open {id?, path}
+  // Opens a local file in the captain's default app for its type. With id,
+  // only a path written in that ask's own text; without, only a path the page
+  // shows (an ask, a backlog item or a finished job). The file must exist.
+  function openFile(o) {
+    if (o.id) {
+      const rec = listAsks(dirs.asks).find((r) => r.id === o.id);
+      if (!rec) throw new HttpError(404, `${o.id} is not an ask`);
+      if (!askPaths(rec).includes(o.file)) throw new HttpError(403, `${o.id} does not mention that path`);
+    } else if (!listAsks(dirs.asks).some((r) => askPaths(r).includes(o.file)) && !shownPaths().has(o.file)) {
+      throw new HttpError(403, 'the page does not show that path');
+    }
+    if (!fs.existsSync(o.file)) throw new HttpError(404, `${o.file} does not exist`);
+    const [cmd, args] = openerCommand(o.file);
+    try {
+      const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+      child.on('error', () => {});
+      child.unref();
+    } catch (err) {
+      throw new HttpError(502, `the file could not be opened: ${err.message}`);
+    }
+    return { id: o.id, path: o.file };
+  }
+
+  async function handle(req, res) {
+    if (!hostAllowed(req)) return send(res, 403, 'text/plain; charset=utf-8', 'forbidden host\n');
+    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    if (req.method === 'GET' && UI_FILES[url.pathname]) {
+      const [file, type] = UI_FILES[url.pathname];
+      return send(res, 200, type, fs.readFileSync(path.join(uiDir, file)), { 'Content-Security-Policy': CSP });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/state') {
+      refresh();
+      return send(res, 200, 'application/json; charset=utf-8', `${snapshotJson}\n`);
+    }
+    if (req.method === 'GET' && url.pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      refresh();
+      res.write(`retry: 2000\nevent: state\ndata: ${snapshotJson}\n\n`);
+      clients.add(res);
+      req.on('close', () => clients.delete(res));
+      return undefined;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/answer') {
+      if (!originAllowed(req)) throw new HttpError(403, 'answers are accepted only from this page');
+      if (!/^application\/json(;|$)/.test(req.headers['content-type'] || '')) {
+        throw new HttpError(415, 'send the answer as application/json');
+      }
+      const a = parseAnswer(await readBody(req));
+      const rec = answer(a);
+      refresh();
+      const warning = a.action !== 'wake' && rec.answer && rec.answer.delivery === 'saved'
+        ? 'Saved for firstmate, but it was not alerted; mention it in the terminal.'
+        : null;
+      return sendJson(res, 200, { ok: true, ask: rec, warning });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/work') {
+      if (!originAllowed(req)) throw new HttpError(403, 'requests are accepted only from this page');
+      if (!/^application\/json(;|$)/.test(req.headers['content-type'] || '')) {
+        throw new HttpError(415, 'send the request as application/json');
+      }
+      const sent = work(parseWork(await readBody(req)));
+      refresh();
+      const warning = sent.delivery === 'saved' ? 'Saved for firstmate, but it was not alerted; mention it in the terminal.' : null;
+      return sendJson(res, 200, { ok: true, work: sent, warning });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/open') {
+      if (!originAllowed(req)) throw new HttpError(403, 'requests are accepted only from this page');
+      if (!/^application\/json(;|$)/.test(req.headers['content-type'] || '')) {
+        throw new HttpError(415, 'send the request as application/json');
+      }
+      return sendJson(res, 200, { ok: true, opened: openFile(parseOpen(await readBody(req))) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/work/nudge') {
+      if (!originAllowed(req)) throw new HttpError(403, 'requests are accepted only from this page');
+      if (!/^application\/json(;|$)/.test(req.headers['content-type'] || '')) {
+        throw new HttpError(415, 'send the request as application/json');
+      }
+      let body;
+      try {
+        body = JSON.parse(await readBody(req));
+      } catch {
+        throw new HttpError(400, 'the request body is not JSON');
+      }
+      const task = String((body && body.task) || '');
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(task)) throw new HttpError(400, 'task must be a backlog task id');
+      const sent = nudge(task);
+      refresh();
+      return sendJson(res, 200, { ok: true, work: sent });
+    }
+    return sendJson(res, 404, { error: 'not found' });
+  }
+
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      if (err instanceof HttpError) {
+        if (!res.headersSent) sendJson(res, err.status, { error: err.message });
+        else res.end();
+        return;
+      }
+      process.stderr.write(`fm-dashboard: ${err.stack || err}\n`);
+      if (!res.headersSent) sendJson(res, 500, { error: 'internal error' });
+      else res.end();
+    });
+  });
+
+  const timers = [];
+  const watchers = [];
+
+  function start(requestedPort) {
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(requestedPort, '127.0.0.1', () => {
+        port = server.address().port;
+        refresh();
+        watchers.push(watchDir(dirs.asks, (n) => n.endsWith('.json')));
+        watchers.push(watchDir(dirs.state, (n) => n === 'captain-view.json'));
+        timers.push(setInterval(() => {
+          const sig = pollSignature();
+          if (sig !== lastPoll) {
+            lastPoll = sig;
+            refresh();
+          }
+        }, POLL_MS));
+        timers.push(setInterval(refresh, WAKE_CHECK_MS));
+        timers.push(setInterval(() => {
+          for (const res of clients) res.write(': keepalive\n\n');
+        }, HEARTBEAT_MS));
+        resolve(port);
+      });
+    });
+  }
+
+  // A cheap change signature, so a missed watch event costs at most one poll.
+  let lastPoll = '';
+  function pollSignature() {
+    const parts = [];
+    for (const dir of [dirs.asks, handledDir]) {
+      try {
+        for (const name of fs.readdirSync(dir)) {
+          if (dir === handledDir && !name.endsWith('.note')) continue;
+          if (dir === dirs.asks && !name.endsWith('.json')) continue;
+          const st = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+          parts.push(`${name}:${st ? st.mtimeMs : 0}`);
+        }
+      } catch {
+        parts.push(`${dir}:absent`);
+      }
+    }
+    for (const f of [viewFile, path.join(dataDir, 'backlog.md'), workFile]) {
+      const st = fs.statSync(f, { throwIfNoEntry: false });
+      parts.push(`${f}:${st ? st.mtimeMs : 0}`);
+    }
+    for (const dir of [repliesDir, dirs.state]) {
+      try {
+        for (const name of fs.readdirSync(dir)) {
+          if (dir === dirs.state && !name.endsWith('.status')) continue;
+          const st = fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
+          parts.push(`${name}:${st ? st.mtimeMs : 0}`);
+        }
+      } catch {
+        // absent until the first reply or status line
+      }
+    }
+    return parts.join('|');
+  }
+
+  function close() {
+    for (const t of timers) clearInterval(t);
+    for (const w of watchers) if (w) w.close();
+    for (const res of clients) res.end();
+    clients.clear();
+    return new Promise((resolve) => server.close(() => resolve()));
+  }
+
+  return { start, close, dirs, runDir, get port() { return port; } };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const dash = createDashboard();
+  const record = path.join(dash.runDir, 'server.json');
+  let listening;
+  try {
+    listening = await dash.start(args.port);
+  } catch (err) {
+    process.stderr.write(`fm-dashboard: cannot listen on 127.0.0.1:${args.port}: ${err.message}\n`);
+    process.exit(1);
+  }
+  fs.mkdirSync(dash.runDir, { recursive: true });
+  const tmp = `${record}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify({
+    schema: 'fm-dashboard-server.v1',
+    pid: process.pid,
+    port: listening,
+    url: `http://127.0.0.1:${listening}/`,
+    home: dash.dirs.home,
+    started_at: new Date().toISOString(),
+  })}\n`);
+  fs.renameSync(tmp, record);
+  process.stderr.write(`fm-dashboard: listening on http://127.0.0.1:${listening}/ (pid ${process.pid})\n`);
+  const stop = async () => {
+    try {
+      const rec = JSON.parse(fs.readFileSync(record, 'utf8'));
+      if (rec.pid === process.pid) fs.rmSync(record, { force: true });
+    } catch {
+      // already gone
+    }
+    await dash.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  process.on('SIGHUP', () => {});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

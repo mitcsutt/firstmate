@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Tests for the captain ask records (bin/fm-ask.sh, schema fm-ask.v1) that the
+# firstmate dashboard renders.
+set -u
+
+# shellcheck source=tests/lib.sh
+# shellcheck disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+
+ASK="$ROOT/bin/fm-ask.sh"
+TMP_ROOT=$(fm_test_tmproot fm-ask)
+
+make_home() {  # <name>
+  local home="$TMP_ROOT/$1"
+  mkdir -p "$home/state" "$home/config" "$home/data"
+  printf '%s\n' "$home"
+}
+
+ask() {  # <home> <args...>
+  local home=$1
+  shift
+  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
+}
+
+field() {  # <home> <id> <jq>
+  jq -r "$3" "$1/state/asks/$2.json"
+}
+
+test_add_writes_a_complete_record_with_stable_ids() {
+  local home out
+  home=$(make_home add)
+  out=$(ask "$home" add --title "Merge web 1234?" \
+    --link "web#1234=https://github.com/acme/web/pull/1234" --chip approved --chip "checks green" \
+    --since "Alice approved at 09:40" --context $'Ready to merge.\n- one nit fixed' \
+    --option "Merge now; firstmate watches the deploy" --detail "Squash-merges; the deploy starts" \
+    --option "Wait for Bob" --recommend 1) || fail "add: $out"
+  assert_equals Q1 "$out" "the first ask is Q1"
+  assert_equals fm-ask.v1 "$(field "$home" Q1 .schema)" "schema"
+  assert_equals open "$(field "$home" Q1 .status)" "a new ask is open"
+  assert_equals 1 "$(field "$home" Q1 .revision)" "first revision"
+  assert_equals merge-web-1234 "$(field "$home" Q1 .key)" "key derives from the title"
+  assert_equals "https://github.com/acme/web/pull/1234" "$(field "$home" Q1 '.links[0].url')" "link url"
+  assert_equals "web#1234" "$(field "$home" Q1 '.links[0].label')" "link label"
+  assert_equals "Squash-merges; the deploy starts" "$(field "$home" Q1 '.options[0].detail')" "option detail"
+  assert_equals "true false" "$(field "$home" Q1 '[.options[].recommended] | map(tostring) | join(" ")')" "recommended option"
+  out=$(ask "$home" add --title "Second") || fail "second add"
+  assert_equals Q2 "$out" "ids increase"
+  pass "add writes a complete record with stable ids"
+}
+
+test_refused_add_writes_nothing_and_keeps_numbering() {
+  local home rc out
+  home=$(make_home refuse)
+  out=$(ask "$home" add --title "Waiting" --kind wait 2>&1)
+  rc=$?
+  expect_code 1 "$rc" "a wait without --waiting-on"
+  assert_contains "$out" "waiting-on" "the refusal names the missing field"
+  out=$(ask "$home" add --title "Bad link" --link "javascript:alert(1)" 2>&1)
+  expect_code 1 "$?" "a non-http link"
+  out=$(ask "$home" add --title "Bad pick" --option a --recommend 3 2>&1)
+  expect_code 1 "$?" "a recommend outside the options"
+  assert_equals "" "$(find "$home/state/asks" -name 'Q*.json' 2>/dev/null)" "no record from a refused add"
+  out=$(ask "$home" add --title "First real") || fail "add after refusals"
+  assert_equals Q1 "$out" "refusals do not consume ids"
+  pass "a refused add writes nothing and keeps numbering"
+}
+
+test_update_replaces_given_fields_and_bumps_revision() {
+  local home
+  home=$(make_home update)
+  ask "$home" add --title "Old title" --chip a --chip b --option x --option y >/dev/null || fail "add"
+  ask "$home" update Q1 --title "New title" --chip c >/dev/null || fail "update"
+  assert_equals "New title" "$(field "$home" Q1 .title)" "title replaced"
+  assert_equals c "$(field "$home" Q1 '.chips | join(",")')" "a list flag replaces the whole list"
+  assert_equals "x,y" "$(field "$home" Q1 '[.options[].label] | join(",")')" "absent fields are kept"
+  assert_equals 2 "$(field "$home" Q1 .revision)" "revision bumps"
+  pass "update replaces given fields and bumps the revision"
+}
+
+test_chat_answer_later_close_and_reopen() {
+  local home out
+  home=$(make_home lifecycle)
+  ask "$home" add --title "Post the reply?" --option "Post it" >/dev/null || fail "add"
+  ask "$home" add --title "Run the audit" --kind command --command "bin/audit.sh" >/dev/null || fail "add command"
+  ask "$home" add --title "Bob's review" --kind wait --waiting-on Bob >/dev/null || fail "add wait"
+  ask "$home" answer Q1 --via chat --choice "Post it" >/dev/null || fail "chat answer"
+  assert_equals answered "$(field "$home" Q1 .status)" "answered"
+  assert_equals chat "$(field "$home" Q1 .answer.via)" "recorded as a chat answer"
+  out=$(ask "$home" answer Q3 --via chat --text "ok" 2>&1)
+  expect_code 1 "$?" "a wait has nothing to answer"
+  out=$(ask "$home" answer Q2 --text "ok" 2>&1)
+  expect_code 1 "$?" "answer needs --via chat"
+  ask "$home" later Q2 --until +2h >/dev/null || fail "later"
+  assert_equals sleeping "$(field "$home" Q2 .status)" "later sleeps the ask"
+  [ -n "$(field "$home" Q2 .until)" ] || fail "later records the wake time"
+  out=$(ask "$home" later Q2 --until "tea time" 2>&1)
+  expect_code 1 "$?" "an unreadable time is refused"
+  ask "$home" close Q1 --outcome "Reply posted" >/dev/null || fail "close"
+  assert_equals "closed|Reply posted" "$(field "$home" Q1 '.status + "|" + .outcome')" "closed with outcome"
+  out=$(ask "$home" answer Q1 --via chat --text again 2>&1)
+  expect_code 1 "$?" "a closed ask cannot be answered"
+  ask "$home" reopen Q1 --title "Post the shorter reply?" >/dev/null || fail "reopen"
+  assert_equals "open|null|Post the shorter reply?" "$(field "$home" Q1 '.status + "|" + (.answer|tostring) + "|" + .title')" "reopen asks again"
+  out=$(ask "$home" list)
+  assert_contains "$out" "Q1" "list shows open asks"
+  ask "$home" close Q3 >/dev/null || fail "close wait"
+  assert_not_contains "$(ask "$home" list)" "Q3" "list hides closed asks"
+  assert_contains "$(ask "$home" list --all)" "Q3" "list --all shows closed asks"
+  pass "chat answer, later, close and reopen"
+}
+
+test_next_id_raises_the_floor_only() {
+  local home out
+  home=$(make_home floor)
+  out=$(ask "$home" next-id 104) || fail "next-id"
+  assert_equals Q104 "$out" "floor raised"
+  assert_equals Q104 "$(ask "$home" add --title one)" "numbering continues from the floor"
+  assert_equals Q105 "$(ask "$home" next-id 50)" "a lower floor never lowers numbering"
+  pass "next-id raises the floor only"
+}
+
+test_concurrent_adds_get_unique_ids() {
+  local home i ids
+  home=$(make_home concurrent)
+  for i in 1 2 3 4 5 6 7 8; do
+    ask "$home" add --title "parallel $i" >"$home/out.$i" 2>&1 &
+  done
+  wait
+  ids=$(cat "$home"/out.* | sort -u | wc -l | tr -d ' ')
+  assert_equals 8 "$ids" "eight parallel adds, eight distinct ids"
+  assert_equals 8 "$(find "$home/state/asks" -name 'Q*.json' | wc -l | tr -d ' ')" "eight records"
+  pass "concurrent adds get unique ids"
+}
+
+test_wait_next_and_checked_at_fields() {
+  local home out
+  home=$(make_home waitfields)
+  ask "$home" add --title "Carol reviews" --kind wait --waiting-on Carol \
+    --next "Merge card once the thread is resolved" --checked-at 2026-12-08T02:10:00Z >/dev/null || fail "add"
+  assert_equals "Merge card once the thread is resolved" "$(field "$home" Q1 .next)" "next is recorded"
+  assert_equals 2026-12-08T02:10:00.000Z "$(field "$home" Q1 .checked_at)" "checked-at is stored as ISO"
+  ask "$home" update Q1 --checked-at now >/dev/null || fail "update checked-at now"
+  [ "$(field "$home" Q1 .checked_at)" != 2026-12-08T02:10:00.000Z ] || fail "now restamps checked-at"
+  ask "$home" update Q1 --next "" >/dev/null || fail "clear next"
+  assert_equals null "$(field "$home" Q1 .next)" "an empty next clears it"
+  out=$(ask "$home" update Q1 --checked-at yesterday 2>&1)
+  expect_code 1 "$?" "an unreadable checked-at is refused"
+  ask "$home" add --title "Plain question" >/dev/null || fail "add Q2"
+  assert_equals "null null" "$(field "$home" Q2 '[.next, .checked_at] | map(tostring) | join(" ")')" "new fields default to null"
+  pass "waits record next and checked-at"
+}
+
+fm_test_run \
+  test_wait_next_and_checked_at_fields \
+  test_add_writes_a_complete_record_with_stable_ids \
+  test_refused_add_writes_nothing_and_keeps_numbering \
+  test_update_replaces_given_fields_and_bumps_revision \
+  test_chat_answer_later_close_and_reopen \
+  test_next_id_raises_the_floor_only \
+  test_concurrent_adds_get_unique_ids
