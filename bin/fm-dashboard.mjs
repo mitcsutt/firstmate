@@ -13,6 +13,9 @@
 //   GET  /                   the page (bin/fm-dashboard-ui/)
 //   GET  /api/state          the current snapshot (schema fm-dashboard-state.v1)
 //   GET  /api/events         server-sent events; one `state` event per change
+//                            Either takes ?view=summary: no done feed or backlog items,
+//                            plus `counts` and `now` (ask ids that need the captain, in
+//                            the page's order, from bin/fm-dashboard-ui/order.cjs).
 //   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer())
 //   POST /api/work           ask firstmate to start one queued backlog item (see work())
 //   POST /api/work/nudge     remind firstmate of a start request it has not picked up (see nudge())
@@ -21,7 +24,10 @@
 // blocks DNS rebinding. Responses carry no CORS headers, so no other origin can
 // read them. A POST must also carry an Origin of this server and a JSON content
 // type, which a cross-site form or script cannot send without a preflight this
-// server never grants.
+// server never grants. POST /api/answer also takes a local app that sends no
+// Origin and the header X-Firstmate-Client: herdr; the answer is then recorded
+// via herdr. A browser cannot add that header cross-site without a preflight,
+// and a request with any foreign Origin is refused whatever its headers.
 //
 // Runtime record: state/dashboard/server.json (schema fm-dashboard-server.v1:
 // pid, port, url, home, started_at), written once listening and removed on a
@@ -49,14 +55,18 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
   AskError, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, validId, withLock,
 } from './fm-ask.mjs';
 
+const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
+
 const UI_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/order.cjs': ['order.cjs', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -338,7 +348,9 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   const viewFile = path.join(dirs.state, 'captain-view.json');
   let port = 0;
   let snapshotJson = '';
+  let summaryJson = '';
   let signature = '';
+  let summarySignature = '';
   let debounce = null;
   const clients = new Set();
   const lastStatus = new Map();
@@ -733,8 +745,20 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     primed = true;
   }
 
-  function broadcast() {
-    for (const res of clients) res.write(`event: state\ndata: ${snapshotJson}\n\n`);
+  function summaryOf(snap) {
+    const { done, ...rest } = snap;
+    return {
+      ...rest,
+      view: 'summary',
+      backlog: { available: snap.backlog.available, error: snap.backlog.error, count: snap.backlog.items.length },
+      counts: FmOrder.counts(snap.asks, snap.waiting_holds),
+      now: FmOrder.nowOrder(snap.asks),
+    };
+  }
+
+  function broadcast(summary) {
+    const json = summary ? summaryJson : snapshotJson;
+    for (const res of clients) if (res.fmSummary === summary) res.write(`event: state\ndata: ${json}\n\n`);
   }
 
   function refresh() {
@@ -750,9 +774,17 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const json = JSON.stringify(snap);
     const sig = JSON.stringify(rest);
     snapshotJson = json;
+    const sum = summaryOf(snap);
+    const { generated: sumGenerated, ...sumRest } = sum;
+    const sumSig = JSON.stringify(sumRest);
+    summaryJson = JSON.stringify(sum);
     if (sig !== signature) {
       signature = sig;
-      broadcast();
+      broadcast(false);
+    }
+    if (sumSig !== summarySignature) {
+      summarySignature = sumSig;
+      broadcast(true);
     }
   }
 
@@ -800,6 +832,10 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   function originAllowed(req) {
     const origin = req.headers.origin || '';
     return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+  }
+
+  function herdrAllowed(req) {
+    return !req.headers.origin && req.headers['x-firstmate-client'] === 'herdr';
   }
 
   function readBody(req) {
@@ -871,7 +907,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // Delivers to firstmate and records the answer under the ask lock, so the
   // record never says "sent" for something firstmate did not receive. 409 when
   // the ask changed since the page rendered it or is no longer answerable.
-  function answer(a) {
+  function answer(a, via = 'dashboard') {
     const t = now();
     if (a.action === 'wake') return wake(a, t);
     let until = null;
@@ -898,7 +934,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         }
         const sent = deliver(rec, { ...a, until });
         return recordAnswer(rec, {
-          via: 'dashboard', action: a.action, choice: a.choice || null, note: a.note || null, until, ...sent,
+          via, action: a.action, choice: a.choice || null, note: a.note || null, until, ...sent,
         }, t);
       }, t);
     } catch (err) {
@@ -1094,7 +1130,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     }
     if (req.method === 'GET' && url.pathname === '/api/state') {
       refresh();
-      return send(res, 200, 'application/json; charset=utf-8', `${snapshotJson}\n`);
+      return send(res, 200, 'application/json; charset=utf-8', `${url.searchParams.get('view') === 'summary' ? summaryJson : snapshotJson}\n`);
     }
     if (req.method === 'GET' && url.pathname === '/api/events') {
       res.writeHead(200, {
@@ -1104,18 +1140,20 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         'X-Content-Type-Options': 'nosniff',
       });
       refresh();
-      res.write(`retry: 2000\nevent: state\ndata: ${snapshotJson}\n\n`);
+      res.fmSummary = url.searchParams.get('view') === 'summary';
+      res.write(`retry: 2000\nevent: state\ndata: ${res.fmSummary ? summaryJson : snapshotJson}\n\n`);
       clients.add(res);
       req.on('close', () => clients.delete(res));
       return undefined;
     }
     if (req.method === 'POST' && url.pathname === '/api/answer') {
-      if (!originAllowed(req)) throw new HttpError(403, 'answers are accepted only from this page');
+      const via = originAllowed(req) ? 'dashboard' : herdrAllowed(req) ? 'herdr' : null;
+      if (!via) throw new HttpError(403, 'answers are accepted only from this page');
       if (!/^application\/json(;|$)/.test(req.headers['content-type'] || '')) {
         throw new HttpError(415, 'send the answer as application/json');
       }
       const a = parseAnswer(await readBody(req));
-      const rec = answer(a);
+      const rec = answer(a, via);
       refresh();
       const warning = a.action !== 'wake' && rec.answer && rec.answer.delivery === 'saved'
         ? 'Saved for firstmate, but it was not alerted; mention it in the terminal.'

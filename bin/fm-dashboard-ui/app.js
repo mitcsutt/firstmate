@@ -262,7 +262,7 @@ const activeTray = () => S.tray.filter((t) => t.stage !== 'undone');
 
 /* ================= records -> page objects ================= */
 function normOpts(opts) { return (opts || []).map((o) => ({ ...o, raw: o.label, label: normLabel(o.label, parseWho(o.detail).who) })); }
-const isOpen = (r) => r.kind !== 'wait' && (r.status === 'open' || (r.status === 'sleeping' && r.awake));
+const isOpen = FmOrder.isOpen;
 function askFrom(r) {
   return {
     id: r.id, kind: r.kind, title: voice(r.title), links: r.links || [], chips: r.chips || [], since: r.since, context: r.context,
@@ -454,7 +454,8 @@ function syncAsks(snap, first) {
     if (r && isOpen(r)) { if (r.revision !== a.revision) updateAsk(a, r); continue; }
     leftElsewhere(a, r);
   }
-  const fresh = snap.asks.filter((r) => isOpen(r) && !pending.has(r.id) && !S.asks.some((a) => a.id === r.id) && !S.snoozed.some((s) => s.pending && s.ask.id === r.id));
+  const byId = new Map(snap.asks.map((r) => [r.id, r]));
+  const fresh = FmOrder.nowOrder(snap.asks).map((id) => byId.get(id)).filter((r) => !pending.has(r.id) && !S.asks.some((a) => a.id === r.id) && !S.snoozed.some((s) => s.pending && s.ask.id === r.id));
   const seen = store.get('seen', 0);
   for (const r of fresh) {
     const a = askFrom(r);
