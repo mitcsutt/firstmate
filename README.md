@@ -18,6 +18,53 @@
   /></a>
 </p>
 
+> [!NOTE]
+> **This is a personal fork of [kunchenguid/firstmate](https://github.com/kunchenguid/firstmate).**
+> It tracks upstream `main` and carries a few changes on top that I use day to day and haven't upstreamed (some are still being tried out).
+> Everything below the fork notes is upstream's README.
+
+## Fork changes
+
+| Change | What it adds |
+| --- | --- |
+| Firstmate dashboard | A local web page for the asks waiting on you: one question at a time with a few seconds to undo each answer, a Backlog tab whose "Start now" sends a queued item to firstmate, and a Done tab of recently finished work with its links (`bin/fm-dashboard.sh`, `bin/fm-ask.sh`). |
+| `/captain-asks` skill | Keeps one live "Waiting on you" page of every question, approval and command waiting on you, on Lavish by default or on the dashboard. |
+| Captain hold state | `bin/fm-captain-view.sh` projects every open captain hold into `state/captain-view.json`; `fm-captain-hold.sh hold --input` validates a typed-answer line and appends it to the hold. |
+| PR status commands | `bin/fm-pr-snapshot.sh <owner/repo#N>...` prints a one-line status per PR; `bin/fm-prs.sh` sorts your, review-requested and fleet PRs into lanes and can write `state/prs.json`. |
+| Status outcome tags | `done` and `failed` status lines can carry optional `[pr=<url>]` and `[report=<path>]` tags. |
+| Claude provider mirroring | Unpinned Claude worker launches copy firstmate's own `CLAUDE_CODE_USE_*` switches (Bedrock, Vertex and so on), so a stale tmux or hc environment can't move workers onto another provider. `bin/fm-provider-check.sh` reports a mismatch, and bootstrap shows it as `PROVIDER_MISMATCH`. |
+| cmux spawn retry | Retries the workspace lookup for about three seconds after creating a cmux workspace, so listing lag no longer fails the spawn and leaves an orphan. |
+
+### Setup for the fork changes
+
+Most changes need nothing. The dashboard is opt-in:
+
+```sh
+echo dashboard > config/captain-surface   # default is lavish
+bin/fm-dashboard.sh ensure                # starts the local server (port 4390)
+bin/fm-dashboard.sh open                  # opens the page
+```
+
+Every new session runs `bin/fm-dashboard.sh ensure` in the background, so the server follows that file from then on.
+To switch back, write `lavish` to `config/captain-surface` (or delete it) and run `bin/fm-dashboard.sh ensure` to stop the server.
+Optional files: `config/dashboard-port` (default 4390), `config/dashboard-alerts` (`off` silences the desktop alert per question), and `config/dashboard-github` (`off` stops the Done tab reading your merged PRs through `gh`).
+The full reference is the "Captain surface" section of `docs/configuration.md`.
+
+`fm-pr-snapshot.sh` and `fm-prs.sh` need an authenticated `gh`.
+
+### Staying in sync with upstream
+
+```sh
+git remote add upstream https://github.com/kunchenguid/firstmate.git   # once
+git fetch upstream
+git rebase upstream/main
+git push --force-with-lease origin main
+```
+
+The fork changes are kept as a few squashed commits on top of upstream `main`, so a rebase replays them cleanly.
+
+---
+
 <h3 align="center">Talk to one agent. Ship with a crew.</h3>
 
 <p align="center">
