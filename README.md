@@ -34,6 +34,7 @@
 | Status outcome tags | `done` and `failed` status lines can carry optional `[pr=<url>]` and `[report=<path>]` tags. |
 | Claude provider mirroring | Unpinned Claude worker launches copy firstmate's own `CLAUDE_CODE_USE_*` switches (Bedrock, Vertex and so on), so a stale tmux or hc environment can't move workers onto another provider. `bin/fm-provider-check.sh` reports a mismatch, and bootstrap shows it as `PROVIDER_MISMATCH`. |
 | cmux spawn retry | Retries the workspace lookup for about three seconds after creating a cmux workspace, so listing lag no longer fails the spawn and leaves an orphan. |
+| Herdr sidebar mod | A Herdr desktop sidebar accordion that shows the dashboard's asks (answerable inline) and your crew, from `herdr-mod/firstmate-sidebar/` (`bin/fm-herdr-sidebar.sh`). |
 
 ### Setup for the fork changes
 
@@ -51,6 +52,32 @@ Optional files: `config/dashboard-port` (default 4390), `config/dashboard-alerts
 The full reference is the "Captain surface" section of `docs/configuration.md`.
 
 `fm-pr-snapshot.sh` and `fm-prs.sh` need an authenticated `gh`.
+
+### Herdr sidebar mod
+
+`herdr-mod/firstmate-sidebar/` is a mod for the [Herdr](https://herdr.dev) desktop app: one accordion at the bottom of the sidebar, one line when closed, `cmd-u` toggles it.
+
+- **Needs you:** the dashboard's open asks, in its order. Click a row for the card: options, context, a note box, **Send**, **Snooze**, **Not doing this**, and **Copy** for a command ask. **Dashboard ↗** opens the page, and a toast appears for each new ask while Herdr is in front.
+- **Secondmates and Crew:** each secondmate with its crew nested under it, then the main crew. Click a row to peek at its terminal, **Here**/**Hide** to keep or park it. A crew terminal that goes blocked gets a red "needs you" badge and an alert.
+
+Requirements: Herdr, `jq`, and a running firstmate dashboard (`bin/fm-dashboard.sh ensure`, see above) that has the summary stream and Herdr client header; without one the block shows "Dashboard not running". The mod reads the dashboard port from `state/dashboard/server.json` and the crew from `state/`, so there is no port to configure.
+
+```sh
+bin/fm-herdr-sidebar.sh install      # copy to mods/firstmate, add the block to the desk layout, bind cmd-u
+bin/fm-herdr-sidebar.sh update       # after pulling: replace the installed files, keep layout and keys
+bin/fm-herdr-sidebar.sh uninstall    # remove the block and key, move the mod to backups/
+```
+
+Restart or reload Herdr afterwards. Install replaces an existing `mods/firstmate` by moving it to `backups/<date>-firstmate-sidebar-<time>/` in the Herdr app home, and backs up each layout or keys file it edits; it refuses if `cmd-u` is bound to something else. Nothing starts, stops or drives Herdr.
+
+Configuration:
+
+- `--root DIR` (install): the firstmate checkout to read, default the repo you run the script from. It is stored as the block's `root` prop in the layout, so edit it there to change it later (the default without it is `~/firstmate`).
+- `--layout NAME` and `--parent ID` (install): the layout and the block to add it to, default `desk` and `sidebar-lists`. A layout needs a block with that id and a `children` list.
+- `HERDR_APP_HOME`: the Herdr app home, default `~/.config/herdr-app`.
+- Without the script: copy `herdr-mod/firstmate-sidebar/` to `<app home>/mods/firstmate`, add the block from its `wiring.json` to a layout, and merge its `keys.json`.
+
+It opens one loopback socket to the dashboard while the window is visible and no idle processes. See its `MOD.md` for details.
 
 ### Staying in sync with upstream
 
