@@ -1,9 +1,9 @@
 ---
 name: captain-asks
 description: >-
-  Keep one live Lavish page of everything waiting on the captain, so asks stop scattering across chat messages.
+  Keep one live page of everything waiting on the captain, so asks stop scattering across chat messages: a Lavish page, or the firstmate dashboard when the captain surface is `dashboard`.
   Use when the captain invokes /captain-asks or asks for a live page, list, or board of the asks waiting on them.
-  Also use when adding or removing an ask on that page, and on a procevent lavish wake whose source id is the asks page's.
+  Also use when adding or removing an ask, on a procevent lavish wake whose source id is the asks page's, and on an inbox note that starts with `Captain answer from the dashboard` or names the dashboard as its source.
 user-invocable: true
 metadata:
   internal: true
@@ -15,6 +15,44 @@ One page, `data/captain-asks/asks.html` in this home, holds only what is waiting
 It never holds anything waiting on other people; those are not the captain's move.
 `assets/asks-template.html` is the starting page and the owner of the card markup and the browser-side persistence; copy it, do not retype it.
 The captain's recorded page rules live in `data/captain.md` under "Asks and waits".
+
+## Which surface
+
+Run `bin/fm-dashboard.sh surface` before any ask work; `docs/configuration.md` "Captain surface" owns the switch.
+`lavish` means everything from "Setup" on applies unchanged.
+`dashboard` means "Dashboard mode" replaces Setup, the page-editing rules, and lavish wake handling.
+The content rules in "Page rules" still apply to every ask: full context, live state verified and named, comment-only answers allowed, commands as asks, and nothing waiting on other people presented as a question.
+
+## Dashboard mode
+
+The page is at `bin/fm-dashboard.sh url`, and session start keeps its server running.
+If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; if that fails, tell the captain in one line and ask in chat as before.
+`bin/fm-ask.sh --help` owns the record fields and commands.
+
+- Open each ask with `bin/fm-ask.sh add` the moment it opens, with its options, every PR as a `--link`, and the full context.
+  A command for the captain to run is `--kind command`; a wait on someone else is `--kind wait --waiting-on <who>`, never a question.
+  Give a wait every PR and ticket as a `--link`, `--next` for what happens once it clears, and `--checked-at now` whenever you re-read its live state; the page's detail drawer shows them.
+  When a captain hold backs the ask, pass `--task` (plus `--task-home` for a secondmate's hold, and `--release` when the answer should resume held work) so a page answer goes through the keyed-answer intake.
+- When an ask changes, use `bin/fm-ask.sh update`, or `reopen` to ask a changed question again; the page updates live, with no rewrite and no lost drafts.
+- In chat, name each new ask once in one line, such as `Q104 on the dashboard: <title> <url>#Q104`, and never re-list older asks.
+  Add a count line only when the counts change.
+- A page answer arrives as an ordinary inbox note: `Captain answer from the dashboard [<key>] Q<n> <title>: <choice> | comment: <text>`, or for a held ask a note naming the held task and "the dashboard (Q<n>)".
+  `(comment only)` means the comment is the answer.
+  `Later, until <time>` needs no action, because the page brings the ask back itself.
+  `Drop it, I'm not doing this` means drop that work.
+  Act under the ordinary authority rules, acknowledge the note, then run `bin/fm-ask.sh close Q<n> --outcome "<what was done>"`.
+- Record a chat answer with `bin/fm-ask.sh answer Q<n> --via chat` so the page stops asking, then close it the same way once acted on.
+- The Backlog tab's "Start now" arrives as an inbox note: `Captain from the dashboard: work on this now [backlog <task-id>] <title> | comment: <text>`.
+  Treat it as the captain asking in chat to start that queued item now: run normal intake and dispatch for it, then acknowledge the note.
+  When it cannot start yet (project capacity, a dependency, a decision it needs), say why with `bin/fm-inbox.sh reply <note-id> "<one line>"`; the page shows that reply on the item.
+  The page holds one request per item until you acknowledge it, so a second press never starts the work twice.
+  A note starting `Captain from the dashboard: reminder, still waiting on the start request` is the captain's nudge about that same request: handle or reply to the original note, then acknowledge both.
+- A held backlog item shows "Answer in Now" only when an ask names it with `--task`; without one the page can only point the captain to the terminal.
+
+### Switching surfaces
+
+- Lavish to dashboard: run `bin/fm-ask.sh next-id <n>` with the Lavish page's `next-id` so no number is reused, add a record for each open card, then retire the Lavish page.
+- Dashboard to Lavish: write each open or deferred record onto the Lavish page as a card under Setup, with `next-id` past the highest record, then run `bin/fm-dashboard.sh ensure` to stop the server.
 
 ## Setup
 
