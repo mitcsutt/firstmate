@@ -205,7 +205,7 @@ function inline(text, opts = {}) {
   while ((m = re.exec(text))) {
     if (m.index > last) frag.append(text.slice(last, m.index));
     if (m[1]) frag.append(link(m[1], urlInfo(m[1]).label, m[1]));
-    else if (m[2]) { const base = m[2].split('/').filter(Boolean).pop(); frag.append(h('button', { type: 'button', class: 'inline-file', title: m[2], onclick: () => openFile(m[2]) }, ico('file', 'ico--xs'), base)); }
+    else if (m[2]) { const file = m[2], base = file.split('/').filter(Boolean).pop(); frag.append(h('button', { type: 'button', class: 'inline-file', title: file, onclick: () => openFile(file) }, ico('file', 'ico--xs'), base)); }
     else if (m[3]) frag.append(ticketUrl(m[3]) ? link(ticketUrl(m[3]), m[3]) : m[3]);
     else if (m[4]) { repo = m[4]; frag.append(link(ghUrl(m[4], m[5]), `${m[4]} ${m[5]}`)); }
     else if (m[6]) frag.append(repo && ghUrl(repo, m[6]) ? link(ghUrl(repo, m[6]), `${repo} ${m[6]}`) : m[0]);
