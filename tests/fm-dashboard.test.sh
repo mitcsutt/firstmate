@@ -411,6 +411,28 @@ EOF
   pass "local paths in an ask open in their default app, and nothing else does"
 }
 
+test_file_chips_in_an_ask_open_when_clicked_in_the_page() {
+  local home url uid log
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home chips)
+  mkdir -p "$home/files"
+  echo "# r" > "$home/files/report.md"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/opened.log"\n' "$home" > "$home/opener.sh"
+  chmod +x "$home/opener.sh"
+  ask "$home" add --title "Look at the report" --context "Read $home/files/report.md first." --option Ship >/dev/null || fail "add"
+  url=$(FM_DASHBOARD_OPENER="$home/opener.sh" start "$home") || fail "start: $url"
+  log="$home/opened.log"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-chips-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  uid=$(chrome-devtools-axi snapshot 2>&1 | sed -n 's/.*uid=\([^ ]*\) button "report.md".*/\1/p' | head -1)
+  [ -n "$uid" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page shows the file chip"; }
+  chrome-devtools-axi click "@$uid" >/dev/null 2>&1
+  wait_for file_has "$log" "$home/files/report.md" || { chrome-devtools-axi stop >/dev/null 2>&1; fail "clicking the chip opens the file"; }
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a file chip in an ask's context opens the file when clicked"
+}
+
 test_done_feed_and_wait_links() {
   local home url body now old
   home=$(dash_home donefeed)
@@ -718,6 +740,7 @@ fm_test_run \
   test_later_defers_and_drop_answers \
   test_held_ask_answers_through_the_hold_intake \
   test_local_paths_in_an_ask_open_in_their_default_app \
+  test_file_chips_in_an_ask_open_when_clicked_in_the_page \
   test_done_feed_and_wait_links \
   test_backlog_and_work_on_this_now \
   test_wake_brings_a_snoozed_ask_back_without_sending \
