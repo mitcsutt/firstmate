@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for the firstmate dashboard (bin/fm-dashboard.sh and its server,
 # bin/fm-dashboard.mjs): lifecycle, the state API and its host check, live
-# server-sent events, desktop alerts, answers from the page, bringing a snoozed
+# server-sent events, the summary view, desktop alerts, answers from the page
+# and from Herdr, bringing a snoozed
 # ask back, start requests and nudges, plain backlog fields, the done feed,
 # opening files the page shows, and the captain surface switch.
 set -u
@@ -239,6 +240,86 @@ test_answers_are_refused_when_unsafe_or_stale() {
   assert_equals open "$(field "$home" Q1 .status)" "nothing was recorded"
   [ ! -d "$home/state/inbox" ] || [ -z "$(find "$home/state/inbox" -name '*.note')" ] || fail "nothing was sent to firstmate"
   pass "answers are refused when unsafe or stale"
+}
+
+test_summary_view_drops_bulk_and_adds_counts_and_order() {
+  local home url full sum code out pid page_order
+  home=$(dash_home summary)
+  ask "$home" add --title "First" --option A --option B >/dev/null || fail "add Q1"
+  ask "$home" add --title "Carol reviews" --kind wait --waiting-on Carol >/dev/null || fail "add Q2"
+  ask "$home" add --title "Third" --option A >/dev/null || fail "add Q3"
+  ask "$home" add --title "Later one" --option A >/dev/null || fail "add Q4"
+  ask "$home" add --title "Answered one" --option A >/dev/null || fail "add Q5"
+  ask "$home" add --title "Settled" >/dev/null || fail "add Q6"
+  ask "$home" close Q6 --outcome "Merged" >/dev/null || fail "close Q6"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q4","revision":1,"action":"later","until":"+2h"}')
+  assert_equals 200 "$code" "snooze Q4: $(cat "$POST_OUT")"
+  code=$(post "$url" '{"id":"Q5","revision":1,"action":"answer","choice":"A"}')
+  assert_equals 200 "$code" "answer Q5: $(cat "$POST_OUT")"
+  full=$(curl -sf "${url}api/state") || fail "GET full"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "GET summary"
+  assert_equals summary "$(jq -r .view <<<"$sum")" "the summary names its view"
+  assert_equals null "$(jq -c '.done' <<<"$sum")" "no done feed in the summary"
+  assert_equals null "$(jq -c '.backlog.items' <<<"$sum")" "no backlog items in the summary"
+  assert_equals null "$(jq -c '.view' <<<"$full")" "the default response has no view field"
+  assert_equals null "$(jq -c '.counts' <<<"$full")" "the default response has no counts"
+  assert_equals null "$(jq -c '.now' <<<"$full")" "the default response has no order"
+  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1}' "$(jq -c .counts <<<"$sum")" "server-computed counts"
+  assert_equals '["Q1","Q3"]' "$(jq -c .now <<<"$sum")" "ids that need the captain, in order"
+  page_order=$(jq -c '.asks' <<<"$full" | node -e 'const o=require(process.argv[1]);let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(o.nowOrder(JSON.parse(s)))))' "$ROOT/bin/fm-dashboard-ui/order.cjs")
+  assert_equals "$(jq -c .now <<<"$sum")" "$page_order" "the page's ordering module gives the same order"
+  code=$(curl -s -o /dev/null -w '%{http_code}' "${url}order.cjs")
+  assert_equals 200 "$code" "the shared ordering module is served to the page"
+  out="$home/summary-events.out"
+  curl -sN --max-time 15 "${url}api/events?view=summary" > "$out" 2>/dev/null &
+  pid=$!
+  wait_for file_has "$out" '"view":"summary"' || { kill "$pid" 2>/dev/null; fail "the summary stream opens with a summary state"; }
+  ask "$home" add --title "Pushed into the summary stream" >/dev/null || fail "add Q7"
+  wait_for file_has "$out" "Pushed into the summary stream" || { kill "$pid" 2>/dev/null; fail "a new ask reaches the summary stream"; }
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  if grep -q '"done":' "$out"; then fail "the summary stream carries no done feed"; fi
+  grep -q '"now":\["Q1","Q3","Q7"\]' "$out" || fail "the summary stream carries the updated order"
+  pass "summary view drops bulk and adds counts and order on both endpoints"
+}
+
+hpost() {  # <url> <json> <origin|-> [client-header]; status code, body in $POST_OUT
+  local args=(-H "Content-Type: application/json")
+  [ "$3" = - ] || args+=(-H "Origin: $3")
+  [ -z "${4-}" ] || args+=(-H "X-Firstmate-Client: $4")
+  curl -s -o "$POST_OUT" -w '%{http_code}' "${args[@]}" --data "$2" "${1}api/answer"
+}
+
+test_herdr_header_answers_are_recorded_via_herdr() {
+  local home url code
+  home=$(dash_home herdr)
+  ask "$home" add --title "Pick one" --option A --option B >/dev/null || fail "add Q1"
+  ask "$home" add --title "Pick two" --option A --option B >/dev/null || fail "add Q2"
+  ask "$home" add --title "Pick three" --option A --option B >/dev/null || fail "add Q3"
+  url=$(start "$home") || fail "start: $url"
+  code=$(hpost "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"A"}' - herdr)
+  assert_equals 200 "$code" "header auth with no Origin is accepted: $(cat "$POST_OUT")"
+  assert_equals "herdr announced dash-Q1-r1-answer" \
+    "$(field "$home" Q1 '[.answer.via, .answer.delivery, .answer.request_id] | join(" ")')" "the answer is recorded via herdr"
+  code=$(hpost "$url" '{"id":"Q2","revision":1,"action":"answer","choice":"A"}' "${url%/}" herdr)
+  assert_equals 200 "$code" "the page's own Origin still works with the header"
+  assert_equals dashboard "$(field "$home" Q2 .answer.via)" "an own-Origin answer stays via dashboard"
+  code=$(hpost "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"A"}' http://evil.example herdr)
+  assert_equals 403 "$code" "the header with a foreign Origin is refused"
+  code=$(hpost "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"A"}' - "")
+  assert_equals 403 "$code" "no header and no Origin is refused"
+  code=$(hpost "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"A"}' - other)
+  assert_equals 403 "$code" "another client name is refused"
+  code=$(hpost "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"A"}' - herdr)
+  assert_equals 200 "$code" "the same ask is still answerable after the refusals"
+  code=$(hpost "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"A"}' - herdr)
+  assert_equals 409 "$code" "an answered ask is not answered twice through the header path"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-Firstmate-Client: herdr' --data '{}' "${url}api/work")
+  assert_equals 403 "$code" "the header opens no other route"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' -H 'Content-Type: application/json' -H 'X-Firstmate-Client: herdr' --data '{}' "${url}api/answer")
+  assert_equals 403 "$code" "a foreign Host is still refused on the header path"
+  pass "header answers are recorded via herdr and every other guard holds"
 }
 
 test_later_defers_and_drop_answers() {
@@ -632,6 +713,8 @@ fm_test_run \
   test_alerts_fire_for_new_questions_only \
   test_page_answer_reaches_firstmate_and_is_recorded \
   test_answers_are_refused_when_unsafe_or_stale \
+  test_summary_view_drops_bulk_and_adds_counts_and_order \
+  test_herdr_header_answers_are_recorded_via_herdr \
   test_later_defers_and_drop_answers \
   test_held_ask_answers_through_the_hold_intake \
   test_local_paths_in_an_ask_open_in_their_default_app \
