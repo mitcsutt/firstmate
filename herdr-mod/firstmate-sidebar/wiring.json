@@ -1,0 +1,4 @@
+{ "layouts": { "desk": [
+  { "insert": { "id": "firstmate", "type": "block", "size": { "px": 38 }, "content": { "mod": "firstmate", "props": { "auto": true } } },
+    "parent": "sidebar-lists" }
+] } }
