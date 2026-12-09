@@ -352,16 +352,25 @@ function itemFrom(i, prev) {
     const ready = ['Waiting on', `You. The question is ready in Now (${qAsk.id}).`];
     if (at < 0) lines.unshift(ready); else lines[at] = ready;
   }
+  const fl = i.fields || null;
+  if (fl) {
+    const keep = lines.filter(([k]) => k !== 'Waiting on' || !fl.waiting_on || qAsk || (w && w.kind === 'work'));
+    lines.length = 0;
+    if (fl.waiting_on && !qAsk && !(w && w.kind === 'work')) lines.push(['Waiting on', voice(fl.waiting_on)]);
+    lines.push(...keep);
+    if (fl.then) lines.push(['Then', voice(fl.then)]);
+  }
+  const updated = fl && fl.updated ? Date.parse(fl.updated + 'T12:00:00') : null;
   const work = i.work ? {
     ...i.work, verb: i.work.verb || 'start', sentAt: Date.parse(i.work.at), acked: !!i.work.acknowledged,
     stage: (i.work.verb === 'decide' && qAsk) ? 'ready' : i.work.acknowledged ? 'seen' : NOW() - Date.parse(i.work.at) > LATE_MS ? 'late' : 'sent',
   } : null;
   return {
     id: i.id, state, kind: i.kind, owner: i.owner, project: i.project || i.repo || (i.owner ? i.owner + ' home' : null),
-    title: voice(i.headline || i.title), full: i.title, summary: i.summary ? voice(i.summary) : null, lines, gate, dated, person: !!(w && w.kind === 'person'),
+    title: voice(i.headline || i.title), full: i.title, summary: i.summary ? voice(i.summary) : null, lines, fields: fl, updated, gate, dated, person: !!(w && w.kind === 'person'),
     blockers: w && w.kind === 'work' ? w.items : null, question: i.question || null, qAsk: qAsk ? qAsk.id : null,
     refs: (i.links || []).map(refFrom), age: state === 'flight' ? 'being worked on' : created ? 'added ' + ageOf(created) : '',
-    old: created ? NOW() - created > 14 * DAY : false, work: state === 'flight' ? null : work, wasWork: prev && (prev.work || prev.wasWork) || null,
+    old: (updated || created) ? NOW() - (updated || created) > 14 * DAY : false, work: state === 'flight' ? null : work, wasWork: prev && (prev.work || prev.wasWork) || null,
     startNote: prev ? prev.startNote : '',
   };
 }
@@ -1631,7 +1640,7 @@ function groupOf(it) {
   if (it.dated || it.gate || it.person) return 'later';
   return 'ready';
 }
-function itemSig(it) { return JSON.stringify([groupOf(it), it.title, it.lines, it.gate, it.age, it.summary, it.refs.length, it.work ? [it.work.stage, it.work.nudges, it.work.reply] : '']); }
+function itemSig(it) { return JSON.stringify([groupOf(it), it.title, it.lines, it.gate, it.age, it.summary, it.fields, it.refs.length, it.work ? [it.work.stage, it.work.nudges, it.work.reply] : '']); }
 function renderBacklog() {
   const root = $('#blGroups');
   const q = S.blQuery.trim().toLowerCase();
@@ -1723,13 +1732,13 @@ function renderBlRail(projects, match) {
   const jump = railPanel('blGlanceH', 'At a glance', null, h('ul', { class: 'jump' }, glance.map(({ g, n }) => h('li', { 'data-key': 'j-' + g.id },
     h('a', { href: '#g-' + g.id, class: 'jump__a jump--' + g.id, onclick: (e) => { e.preventDefault(); jumpToGroup(g.id); } },
       h('span', { class: 'jump__ico' }, ico(g.id === 'later' ? 'hourglass' : G_ICO[g.id], 'ico--sm')), h('span', { class: 'jump__t' }, g.s), h('span', { class: 'jump__n' }, n))))));
-  const counts = projects.map((p) => [p, S.backlog.filter((it) => it.project === p).length]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const counts = projects.map((p) => [p, S.backlog.filter((it) => it.project === p).length]).sort((a, b) => b[1] - a[1] || String(a[0] || '').localeCompare(String(b[0] || '')));
   const top = S.blProjAll || counts.length <= 6 ? counts : counts.slice(0, 5);
   if (S.blProject && !top.some(([p]) => p === S.blProject)) top.push(counts.find(([p]) => p === S.blProject));
   const projMore = counts.length > 6 ? h('button', { type: 'button', class: 'panel__more', 'data-f': 'projmore', onclick: () => { S.blProjAll = !S.blProjAll; renderBacklog(); } }, S.blProjAll ? 'Show fewer' : `Show ${counts.length - top.length} more`) : null;
   const proj = projects.length > 1 ? railPanel('blProjH', 'Projects', null, h('ul', { class: 'jump' }, [['', S.backlog.length], ...top].map(([p, n]) => h('li', { 'data-key': 'p-' + p },
     h('button', { type: 'button', class: 'jump__a', 'aria-pressed': String((S.blProject || '') === p), onclick: () => { S.blProject = S.blProject === p ? '' : p; const sel = $('#blProject'); if (sel) sel.value = S.blProject; renderBacklog(); } },
-      h('span', { class: 'jump__t' }, p || 'All projects'), h('span', { class: 'jump__n' }, n))))), projMore) : null;
+      h('span', { class: 'jump__t' }, p === '' ? 'All projects' : p || 'No project'), h('span', { class: 'jump__n' }, n))))), projMore) : null;
   const fin = S.done.filter((d) => (d.source === 'backlog' || d.source === 'report') && NOW() - Date.parse(d.at) < 7 * DAY).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 3);
   const recent = railPanel('blRecentH', 'Finished lately', null,
     fin.length ? h('ul', { class: 'mini' }, fin.map((d) => h('li', { class: 'mini__i' }, h('span', { class: 'mini__t' }, inline(d.source === 'backlog' ? voice(d.headline || d.title) : cleanReport(d.title), { sha: 'drop' })),
@@ -1794,6 +1803,11 @@ function addReceipt(r, h0) {
 }
 function hints(it) {
   const out = [];
+  const fl = it.fields;
+  if (fl && fl.may_be_done && it.state !== 'flight' && !it.work) out.push(h('div', { class: 'hint hint--warn' }, ico('info', 'ico--sm'), h('div', null, h('b', null, 'This may already be done. '), inline(voice(fl.may_be_done)),
+    h('div', { class: 'hint__btn' }, h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'close', onclick: (e) => openAsk(it, e.currentTarget, 'close') }, 'Ask Firstmate to close it')))));
+  else if (it.updated && it.state === 'queued' && NOW() - it.updated > 7 * DAY) out.push(h('div', { class: 'hint' }, ico('clock', 'ico--sm'), h('div', null, `Firstmate last updated this note on ${dayLabel(it.updated)}, so it may be out of date.`)));
+  else if (!fl && it.state !== 'flight') out.push(h('div', { class: 'hint hint--quiet' }, ico('info', 'ico--sm'), h('div', null, 'Filed before plain notes, so this shows the note as written.')));
   if (it.work && it.work.reply && it.work.verb === 'start') out.push(h('div', { class: 'hint' }, ico('wave', 'ico--sm'), h('div', null, h('b', null, 'Firstmate replied: '), inline(voice(it.work.reply)))));
   return out.length ? h('div', { class: 'hints' }, out) : null;
 }
@@ -1802,7 +1816,7 @@ function actionBtn(it, g) {
   if (it.work) return null;
   if (g === 'call') {
     if (S.asks.some((a) => a.task === it.id)) return h('button', { type: 'button', class: 'btn btn--sm btn--call', 'data-f': 'act', onclick: () => answerInNow(it) }, ico('decide', 'ico--sm'), 'Answer in Now');
-    return h('button', { type: 'button', class: 'btn btn--sm btn--call', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openDecide(it, e.currentTarget) }, ico('decide', 'ico--sm'), 'Decide now');
+    return h('button', { type: 'button', class: 'btn btn--sm btn--call', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openAsk(it, e.currentTarget, 'decide') }, ico('decide', 'ico--sm'), 'Decide now');
   }
   if (g === 'ready') return h('button', { type: 'button', class: 'btn btn--sm startbtn', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openStart(it, e.currentTarget) }, ico('play', 'ico--sm'), 'Start now');
   if (g === 'later' && it.gate && !it.dated) return h('button', { type: 'button', class: 'btn btn--sm btn--quiet startbtn', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openStart(it, e.currentTarget) }, 'Start anyway');
@@ -1821,30 +1835,40 @@ function jumpTo(id) {
   el.tabIndex = -1; el.focus({ preventScroll: true });
   if (!reduced()) el.animate([{ boxShadow: '0 0 0 2px var(--accent-line)' }, { boxShadow: 'var(--shadow-1)' }], { duration: 1400, delay: 250, easing: 'ease-out' });
 }
-function openDecide(it, btn) {
+const ASK_COPY = {
+  decide: {
+    title: (it) => (it.question ? 'Turn this into a question?' : 'Ask Firstmate to write the question?'),
+    sub: (it) => (it.question
+      ? `Firstmate turns its ${plural(it.question.options, 'written choice')} into a question card in Now. You answer it there.`
+      : 'No question has been written for this item yet. Firstmate writes one from the item’s notes, with choices, and it appears in Now.'),
+    place: 'What do you want to decide? (optional)', go: 'Ask for the question', msg: 'make this a question now',
+  },
+  close: {
+    title: () => 'Close this as already done?',
+    sub: () => 'Firstmate checks the evidence first. If the work really is done it closes the item and tells you; if not, it updates the note.',
+    place: 'Anything to add? (optional)', go: 'Ask to close it', msg: 'close this if it is already done',
+  },
+};
+function openAsk(it, btn, verb) {
   const li = btn.closest('.item');
   if ($('.startbox', li)) return;
+  const c = ASK_COPY[verb];
   btn.hidden = true;
-  const ta = h('textarea', { rows: '1', name: 'decide-note', placeholder: 'What do you want to decide? (optional)', 'aria-label': 'Note for Firstmate' });
+  const ta = h('textarea', { rows: '1', name: 'ask-note', placeholder: c.place, 'aria-label': 'Note for Firstmate' });
   const pre = h('pre', null, '');
-  const msg = () => `Captain from the dashboard: make this a question now [backlog ${it.id}] ${it.full} | comment: ${ta.value.trim() || '(none)'}`;
+  const msg = () => `Captain from the dashboard: ${c.msg} [backlog ${it.id}] ${it.full} | comment: ${ta.value.trim() || '(none)'}`;
   ta.oninput = () => { pre.textContent = msg(); };
-  const go = h('button', { type: 'button', class: 'btn btn--primary btn--sm' }, ico('send', 'ico--sm'), 'Ask for the question', h('kbd', null, '⌘↵'));
+  const go = h('button', { type: 'button', class: 'btn btn--primary btn--sm' }, ico('send', 'ico--sm'), c.go, h('kbd', null, '⌘↵'));
   const cancel = h('button', { type: 'button', class: 'btn btn--quiet btn--sm' }, 'Cancel');
-  const written = it.question ? it.question.options : 0;
   const box = h('div', { class: 'startbox' }, h('div', { class: 'startbox__in' },
-    h('p', { class: 'startbox__t' }, written ? 'Turn this into a question?' : 'Ask Firstmate to write the question?'),
-    h('p', { class: 'startbox__s' }, written
-      ? `Firstmate turns its ${plural(written, 'written choice')} into a question card in Now. You answer it there.`
-      : 'No question has been written for this item yet. Firstmate writes one from the item’s notes, with choices, and it appears in Now.'),
-    ta,
+    h('p', { class: 'startbox__t' }, c.title(it)), h('p', { class: 'startbox__s' }, c.sub(it)), ta,
     h('details', { class: 'recv' }, h('summary', null, 'What Firstmate receives'), pre),
     h('div', { class: 'actions startbox__actions' }, go, cancel)));
   pre.textContent = msg();
   li.append(box); expand(box); ta.focus();
   const close = () => { collapse(box, { duration: 180 }).then(() => { btn.hidden = false; btn.focus(); }); };
   cancel.onclick = close;
-  go.onclick = () => startIt(it, ta.value.trim(), li, box, 'decide');
+  go.onclick = () => startIt(it, ta.value.trim(), li, box, verb);
   box.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go.click(); } };
 }
 function openStart(it, btn) {
@@ -1894,7 +1918,7 @@ async function startIt(it, note, li, box, verb = 'start') {
   const h0 = box.offsetHeight;
   const tr = trackBox(it);
   box.replaceWith(tr);
-  $('.startbtn', li)?.remove(); $('[data-f="act"]', li)?.remove();
+  $('.startbtn', li)?.remove(); $('[data-f="act"]', li)?.remove(); $('[data-f="close"]', li)?.closest('.hint')?.remove();
   if (!reduced()) {
     tr.style.overflow = 'hidden';
     tr.animate([{ height: h0 + 'px' }, { height: tr.offsetHeight + 'px' }], { duration: 240, easing: EASE }).finished.then(() => { tr.style.overflow = ''; }).catch(() => {});
@@ -1904,7 +1928,7 @@ async function startIt(it, note, li, box, verb = 'start') {
   tr.tabIndex = -1; tr.focus({ preventScroll: true });
   if (w.reused) toast(`You already asked at ${time(Date.parse(w.at))}. It’s the same request, so the work starts once.`);
   else if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
-  announce(verb === 'decide' ? `Sent to Firstmate: make ${it.title} a question.` : `Sent to Firstmate: start ${it.title}.`);
+  announce(verb === 'decide' ? `Sent to Firstmate: make ${it.title} a question.` : verb === 'close' ? `Sent to Firstmate: close ${it.title} if done.` : `Sent to Firstmate: start ${it.title}.`);
 }
 // The worker picked it up: the row moves to Being worked on and leaves a receipt where it was.
 function workerStarted(it, prev) {
@@ -1927,16 +1951,16 @@ function fillTrack(box, it) {
   const ready = w.stage === 'ready';
   const ok = [true, seen || ready, ready];
   let ol = $('ol.steps', box);
-  if (!ol) { ol = h('ol', { class: 'steps' }, ['Sent', 'Firstmate has it', w.verb === 'decide' ? 'Question ready' : 'Worker started'].map((l) => h('li', null, h('i'), l))); box.append(ol); }
+  if (!ol) { ol = h('ol', { class: 'steps' }, ['Sent', 'Firstmate has it', { start: 'Worker started', decide: 'Question ready', close: 'Closed or updated' }[w.verb || 'start']].map((l) => h('li', null, h('i'), l))); box.append(ol); }
   $$('li', ol).forEach((s, i) => { s.className = ok[i] ? 'is-done' : (ok[i - 1] && !late) ? 'is-now' : ''; });
   $('.track__note', box)?.remove(); $('.track__late', box)?.remove();
-  box.append(h('div', { class: 'track__note' }, `You asked at ${time(w.sentAt)}${w.note ? ', with a note' : ''}.${w.nudged_at ? ` Nudged at ${time(Date.parse(w.nudged_at))}.` : ''}${seen ? ' Firstmate has it.' : ''}`, ready && it.qAsk ? [' ', h('b', null, `${it.qAsk} is ready in Now.`)] : w.reply && w.verb === 'decide' ? [' Firstmate: ', inline(voice(w.reply))] : null));
+  box.append(h('div', { class: 'track__note' }, `You asked at ${time(w.sentAt)}${w.note ? ', with a note' : ''}.${w.nudged_at ? ` Nudged at ${time(Date.parse(w.nudged_at))}.` : ''}${seen ? ' Firstmate has it.' : ''}`, ready && it.qAsk ? [' ', h('b', null, `${it.qAsk} is ready in Now.`)] : w.reply && w.verb !== 'start' ? [' Firstmate: ', inline(voice(w.reply))] : null));
   // The server takes one nudge a minute; the button rests until then.
   const rest = w.nudged_at ? 60000 - (NOW() - Date.parse(w.nudged_at)) : 0;
   if (late && rest > 0) later(() => { if (box.isConnected && it.work === w) fillTrack(box, it); }, rest + 100);
   if (late) box.append(h('div', { class: 'track__late' }, ico('alert', 'ico--sm'), h('span', { class: 'grow' }, `Not picked up after ${dur(NOW() - w.sentAt)}. Firstmate may be busy with other work.`),
     h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'nudge', disabled: rest > 0 ? '' : null, onclick: () => nudge(it) }, rest > 0 ? 'Nudged just now' : w.nudges ? 'Nudge again' : 'Nudge Firstmate'),
-    h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { copy(w.verb === 'decide' ? `Make backlog item ${it.id} a question` : `Start backlog item ${it.id} now`); toast('Copied. Paste it into the Firstmate terminal.'); } }, 'Copy for terminal')));
+    h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { copy(w.verb === 'decide' ? `Make backlog item ${it.id} a question` : w.verb === 'close' ? `Close backlog item ${it.id} if it is already done` : `Start backlog item ${it.id} now`); toast('Copied. Paste it into the Firstmate terminal.'); } }, 'Copy for terminal')));
   else if (!seen && !ready) box.append(h('div', { class: 'track__note' }, 'If Firstmate doesn’t pick it up in 10 minutes, you can nudge it here.'));
 }
 async function nudge(it) {
@@ -1971,9 +1995,22 @@ function workRefs(d) {
   for (const l of d.links || []) if (!refs.some((r) => (r.url && r.url === l.url) || (r.path && r.path === l.path))) refs.push(refFrom(l));
   return refs;
 }
+// A done line is one plain sentence (the server's sentence). A long older note is cut at its
+// first sentence, with the rest one click away.
+function reportText(d) {
+  const text = cleanReport(d.sentence || d.title);
+  const more = d.sentence && d.more ? cleanReport(d.more) : null;
+  return { text, more: more || null };
+}
+function moreEl(x) {
+  if (!x.more) return null;
+  const det = h('details', { class: 'log__more' }, h('summary', null, 'The rest of the worker’s note'));
+  det.addEventListener('toggle', () => { if (det.open && det.children.length === 1) det.append(h('p', null, inline(x.more, { sha: 'drop' }))); });
+  return det;
+}
 function finishedToday() {
   const work = S.done.filter((d) => (d.source === 'report' || d.source === 'backlog') && isToday(d.at)).map((d) => ({
-    at: d.at, who: d.source === 'backlog' ? 'backlog' : d.who, text: d.source === 'backlog' ? 'Backlog item finished: ' + voice(d.headline || d.title) : cleanReport(d.title), refs: workRefs(d), dayOnly: !!d.day_only,
+    at: d.at, who: d.source === 'backlog' ? 'backlog' : d.who, ...(d.source === 'backlog' ? { text: 'Backlog item finished: ' + voice(d.headline || d.title) } : reportText(d)), refs: workRefs(d), dayOnly: !!d.day_only,
   }));
   return dedupe([...work, ...closedWithoutYou()], (f) => f.who + '|' + f.text).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
@@ -2069,7 +2106,7 @@ function mergedCard(m) {
 function finRow(f) {
   return h('li', { class: 'log__item', 'data-key': 'f-' + f.at + f.who },
     h('span', { class: 'log__time' }, f.dayOnly ? noTime() : time(Date.parse(f.at))),
-    h('div', null, h('div', { class: 'log__t' }, inline(f.text, { sha: 'drop' })), h('div', { class: 'log__meta' }, f.who ? h('span', { class: 'worker' }, f.who === 'firstmate' ? 'Firstmate' : f.who === 'backlog' ? 'Backlog' : f.who) : null, f.refs.map(refChip))));
+    h('div', null, h('div', { class: 'log__t' }, inline(f.text, { sha: 'drop' })), moreEl(f), h('div', { class: 'log__meta' }, f.who ? h('span', { class: 'worker' }, f.who === 'firstmate' ? 'Firstmate' : f.who === 'backlog' ? 'Backlog' : f.who) : null, f.refs.map(refChip))));
 }
 function decisionRow(d) {
   const links = d.links || [];
@@ -2098,14 +2135,14 @@ function autoRow(d) {
     return { at, type: a ? 'decision' : 'work', who: a ? null : 'firstmate', text: voice(d.title.replace(/^Q\d+\s+/, '')), out: a ? `${saidOf(a)}${d.detail ? ' → ' + d.detail : ''}` : d.detail, refs: (d.links || []).slice(0, 3).map(refFrom) };
   }
   if (d.source === 'backlog') return { at, type: 'work', text: 'Backlog item finished: ' + voice(d.headline || d.title), who: 'backlog', refs: workRefs(d), dayOnly: true };
-  return { at, type: 'work', text: cleanReport(d.title), who: d.who, refs: workRefs(d) };
+  return { at, type: 'work', ...reportText(d), who: d.who, refs: workRefs(d) };
 }
 // Today inside a range reuses the Today rows, so one event reads the same everywhere and the counts agree.
 function todayRows() {
   return [
     ...mergedToday().map((m) => ({ at: Date.parse(m.at), type: 'merged', text: m.title, refs: [{ kind: 'pr', label: `${m.repo} ${m.n}`, url: m.url }, m.ticket ? { kind: 'ticket', label: m.ticket, url: ticketUrl(m.ticket) } : null].filter(Boolean) })),
     ...todaysDecisions().map((d) => ({ at: d.at, type: 'decision', text: d.title, out: `${d.said}${d.outcome ? ' → ' + d.outcome : ''}`, refs: (d.links || []).slice(0, 3).map((l) => refFrom(l)) })),
-    ...finishedToday().map((f) => ({ at: Date.parse(f.at), type: 'work', text: f.text, who: f.who, refs: f.refs, plain: true, dayOnly: f.dayOnly })),
+    ...finishedToday().map((f) => ({ at: Date.parse(f.at), type: 'work', text: f.text, more: f.more, who: f.who, refs: f.refs, plain: true, dayOnly: f.dayOnly })),
   ].sort((a, b) => b.at - a.at);
 }
 function doneRange(r, q) {
@@ -2142,7 +2179,7 @@ function rangeRow(x) {
   const opts = { sha: 'drop' };
   return h('li', { class: 'log__item', 'data-key': 'r-' + x.at + x.type },
     h('span', { class: 'log__time' }, x.dayOnly ? noTime() : time(x.at)),
-    h('div', null, h('div', { class: 'log__t' }, lead, inline(x.text, opts)), x.out ? h('div', { class: 'log__out' }, h('span', { class: 'log__arrow', 'aria-hidden': 'true' }, '→'), inline(voice(x.out), opts)) : null,
+    h('div', null, h('div', { class: 'log__t' }, lead, inline(x.text, opts)), moreEl(x), x.out ? h('div', { class: 'log__out' }, h('span', { class: 'log__arrow', 'aria-hidden': 'true' }, '→'), inline(voice(x.out), opts)) : null,
       (x.who || x.refs.length) ? h('div', { class: 'log__meta' }, x.who ? h('span', { class: 'worker' }, x.who === 'firstmate' ? 'Firstmate' : x.who === 'backlog' ? 'Backlog' : x.who) : null, x.refs.map(refChip)) : null));
 }
 

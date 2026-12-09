@@ -781,7 +781,8 @@ The report is the only thing that survives, so anything worth keeping must be in
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   A \`done\` or \`failed\` line may open its note with \`[pr=<url>]\` and \`[report=<path>]\` tags when it has a PR or a report to point at, for example \`done [at=<epoch>]: [pr=<url>] {summary}\`.
+   A \`done\` or \`failed\` line may open its note with \`[pr=<url>]\` and \`[report=<path>]\` tags when it has a PR or a report to point at, for example \`done [at=<epoch>]: [pr=<url>] {one plain sentence}\`.
+   The \`done\` note is one plain sentence a person can read cold: what changed and where it is, with full https:// links. No commit hashes, run ids, \`corr=\` or internal labels in it. Put the PR and the report in the \`[pr=]\` and \`[report=]\` tags; detail goes in the report or the PR, not the line.
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
    FYI progress lines; firstmate reads your pane for that.
@@ -808,7 +809,7 @@ Only when the reviewed inventory is empty, run \`FM_HOME=$(shell_quote "$FM_HOME
 This exception permits only that command, not direct metadata edits, another task, or any backlog write.
 If any captain call remains, ask firstmate to register the inventory and attest completion before you report done.
 If the command refuses, report the refusal to firstmate and stop rather than bypassing the completion gate.
-When the report is complete, append \`done [at=<epoch>]: {one-line conclusion}\` to the status file and stop.
+When the report is complete, append \`done [at=<epoch>]: {one plain sentence}\` to the status file and stop.
 If your findings reveal work that should ship (e.g. you reproduced a bug and the fix is clear), say so in the report; firstmate may promote this task in place, and you would then receive mode-specific ship instructions as a follow-up message.
 EOF
 append_brief_include
@@ -863,7 +864,8 @@ $RULE1
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
-   A \`done\` or \`failed\` line may open its note with \`[pr=<url>]\` and \`[report=<path>]\` tags when it has a PR or a report to point at, for example \`done [at=<epoch>]: [pr=<url>] {summary}\`.
+   A \`done\` or \`failed\` line may open its note with \`[pr=<url>]\` and \`[report=<path>]\` tags when it has a PR or a report to point at, for example \`done [at=<epoch>]: [pr=<url>] {one plain sentence}\`.
+   The \`done\` note is one plain sentence a person can read cold: what changed and where it is, with full https:// links. No commit hashes, run ids, \`corr=\` or internal labels in it. Put the PR and the report in the \`[pr=]\` and \`[report=]\` tags; detail goes in the report or the PR, not the line.
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on (setup done, bug reproduced, fix implemented, validation passed) and the
    needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;

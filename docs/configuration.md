@@ -634,6 +634,39 @@ Run every routine Firstmate backlog command through [`bin/fm-tasks-axi.sh`](../b
 Like lifecycle transitions, it addresses this home's backlog and archive from any working directory.
 Bootstrap reports a code-root `data/backlog.md` or `data/done-archive.md` that is not this home's own file as a `BACKLOG_RECONCILE: code-root ...` line, even in a read-only session.
 
+### Backlog plain fields
+
+A backlog item's note may carry a block of labelled lines, one field per line, anywhere in the body.
+A hold resolution block can sit above it, and the dashboard reads the labels wherever they are.
+The title is a short task, and `--repo` names the project.
+
+```
+Summary: The audit script was patched; a full weekday on the pipeline fills its tag section.
+Waiting on: nothing; ready when you are.
+Then: a worker re-runs the audit and updates the report.
+May be done: the infra second mate reported the tag section done on 2026-12-01.
+Updated: 2026-12-09
+```
+
+Every field is optional, and the first line of each label wins:
+
+| Label | Meaning |
+|---|---|
+| `Summary` | One plain sentence for the Backlog row, in place of the first paragraph of the body. |
+| `Waiting on` | Who or what the item waits on, when that is not already a hold or a blocker. |
+| `Then` | What happens once it is unblocked. |
+| `Choices` | A held item's options, for turning it into a question. |
+| `May be done` | Evidence the work may already be finished; the dashboard offers "Ask Firstmate to close it". |
+| `Moving to` | Another home or project the item is moving to. |
+| `Duplicate of` | The backlog id this item repeats. |
+| `Updated` | The date firstmate last updated the note, as `YYYY-MM-DD`. |
+
+File an item with `bin/fm-tasks-axi.sh add <id> "<task title>" --repo <project> --body-file <file>`.
+Update it with `bin/fm-tasks-axi.sh update <id> --body-file <file> --archive-body` so the old note stays recoverable.
+Update the fields when the item is held or released, blocked or unblocked, touched by a worker's report, or found stale at a heartbeat.
+A note without the block still renders as written, with a quiet "Filed before plain notes" line, and tasks-axi and every other reader treat the lines as ordinary text.
+The dashboard reads the block in [`bin/fm-dashboard.mjs`](../bin/fm-dashboard.mjs) `parseNoteFields`.
+
 ## Runtime backend (config/backend / FM_BACKEND)
 
 For spawn-capable adapters, the runtime session-provider backend controls where task windows/endpoints are created, captured, sent to, watched, and killed.
