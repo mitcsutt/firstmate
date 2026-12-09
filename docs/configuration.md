@@ -235,6 +235,8 @@ The terminal stays a full answering channel alongside the page.
 | `config/dashboard-port` | The local port, default 4390; `FM_DASHBOARD_PORT` overrides it. |
 | `config/dashboard-alerts` | `off` silences the desktop alert for each new question. |
 | `config/dashboard-github` | `off` stops the Done tab reading your merged PRs from GitHub (`gh`); `FM_DASHBOARD_GITHUB` overrides it. |
+| `config/dashboard-draft-prs` | `on` shows your own draft PRs on GitHub as sign-offs under "Ready for your sign-off", one per stack of drafts in merge order; absent or anything else means off, and it stays off while `dashboard-github` is off (`FM_DASHBOARD_DRAFT_PRS` overrides it). It reads through the same five-minute GitHub read as the Done tab and never writes to GitHub. |
+| `config/dashboard-draft-prs-ignore` | `owner/repo` names, one per line (`#` starts a comment), whose drafts that source leaves out. |
 | `config/dashboard-internal-host` | One bare hostname, such as `tools.example.com`; the page labels links to that host "internal page". Absent or empty means no such label. |
 
 `bin/fm-dashboard.sh --help` owns the commands, and `bin/fm-dashboard.mjs` owns the page's HTTP surface.

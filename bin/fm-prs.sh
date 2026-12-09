@@ -46,6 +46,8 @@
 #     "assignees":[logins],"owner":"<firstmate task id>"|null,"why":"...",
 #     "checked_at":ISO8601,
 #     "repo":"owner/repo","number":int,         # repo and number are extras
+#     "base":"<base branch>","head_ref":"<head branch>",
+#     "commenters":[logins],                    # who left the open threads that need a reply
 #     "sources":["mine"|"review"|"fleet"|"explicit"]}]}
 # Source words combine in one call (fm-prs.sh mine review fleet --write PATH);
 # a PR found by several is listed once with every source in "sources", and the
@@ -123,7 +125,7 @@ done
 
 # --- GraphQL -------------------------------------------------------------------
 # shellcheck disable=SC2016
-FIELDS='number title url state isDraft createdAt updatedAt headRefOid mergeable mergeStateStatus reviewDecision
+FIELDS='number title url state isDraft createdAt updatedAt headRefOid baseRefName headRefName mergeable mergeStateStatus reviewDecision
 repository{nameWithOwner} author{login} assignees(first:10){nodes{login}}
 baseRef{branchProtectionRule{requiredApprovingReviewCount requiresCodeOwnerReviews}}
 reviewRequests(first:20){nodes{asCodeOwner requestedReviewer{... on User{login} ... on Team{slug}}}}
@@ -264,6 +266,7 @@ def row:
   | ($p | sync) as $sync
   | ($owners[$p.url] // null) as $owner
   | ([$open[] | select((.comments.nodes[0].author.login // "") != $author)] | length) as $reply
+  | ([$open[] | (.comments.nodes[0].author.login // empty) | select(. != $author)] | unique) as $commenters
   | (days($p.createdAt)) as $age
   | (days($p.updatedAt)) as $idle
   | ($p.repository.nameWithOwner) as $repo
@@ -292,7 +295,8 @@ def row:
                                      elif $rule.requiresCodeOwnerReviews then $coPending else false end)},
      rerequest_needed: $rerequest, threads_open: ($open | length), reply_needed: $reply,
      assignees: [($p.assignees.nodes // [])[].login], owner: $owner, why: $lane[1], checked_at: $now,
-     repo: $repo, number: $p.number, sources: $p.sources};
+     repo: $repo, number: $p.number, base: $p.baseRefName, head_ref: $p.headRefName, commenters: $commenters,
+     sources: $p.sources};
 map(row)
 | sort_by([(if .lane == "yours" then 0 elif .lane == "theirs" then 1 else 2 end), -.age_days])'
 

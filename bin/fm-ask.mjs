@@ -332,7 +332,7 @@ function isoTime(value, now) {
 }
 
 // Applies the fields a caller supplied onto a record; absent fields are kept.
-function applyFields(rec, f, now = new Date()) {
+export function applyFields(rec, f, now = new Date()) {
   if (f.title !== undefined) rec.title = oneLine(f.title, 'title');
   if (f.key !== undefined) rec.key = slug(f.key);
   if (f.kind !== undefined) {
