@@ -551,6 +551,7 @@ function sync(snap) {
   const first = !S.loaded;
   S.snap = snap;
   S.internalHost = (snap.sources && snap.sources.internal_host) || '';
+  S.draftsOn = Boolean(snap.sources && snap.sources.drafts === 'on');
   S.recs = new Map(snap.asks.map((r) => [r.id, r]));
   learnLinks(snap.asks.flatMap((r) => r.links || []));
   learnLinks(snap.done.filter((d) => d.url).map((d) => ({ url: d.url, label: d.source === 'github' ? d.title.split(':')[0] : null })));
@@ -2697,7 +2698,7 @@ function renderSignoff() {
         held.length ? h('details', { class: 'onhold', open: foldOf('onhold', false) || null, ontoggle: (e) => setFold('onhold', e.target.open) }, h('summary', null, `On hold, signed off (${held.length})`),
           h('ul', null, held.map((r) => h('li', { 'data-key': r.id }, h('span', { class: 'kind ' + subj(r).cls }, subj(r).tag), h('span', { class: 'grow' }, voice(r.title)),
             h('button', { type: 'button', class: 'btn btn--sm', onclick: () => soResume(r) }, (optOf(r, 'go') || {}).label || 'Go ahead'))))) : null,
-        h('div', { class: 'so__foot', style: 'margin-top:12px' }, h('span', null, 'Shows work Firstmate filed for your sign-off.'))));
+        h('div', { class: 'so__foot', style: 'margin-top:12px' }, h('span', null, S.draftsOn ? 'Shows work Firstmate filed for your sign-off, and your draft PRs on GitHub.' : 'Shows work Firstmate filed for your sign-off.'))));
     if (!open) host.querySelector('.fold__b').hidden = true;
   });
   if (SO.focus) { const t = host.querySelector(`[data-f="${SO.focus}"]`); SO.focus = null; t?.focus(); }

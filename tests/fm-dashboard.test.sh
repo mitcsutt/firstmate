@@ -57,7 +57,7 @@ dash() {  # <home> <args...>
   shift
   PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_DATA_OVERRIDE="$home/data" \
     FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" \
-    FM_DASHBOARD_PORT=0 FM_DASHBOARD_GITHUB=off FM_DASHBOARD_NOTIFIER="$home/notifier" "$DASH" "$@"
+    FM_DASHBOARD_PORT=0 FM_DASHBOARD_GITHUB="${FM_TEST_GITHUB:-off}" FM_DASHBOARD_NOTIFIER="$home/notifier" "$DASH" "$@"
 }
 
 ask() {  # <home> <args...>
@@ -1197,6 +1197,102 @@ test_signoff_row_requests_reach_firstmate_without_answering() {
   pass "sign-off row requests reach firstmate without answering"
 }
 
+# A fake gh whose search answers come from $home/gh-nodes.json, counting its calls.
+fake_gh_drafts() {  # <home> <nodes-json>
+  local home=$1
+  mkdir -p "$home/fakebin"
+  printf '%s\n' "$2" > "$home/gh-nodes.json"
+  cat > "$home/fakebin/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$home/gh-calls"
+printf '{"data":{"search":{"nodes":%s}}}\n' "\$(cat "$home/gh-nodes.json")"
+EOF
+  chmod +x "$home/fakebin/gh"
+}
+
+draft_node() {  # <number> <repo> <base> <head> <draft>
+  jq -nc --argjson n "$1" --arg repo "$2" --arg base "$3" --arg head "$4" --argjson d "$5" '
+    {number:$n,title:("Change "+($n|tostring)),url:("https://github.com/"+$repo+"/pull/"+($n|tostring)),state:"OPEN",isDraft:$d,
+     createdAt:"2026-11-20T00:00:00Z",updatedAt:"2026-11-30T00:00:00Z",headRefOid:"aaaaaaaaaaaaaaaa",baseRefName:$base,headRefName:$head,
+     mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",reviewDecision:null,repository:{nameWithOwner:$repo},author:{login:"alice"},
+     assignees:{nodes:[]},baseRef:null,reviewRequests:{nodes:[]},timelineItems:{nodes:[]},reviews:{nodes:[]},
+     reviewThreads:{nodes:[{isResolved:false,comments:{nodes:[{author:{login:"bob"}}]}}]},
+     commits:{nodes:[{commit:{statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{__typename:"CheckRun",name:"lint",conclusion:"FAILURE"}]}}}}]}}'
+}
+
+drafts_nodes() {
+  jq -sc . <(draft_node 10 acme/web main feat-a true) <(draft_node 11 acme/web feat-a feat-b true) \
+    <(draft_node 20 acme/acme-cli main solo true) <(draft_node 30 acme/web main ready false) <(draft_node 40 acme/hidden main h true)
+}
+
+draft_asks() {  # <home>; the open draft-source records, one per line
+  local f
+  for f in "$1"/state/asks/Q*.json; do
+    [ -f "$f" ] && jq -r 'select(.source == "github-drafts" and .status != "closed") | "\(.id) \(.source_ref) \([.items[].url | split("/") | .[-1]] | join(","))"' "$f"
+  done
+}
+
+draft_asks_exist() { [ -n "$(draft_asks "$1")" ]; }
+draft_asks_gone() { [ -z "$(draft_asks "$1")" ]; }
+
+test_draft_prs_are_off_until_configured() {
+  local home url
+  home=$(dash_home drafts-off)
+  fake_gh_drafts "$home" "$(drafts_nodes)"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  curl -sf "${url}api/state" >/dev/null || fail "GET state"
+  sleep 1
+  assert_equals "" "$(draft_asks "$home")" "no draft records without config/dashboard-draft-prs"
+  assert_equals off "$(curl -sf "${url}api/state" | jq -r .sources.drafts)" "the source reports off"
+  pass "draft PRs are off until configured"
+}
+
+test_draft_prs_become_sign_offs_by_stack_on_the_cache() {
+  local home url first
+  home=$(dash_home drafts-on)
+  printf 'on\n' > "$home/config/dashboard-draft-prs"
+  printf '# left out here\nacme/hidden\n' > "$home/config/dashboard-draft-prs-ignore"
+  fake_gh_drafts "$home" "$(drafts_nodes)"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  curl -sf "${url}api/state" >/dev/null || fail "GET state"
+  wait_for draft_asks_exist "$home" || fail "no draft record appeared"
+  sleep 0.5
+  assert_equals $'Q1 acme/web#10 10,11\nQ2 acme/acme-cli#20 20' "$(draft_asks "$home")" "one record per stack in merge order; ready and ignored PRs left out"
+  first=$(curl -sf "${url}api/state")
+  assert_equals "fail lint" "$(jq -r '.asks[] | select(.id == "Q1") | .items[0].live | "\(.checks) \(.failing[0])"' <<<"$first")" "live checks are overlaid"
+  assert_equals "1 bob" "$(jq -r '.asks[] | select(.id == "Q1") | .items[1].live | "\(.comments) \(.commenter)"' <<<"$first")" "live comments are overlaid"
+  assert_equals null "$(field "$home" Q1 '.items[0].live')" "live facts are never stored in the record"
+  assert_equals 1 "$(field "$home" Q1 .revision)" "a fact refresh does not bump the revision"
+  curl -sf "${url}api/state" >/dev/null
+  curl -sf "${url}api/state?view=summary" >/dev/null
+  sleep 1
+  assert_equals 1 "$(grep -c '^api graphql' "$home/gh-calls")" "one GitHub read inside the five-minute cache"
+  assert_equals on "$(jq -r .sources.drafts <<<"$first")" "the source reports on"
+  pass "draft PRs become sign-offs by stack on the existing cache"
+}
+
+test_a_stack_firstmate_filed_is_not_duplicated_and_closed_drafts_close() {
+  local home url
+  home=$(dash_home drafts-filed)
+  printf 'on\n' > "$home/config/dashboard-draft-prs"
+  ask "$home" add --kind signoff --subject pr --title "Filed stack" \
+    --item "Change 10" --item-url https://github.com/acme/web/pull/10 \
+    --item "Change 11" --item-url https://github.com/acme/web/pull/11 >/dev/null || fail "add"
+  fake_gh_drafts "$home" "$(drafts_nodes)"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  curl -sf "${url}api/state" >/dev/null || fail "GET state"
+  wait_for draft_asks_exist "$home" || fail "no draft record appeared"
+  assert_equals $'Q2 acme/acme-cli#20 20\nQ3 acme/hidden#40 40' "$(draft_asks "$home")" "the filed stack is left to its own ask"
+  fake_gh_drafts "$home" "$(jq -sc . <(draft_node 20 acme/acme-cli main solo false))"
+  dash "$home" stop >/dev/null
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "restart: $url"
+  curl -sf "${url}api/state" >/dev/null
+  wait_for draft_asks_gone "$home" || fail "the record stayed open after the PR left draft"
+  assert_equals closed "$(field "$home" Q2 .status)" "out of draft closes the record"
+  assert_equals open "$(field "$home" Q1 .status)" "the filed ask is untouched"
+  pass "a stack firstmate filed is not duplicated and closed drafts close"
+}
+
 test_signoff_plan_path_opens_from_its_card() {
   local home url code
   home=$(dash_home signoff-open)
@@ -1263,6 +1359,9 @@ fm_test_run \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
   test_signoffs_have_their_own_count_order_and_never_alert \
   test_signoff_row_requests_reach_firstmate_without_answering \
+  test_draft_prs_are_off_until_configured \
+  test_draft_prs_become_sign_offs_by_stack_on_the_cache \
+  test_a_stack_firstmate_filed_is_not_duplicated_and_closed_drafts_close \
   test_signoff_plan_path_opens_from_its_card \
   test_page_shows_the_signoff_section_folds_and_signs_off_one_item \
   test_lifecycle_start_status_url_stop \

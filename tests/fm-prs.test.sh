@@ -29,6 +29,7 @@ pr() {
   jq -n --argjson n "$1" --arg st "$2" --arg d "$3" --arg m "$4" --arg ms "$5" --arg dec "$6" \
     --argjson rv "$7" --arg rq "$8" --arg ro "$9" --arg au "${10}" --arg h "$H" '
     {number:$n,title:("PR "+($n|tostring)),url:("https://github.com/o/r/pull/"+($n|tostring)),state:$st,
+     baseRefName:"main",headRefName:("fm/pr-"+($n|tostring)),
      isDraft:($d=="true"),createdAt:"2026-11-20T00:00:00Z",updatedAt:"2026-11-30T00:00:00Z",headRefOid:$h,
      mergeable:$m,mergeStateStatus:$ms,reviewDecision:(if $dec=="" then null else $dec end),
      repository:{nameWithOwner:"o/r"},author:{login:$au},assignees:{nodes:[]},
@@ -54,6 +55,8 @@ node() {
     8) pr 8 OPEN false MERGEABLE UNSTABLE REVIEW_REQUIRED '[]' "carol" FAILURE me ;;
     9) pr 9 MERGED false UNKNOWN UNKNOWN APPROVED '[]' "" SUCCESS me ;;
     10) pr 10 OPEN false MERGEABLE BLOCKED REVIEW_REQUIRED '[]' "" SUCCESS other ;;
+    11) pr 11 OPEN true MERGEABLE CLEAN "" '[]' "" "" me \
+          | jq -c '.baseRefName = "fm/pr-5" | .reviewThreads.nodes = [{isResolved:false,comments:{nodes:[{author:{login:"bob"}}]}},{isResolved:false,comments:{nodes:[{author:{login:"me"}}]}},{isResolved:true,comments:{nodes:[{author:{login:"carol"}}]}}]' ;;
     *) return 1 ;;
   esac
 }
@@ -99,6 +102,16 @@ test_rerequest_not_needed() {
   assert_equals '[]' "$(field '[.prs[] | select(.number==4) | .rerequest_needed] | .[0] | tojson' "$out")" "review on current head"
   assert_equals yours "$(field '.prs[] | select(.number==4) | .lane' "$out")" "changes on current head stays yours"
   pass "no rerequest flag when re-requested or when the review is on the current head"
+}
+
+test_branches_and_commenters_are_reported() {
+  local out
+  out=$(prs o/r#5 o/r#11 --json) || fail "exited non-zero"
+  assert_equals "main fm/pr-5" "$(field '.prs[] | select(.number==5) | [.base, .head_ref] | join(" ")' "$out")" "a PR names its base and head branches"
+  assert_equals "fm/pr-5 fm/pr-11" "$(field '.prs[] | select(.number==11) | [.base, .head_ref] | join(" ")' "$out")" "a stacked PR's base is the branch below it"
+  assert_equals '["bob"]' "$(field '.prs[] | select(.number==11) | .commenters | tojson' "$out")" "commenters are the others whose comment is last in an open thread"
+  assert_equals '[]' "$(field '.prs[] | select(.number==5) | .commenters | tojson' "$out")" "no open threads, no commenters"
+  pass "branches and commenters are reported"
 }
 
 test_lanes_and_contract() {
@@ -223,7 +236,7 @@ test_help_and_usage() {
   pass "help and usage"
 }
 
-fm_test_run test_rerequest_needed test_rerequest_not_needed test_lanes_and_contract \
+fm_test_run test_rerequest_needed test_rerequest_not_needed test_branches_and_commenters_are_reported test_lanes_and_contract \
   test_unknown_retried_once_never_clean test_merged_explicit_ref_is_later \
   test_review_source_and_mine test_combined_sources_dedupe test_fleet_owner_from_meta_and_secondmate \
   test_owner_does_not_hide_rerequest test_lane_filter_toon_and_write \

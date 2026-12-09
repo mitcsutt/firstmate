@@ -58,6 +58,15 @@
 // settled), and PRs the gh user authored that merged in it. The GitHub read is
 // cached for GITHUB_TTL_MS and
 // is skipped when config/dashboard-github (or FM_DASHBOARD_GITHUB) says off.
+//
+// An opt-in source (config/dashboard-draft-prs `on`, off by default, and never while the GitHub
+// read is off) turns the captain's own draft PRs into sign-off asks: bin/fm-prs.sh mine on the same
+// GITHUB_TTL_MS cache, one ask per stack of drafts (a PR whose base branch is another's head
+// branch), found again by source_ref. A stack a sign-off ask firstmate filed already holds is left
+// to that ask. The record is rewritten only when the set of PRs changes and closed once none is a
+// draft; checks, comments and the checked-at time are overlaid on each snapshot and never stored,
+// so a fact refresh cannot make a press fail as stale. config/dashboard-draft-prs-ignore lists
+// owner/repo names to leave out.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -67,7 +76,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
-  AskError, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, validId, wakeSignoff, withLock,
+  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, validId,
+  wakeSignoff, withLock,
 } from './fm-ask.mjs';
 
 const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
@@ -402,6 +412,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   const repliesDir = path.join(dirs.state, 'inbox', '.replies');
   let backlogCache = { at: 0, sig: '', value: null };
   let github = { at: 0, status: 'pending', items: [], running: false, error: null };
+  let drafts = { at: 0, status: 'off', prs: [], running: false, error: null };
   const uiDir = path.join(dirs.root, 'bin', 'fm-dashboard-ui');
   const runDir = path.join(dirs.state, 'dashboard');
   const handledDir = path.join(dirs.state, 'inbox', 'handled');
@@ -652,6 +663,163 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     });
   }
 
+  function draftsSetting() {
+    const v = env.FM_DASHBOARD_DRAFT_PRS || readSetting(dirs.config, 'dashboard-draft-prs');
+    return v === 'on' && githubSetting() !== 'off' ? 'on' : 'off';
+  }
+
+  function draftsIgnored() {
+    const out = new Set();
+    try {
+      for (const raw of fs.readFileSync(path.join(dirs.config, 'dashboard-draft-prs-ignore'), 'utf8').split('\n')) {
+        const line = raw.replace(/#.*/, '').trim().toLowerCase();
+        if (line) out.add(line);
+      }
+    } catch {
+      // absent: nothing ignored
+    }
+    return out;
+  }
+
+  // Groups drafts into stacks: a PR whose base branch is another's head branch in the same
+  // repo comes after it. Each stack lists its PRs in merge order; unrelated drafts stand alone.
+  function draftStacks(prs) {
+    const byHead = new Map(prs.map((p) => [`${p.repo}|${p.head_ref}`, p]));
+    const kids = new Map();
+    const roots = [];
+    for (const p of prs) {
+      const parent = byHead.get(`${p.repo}|${p.base}`);
+      if (parent && parent !== p) kids.set(parent.url, [...(kids.get(parent.url) || []), p]);
+      else roots.push(p);
+    }
+    const walk = (p, seen) => {
+      if (seen.has(p.url)) return [];
+      seen.add(p.url);
+      return [p, ...(kids.get(p.url) || []).sort((a, b) => a.number - b.number).flatMap((c) => walk(c, seen))];
+    };
+    return roots.sort((a, b) => a.number - b.number).map((r) => walk(r, new Set()));
+  }
+
+  const draftItem = (p) => ({ label: p.title, url: p.url, repo: p.repo, number: p.number });
+
+  // Upserts one sign-off ask per stack of drafts and closes the ones whose PRs are no longer drafts.
+  function syncDraftRecords(open) {
+    const ignore = draftsIgnored();
+    const wanted = open.filter((p) => p.draft && !ignore.has(p.repo.toLowerCase()));
+    const recs = listAsks(dirs.asks).filter((r) => r.kind === 'signoff' && r.status !== 'closed');
+    const filed = new Set(recs.filter((r) => r.source !== 'github-drafts').flatMap((r) => (r.items || []).map((i) => i.url)));
+    const mine = recs.filter((r) => r.source === 'github-drafts');
+    const used = new Set();
+    const t = now();
+    for (const stack of draftStacks(wanted.filter((p) => !filed.has(p.url)))) {
+      const urls = new Set(stack.map((p) => p.url));
+      const ref = `${stack[0].repo}#${stack[0].number}`;
+      const rec = mine.find((r) => !used.has(r.id) && r.source_ref === ref)
+        || mine.find((r) => !used.has(r.id) && (r.items || []).some((i) => urls.has(i.url)));
+      const fields = {
+        title: stack.length > 1 ? `${stack[0].title} (and ${stack.length - 1} more)` : stack[0].title,
+        context: stack.length > 1 ? 'Merge order: each PR is based on the one before it.' : null,
+        items: stack.map(draftItem),
+        source_ref: ref,
+      };
+      if (!rec) {
+        addAsk(dirs.asks, { kind: 'signoff', subject: 'pr', source: 'github-drafts', ...fields }, t);
+        continue;
+      }
+      used.add(rec.id);
+      const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, f.items.map((i) => [i.label, i.url])]);
+      if (sig(fields) === sig({ ...rec, context: rec.context })) continue;
+      mutateAsk(dirs.asks, rec.id, (cur) => {
+        const answers = new Map((cur.items || []).map((i) => [i.url, i.answer]));
+        applyFields(cur, fields, t);
+        for (const i of cur.items) i.answer = answers.get(i.url) || null;
+        if (cur.status !== 'open' && cur.items.some((i) => !i.answer)) {
+          cur.status = 'open';
+          cur.answer = null;
+          cur.until = null;
+        }
+        return cur;
+      }, t);
+    }
+    const stillDraft = new Set(wanted.map((p) => p.url));
+    for (const r of mine) {
+      if (used.has(r.id) || (r.items || []).some((i) => stillDraft.has(i.url) && !filed.has(i.url))) continue;
+      closeAsk(dirs.asks, r.id, (r.items || []).some((i) => filed.has(i.url)) ? 'Firstmate filed its own sign-off for these.' : 'Out of draft on GitHub.', t);
+    }
+  }
+
+  function closeDraftRecords(all, why) {
+    for (const r of all) {
+      if (r.kind === 'signoff' && r.source === 'github-drafts' && r.status !== 'closed') closeAsk(dirs.asks, r.id, why, now());
+    }
+  }
+
+  // Reads the captain's open PRs through bin/fm-prs.sh on the GitHub cache. A failed read keeps
+  // what was known and touches no record.
+  function refreshDrafts(all) {
+    if (draftsSetting() === 'off') {
+      if (drafts.status !== 'off') drafts = { at: 0, status: 'off', prs: [], running: false, error: null };
+      closeDraftRecords(all, 'The GitHub draft source was turned off.');
+      return;
+    }
+    if (drafts.running || (drafts.at && Date.now() - drafts.at < GITHUB_TTL_MS)) return;
+    drafts = { ...drafts, status: drafts.status === 'off' ? 'pending' : drafts.status, running: true };
+    let out = '';
+    let err = '';
+    const finish = (status, prs, error) => {
+      drafts = { at: Date.now(), status, prs: status === 'ok' ? prs : drafts.prs, running: false, error };
+      if (status === 'ok') {
+        try {
+          syncDraftRecords(prs);
+        } catch (e) {
+          drafts.error = e.message;
+        }
+      }
+      schedule();
+    };
+    let child;
+    try {
+      child = spawn(path.join(dirs.root, 'bin', 'fm-prs.sh'), ['mine', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+    } catch (e) {
+      finish('error', [], e.message);
+      return;
+    }
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => finish('error', [], e.message));
+    child.on('close', (code) => {
+      if (!drafts.running) return;
+      try {
+        if (code !== 0) throw new Error(err.trim().split('\n').slice(-1)[0] || `fm-prs exit ${code}`);
+        const doc = JSON.parse(out);
+        finish('ok', doc.prs.map((p) => ({
+          repo: p.repo, number: p.number, title: p.title, url: p.url, draft: Boolean(p.draft), base: p.base, head_ref: p.head_ref,
+          checks: p.checks, failing_checks: p.failing_checks || [], sync: p.sync, review: p.review,
+          comments: p.reply_needed || 0, commenters: p.commenters || [],
+        })), null);
+      } catch (e) {
+        finish('error', [], e.message);
+      }
+    });
+  }
+
+  // Live facts for a sign-off's PR items, from the cache; never stored in the record.
+  function liveOverlay(rec) {
+    if (!(rec.items || []).length || !drafts.prs.length) return rec;
+    const byUrl = new Map(drafts.prs.map((p) => [p.url, p]));
+    const items = rec.items.map((it) => {
+      const p = it.url && byUrl.get(it.url);
+      return p ? {
+        ...it,
+        live: {
+          checks: p.checks, failing: p.failing_checks, sync: p.sync, approval: p.review === 'approved' ? 'approved' : null,
+          comments: p.comments, commenter: p.commenters[0] || null,
+        },
+      } : it;
+    });
+    return { ...rec, items, ...(rec.source === 'github-drafts' && drafts.at ? { checked_at: new Date(drafts.at).toISOString() } : {}) };
+  }
+
   function statusDone(since) {
     const out = [];
     let names = [];
@@ -757,15 +925,19 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     startOfDay.setHours(0, 0, 0, 0);
     const all = listAsks(dirs.asks);
     const work = readWork();
-    const asks = all
-      .filter((r) => r.status !== 'closed' || (r.closed_at && new Date(r.closed_at) >= startOfDay))
-      .map((r) => ({
-        ...r,
-        awake: r.status === 'sleeping' && Boolean(r.until) && new Date(r.until) <= t,
-        acknowledged: acknowledged(r),
-        ...(r.kind === 'wait' ? { request: waitRequest(work, r.id, r.created_at, r.checked_at) } : {}),
-      }));
     refreshGithub();
+    refreshDrafts(all);
+    const asks = listAsks(dirs.asks)
+      .filter((r) => r.status !== 'closed' || (r.closed_at && new Date(r.closed_at) >= startOfDay))
+      .map((r) => {
+        const row = {
+          ...r,
+          awake: r.status === 'sleeping' && Boolean(r.until) && new Date(r.until) <= t,
+          acknowledged: acknowledged(r),
+          ...(r.kind === 'wait' ? { request: waitRequest(work, r.id, r.created_at, r.checked_at) } : {}),
+        };
+        return r.kind === 'signoff' ? liveOverlay(row) : row;
+      });
     const backlog = readBacklog();
     const items = backlog.items.map((i) => {
       const w = work[i.id];
@@ -779,7 +951,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       waiting_holds: waitingHolds().map((h) => ({ ...h, request: waitRequest(work, h.id, h.asked) })),
       backlog: { available: backlog.available, error: backlog.error, items },
       done: doneFeed(all, backlog),
-      sources: { github: github.status, github_error: github.error, done_days: DONE_DAYS, internal_host: readSetting(dirs.config, 'dashboard-internal-host').toLowerCase() },
+      sources: { github: github.status, github_error: github.error, drafts: draftsSetting(), drafts_error: drafts.error, done_days: DONE_DAYS, internal_host: readSetting(dirs.config, 'dashboard-internal-host').toLowerCase() },
     };
   }
 
