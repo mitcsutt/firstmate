@@ -57,6 +57,8 @@
 #     state, source, detail, and raw line separately. Remote secondmate rows use
 #     an explicit unknown value because their endpoint liveness belongs to
 #     supervision rather than this snapshot path.
+#     model, effort and spawned_at (epoch, else the record's birth time, else
+#     null) come from the task record; last_event.at is that event's epoch.
 #     paths.status_log.last_event is historical wake-event data only, never
 #     current state. age_seconds is null when the emission time is unknown;
 #     fm-classify-lib.sh owns the optional emission-time field, and only the
@@ -257,6 +259,14 @@ inventory contradictions or unavailable child state invalid.
 kind=secondmate meta records are not child inventory for unowned_current or
 terminal_in_flight; they never have backlog rows.
 Its invalidity object names the normalized failure kind and affected ids.
+workers[] lists every non-secondmate task with kind, project, title, current
+state, source and detail, harness, model, effort, since (spawned_at epoch, else
+the task record's birth time, else null), last_event_at (epoch of the last
+status line), pr, report (present), waiting_on, question (an open decision or
+captain-hold question, else null) and open {backend,target}; it is bounded like
+endpoints and counted in counts.workers. open[] carries {id,backend,target} for
+each secondmate this home launched. Both are additive: the validator ignores
+them, and readers fall back to endpoints[] when a summary predates them.
 Actionable tasks-axi captain holds appear as decisions_open and stay visible in
 queued with hold_reason, hold_kind, hold_until,
 hold_bucket, hold_age_days, and plural blocker fields for downstream
@@ -384,8 +394,9 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
     --arg verb "$verb" \
     --arg note "$note" \
     --argjson age "$age" \
+    --argjson at "$epoch" \
     --argjson present "$(bool_json "$present")" \
-    '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age}}'
+    '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age,at:$at}}'
 }
 
 first_pr_url_in_file() {  # <file>
@@ -772,12 +783,17 @@ task_json_row() {  # <captured-meta> <id>
   local remote_host remote_root current_file endpoint_file observation_line
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
-  local open_decisions_tsv open_decisions_json
+  local open_decisions_tsv open_decisions_json model effort spawned_at
 
   original_meta="$STATE/$id.meta"
   kind=$(meta_value "$meta" kind)
   [ -n "$kind" ] || kind=ship
   harness=$(meta_value "$meta" harness)
+  model=$(meta_value "$meta" model)
+  effort=$(meta_value "$meta" effort)
+  spawned_at=$(meta_value "$meta" spawned_at)
+  case "$spawned_at" in ''|*[!0-9]*) spawned_at=$(file_birth_epoch "$original_meta") ;; esac
+  case "$spawned_at" in ''|0|*[!0-9]*) spawned_at=null ;; esac
   mode=$(meta_value "$meta" mode)
   yolo=$(meta_value "$meta" yolo)
   project=$(meta_value "$meta" project)
@@ -874,6 +890,9 @@ task_json_row() {  # <captured-meta> <id>
     --arg id "$id" \
     --arg kind "$kind" \
     --arg harness "$harness" \
+    --arg model "$model" \
+    --arg effort "$effort" \
+    --argjson spawned_at "$spawned_at" \
     --arg mode "$mode" \
     --arg yolo "$yolo" \
     --arg branch "$branch" \
@@ -907,6 +926,9 @@ task_json_row() {  # <captured-meta> <id>
       id:$id,
       kind:$kind,
       harness:($harness // ""),
+      model:($model | if . == "" then null else . end),
+      effort:($effort | if . == "" then null else . end),
+      spawned_at:$spawned_at,
       mode:($mode // ""),
       yolo:($yolo // ""),
       branch:($branch | if . == "" then null else . end),
@@ -1089,6 +1111,27 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
             name:(($work.title // null) | if . == null then null else trunc(70) end),
             source:.current_state.source,
             doing:((.current_state.detail // "") | trunc(120))} ]) as $active_all
+    | ([ $tasks[]
+         | select(.kind != "secondmate")
+         | . as $t
+         | ([ $backlog.records[]? | select(.structured and .id == $t.id) ] | .[0] // null) as $row
+         | ([ ($t.hints.open_decisions // [])[] | select(.verb == "needs-decision") | .summary ]
+            + [ $captain_holds_all[] | select(.id == $t.id) | .question ]) as $questions
+         | {id,kind,
+            project:((($row.repo // null) // (if .project == "" then null else .project end))
+                     | if . == null then null else trunc(120) end),
+            title:(($row.title // null) | if . == null then null else trunc(120) end),
+            state:.current_state.state,source:.current_state.source,
+            detail:((.current_state.detail // "") | trunc(160)),
+            harness:(if .harness == "" then null else .harness end),
+            model:(.model // null),effort:(.effort // null),
+            since:(.spawned_at // null),
+            last_event_at:(.paths.status_log.last_event.at // null),
+            pr:((.pr.url // null) | if . == null then null else trunc(500) end),
+            report:(.paths.report.present == true),
+            waiting_on:(($row.waiting_on // null) | if . == null then null else trunc(80) end),
+            question:(if ($questions | length) > 0 then ($questions[0] | trunc(240)) else null end),
+            open:{backend:.backend,target:((.endpoint.target // null) | if . == null then null else trunc(240) end)}} ]) as $workers_all
     | ($captain_holds_all
        + ([ $tasks[] as $t | ($t.hints.open_decisions // [])[]
             | {id:$t.id,key,verb,summary:(.summary | trunc(160)),reason:null,source:"status"} ])) as $decisions_all
@@ -1165,19 +1208,24 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
         landed:(if $landed_n == 0 then $landed_all else $landed_all[:$landed_n] end),
         endpoints:([$tasks[] | {id,state:.current_state.state,source:.current_state.source,
           endpoint:(.endpoint + {target:((.endpoint.target // null) | if . == null then null else trunc(240) end)})}][:$child_n]),
+        workers:$workers_all[:$child_n],
+        open:[$tasks[] | select(.kind == "secondmate")
+          | {id,backend,target:((.endpoint.target // null) | if . == null then null else trunc(240) end)}],
         counts:{
           active_children:($active_all | length),
           decisions_open:($decisions_all | length),
           holds:($holds_all | length),
           queued:($queued_all | length),
           landed:($landed_all | length),
-          endpoints:($tasks | length)
+          endpoints:($tasks | length),
+          workers:($workers_all | length)
         },
         omitted:[
           (if ($active_all | length) > $child_n then {surface:"active_children",count:(($active_all | length) - $child_n)} else empty end),
           (if ($decisions_all | length) > $decisions_n then {surface:"decisions_open",count:(($decisions_all | length) - $decisions_n)} else empty end),
           (if ($queued_all | length) > $queued_n then {surface:"queued",count:(($queued_all | length) - $queued_n)} else empty end),
           (if ($tasks | length) > $child_n then {surface:"endpoints",count:(($tasks | length) - $child_n)} else empty end),
+          (if ($workers_all | length) > $child_n then {surface:"workers",count:(($workers_all | length) - $child_n)} else empty end),
           (if $landed_n > 0 and ($landed_all | length) > $landed_n then {surface:"landed",count:(($landed_all | length) - $landed_n)} else empty end)
         ]
       }'
@@ -1195,10 +1243,12 @@ case "$FM_SNAPSHOT_SECONDMATE_LANDED_PER_HOME" in ''|*[!0-9]*) FM_SNAPSHOT_SECON
 if [ "$(uname 2>/dev/null || true)" = Darwin ]; then
   SNAPSHOT_STAT_STYLE=bsd
   file_mtime_epoch() { /usr/bin/stat -f '%m' "$1" 2>/dev/null || true; }
+  file_birth_epoch() { /usr/bin/stat -f '%B' "$1" 2>/dev/null || true; }
   file_mode_octal() { /usr/bin/stat -f '%Lp' "$1" 2>/dev/null || true; }
 else
   SNAPSHOT_STAT_STYLE=gnu
   file_mtime_epoch() { stat -c '%Y' "$1" 2>/dev/null || true; }
+  file_birth_epoch() { stat -c '%W' "$1" 2>/dev/null || true; }
   file_mode_octal() { stat -c '%a' "$1" 2>/dev/null || true; }
 fi
 

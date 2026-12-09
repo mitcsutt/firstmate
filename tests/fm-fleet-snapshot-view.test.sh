@@ -1077,6 +1077,60 @@ test_parked_scout_decision_stays_pending() {
   pass "a scout still parked at a decision stays pending (terminal clear does not over-fire)"
 }
 
+# The published home summary carries every non-secondmate task as workers[] with
+# its record fields, and each launched secondmate's open handle, additively.
+test_home_summary_workers_and_open() {
+  local home fakebin out
+  home=$(make_home summary-workers)
+  mkdir -p "$home/secondmate-home" "$home/projects/web"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] web-fix - Cart totals round wrongly (repo: acme/web) (kind: ship) (since 2026-07-11)
+
+## Queued
+
+## Done
+EOF
+  fm_write_meta "$home/state/web-fix.meta" \
+    "window=firstmate:fm-web-fix" \
+    "worktree=$home/projects/web" \
+    "project=acme/web" \
+    "harness=claude" \
+    "model=opus" \
+    "effort=high" \
+    "spawned_at=1780000000" \
+    "kind=ship" \
+    "mode=no-mistakes"
+  record_claude_idle "$home/state" web-fix
+  printf 'needs-decision [key=web-fix] [at=1780000100]: pick a rounding rule\n' > "$home/state/web-fix.status"
+  fm_write_meta "$home/state/mate-a.meta" \
+    "window=firstmate:fm-mate-a" \
+    "worktree=$home/secondmate-home" \
+    "project=$home/secondmate-home" \
+    "harness=codex" \
+    "kind=secondmate" \
+    "mode=secondmate" \
+    "home=$home/secondmate-home"
+  fakebin=$(make_fakebin "$home")
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    (.workers | length) == 1 and .counts.workers == 1
+      and .workers[0].id == "web-fix" and .workers[0].kind == "ship"
+      and .workers[0].project == "acme/web"
+      and .workers[0].title == "Cart totals round wrongly"
+      and .workers[0].state == "parked"
+      and .workers[0].harness == "claude" and .workers[0].model == "opus" and .workers[0].effort == "high"
+      and .workers[0].since == 1780000000
+      and .workers[0].last_event_at == 1780000100
+      and .workers[0].question == "pick a rounding rule"
+      and .workers[0].report == false
+      and (.workers[0].open | has("backend") and has("target"))
+      and ([.workers[].id] | index("mate-a") | not)
+      and (.open | length) == 1 and .open[0].id == "mate-a" and (.open[0] | has("backend") and has("target"))
+  ' >/dev/null || fail "home summary must carry workers[] and the secondmate open handle: $out"
+  pass "home summary carries workers[] with record fields and open[] for secondmates"
+}
+
 # Home-summary validity treats persistent secondmates as registered homes, not
 # in-flight children. They have no backlog rows, so they must not produce
 # unowned_current or terminal_in_flight. Ordinary crew/ship metas still do.
@@ -1178,6 +1232,7 @@ fm_test_run \
   test_empty_fleet_json \
   test_fixture_snapshot_json \
   test_home_summary_excludes_secondmate_from_child_inventory \
+  test_home_summary_workers_and_open \
   test_undated_captain_hold_phrasing_and_aging \
   test_hold_buckets_are_total_and_text_blind \
   test_main_inventory_orphan_and_unstructured_disclosure \
