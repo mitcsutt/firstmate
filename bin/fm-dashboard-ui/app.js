@@ -177,8 +177,11 @@ function urlInfo(u) {
   if ((m = u.match(/(?:localhost|127\.0\.0\.1):(\d+)/))) return { kind: 'link', label: 'local page :' + m[1] };
   if (/loom\.com/.test(u)) return { kind: 'link', label: 'Loom video' };
   if (/claude\.ai\/artifact/.test(u)) return { kind: 'link', label: 'Claude page' };
-  if (/acme-apps/.test(u)) return { kind: 'link', label: 'internal page' };
-  try { return { kind: 'link', label: new URL(u).hostname.replace(/^www\./, '') }; } catch { return { kind: 'link', label: 'link' }; }
+  try {
+    const host = new URL(u).hostname.toLowerCase();
+    if (S.internalHost && host === S.internalHost) return { kind: 'link', label: 'internal page' };
+    return { kind: 'link', label: host.replace(/^www\./, '') };
+  } catch { return { kind: 'link', label: 'link' }; }
 }
 const KIND_ICO = { pr: 'pr', ticket: 'ticket', file: 'file', link: 'link' };
 function refChip(r) {
@@ -547,6 +550,7 @@ function syncBacklog(snap) {
 function sync(snap) {
   const first = !S.loaded;
   S.snap = snap;
+  S.internalHost = (snap.sources && snap.sources.internal_host) || '';
   S.recs = new Map(snap.asks.map((r) => [r.id, r]));
   learnLinks(snap.asks.flatMap((r) => r.links || []));
   learnLinks(snap.done.filter((d) => d.url).map((d) => ({ url: d.url, label: d.source === 'github' ? d.title.split(':')[0] : null })));

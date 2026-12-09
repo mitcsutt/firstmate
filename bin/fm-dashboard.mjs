@@ -773,7 +773,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       waiting_holds: waitingHolds().map((h) => ({ ...h, request: waitRequest(work, h.id, h.asked) })),
       backlog: { available: backlog.available, error: backlog.error, items },
       done: doneFeed(all, backlog),
-      sources: { github: github.status, github_error: github.error, done_days: DONE_DAYS },
+      sources: { github: github.status, github_error: github.error, done_days: DONE_DAYS, internal_host: readSetting(dirs.config, 'dashboard-internal-host').toLowerCase() },
     };
   }
 
