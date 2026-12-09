@@ -494,7 +494,7 @@ function syncAsks(snap, first) {
   }
   if (first) S.curId = hardAsks()[0]?.id || null;
   const local = S.snoozed.filter((s) => s.pending);
-  S.snoozed = [...local, ...snap.asks.filter((r) => r.status === 'sleeping' && !r.awake && r.kind !== 'wait' && !local.some((s) => s.ask.id === r.id))
+  S.snoozed = [...local, ...snap.asks.filter((r) => r.status === 'sleeping' && !r.awake && r.kind !== 'wait' && r.kind !== 'signoff' && !local.some((s) => s.ask.id === r.id))
     .map((r) => ({ ask: askFrom(r), until: Date.parse(r.until), index: 0 }))];
 }
 // Firstmate changed a question that is on the page: keep the draft, mark what is new, never rebuild it silently.
@@ -576,7 +576,7 @@ function sync(snap) {
     deepLink();
     return;
   }
-  renderHeader(); renderNowHead(); renderQueue(); renderRail(); renderBacklog();
+  renderHeader(); renderNowHead(); renderQueue(); renderSignoff(); renderRail(); renderBacklog();
   const sig = JSON.stringify([snap.done.length, snap.done[0]?.at, S.tray.map((t) => t.stage).join()]);
   if (sig !== S.doneSig) { S.doneSig = sig; renderDone(); } else renderDoneRail();
 }
@@ -643,7 +643,7 @@ function keepAnchor(root, fn) {
 }
 
 /* ================= render: shell ================= */
-function renderAll() { renderHeader(); renderNow(); renderRail(); renderBacklog(); renderDone(); }
+function renderAll() { renderHeader(); renderNow(); renderSignoff(); renderRail(); renderBacklog(); renderDone(); }
 
 function renderHeader() {
   const n = hardAsks().length;
@@ -690,6 +690,7 @@ function renderNowHead() {
   const sub = [];
   if (onSoft) sub.push(`${s} left · when you have time`);
   else if (n) sub.push(`oldest waiting ${dur(NOW() - oldest)}`);
+  if (n && !foldOf('sec:questions')) sub.unshift('folded');
   if (!onSoft && s) sub.push(`${plural(s, 'backlog call')} for later`);
   $('#nowSub').textContent = sub.join(' · ');
   const prog = $('#progress');
@@ -2421,11 +2422,308 @@ function deepLink() {
   const m = location.hash.match(/^#(Q\d+)$/);
   if (!m) return;
   setView('now', { silent: true });
-  if (S.asks.some((a) => a.id === m[1])) goTo(m[1]);
+  const so = S.recs.get(m[1]);
+  if (so && so.kind === 'signoff') {
+    setFold('sec:signoff', true); setFold('card:' + so.id, true); renderSignoff();
+    const card = document.getElementById(so.id);
+    if (card) card.scrollIntoView({ block: 'start' }); else toast(`${so.id} doesn’t need your sign-off now.`);
+  } else if (S.asks.some((a) => a.id === m[1])) goTo(m[1]);
   else if (S.snoozed.some((x) => x.ask.id === m[1])) toast(`${m[1]} is snoozed.`, { label: 'Bring it back', fn: () => unsnooze(m[1]) });
   else toast(`${m[1]} doesn’t need you any more.`);
 }
 addEventListener('hashchange', () => { if (/^#Q\d+$/.test(location.hash) && S.loaded) deepLink(); });
+
+/* ================= sign-offs: finished work waiting on your go-ahead ================= */
+// The server owns the words on every button (the record's options) and the order
+// (summary.signoff via order.cjs); this block only lays them out.
+const SUBJ = {
+  pr: { tag: 'Draft PR', icon: 'pr', cls: 'kind--so' },
+  prready: { tag: 'Pull request', icon: 'pr', cls: 'kind--so' },
+  plan: { tag: 'Plan', icon: 'file', cls: 'kind--plan' },
+  design: { tag: 'Design', icon: 'design', cls: 'kind--design' },
+  branch: { tag: 'Local branch', icon: 'branch', cls: 'kind--branch' },
+  other: { tag: 'Sign-off', icon: 'check-c', cls: 'kind--branch' },
+};
+const subj = (r) => SUBJ[r.subject] || SUBJ.other;
+const SO = { text: {}, notes: new Set(), menus: new Set(), compose: null, confirm: null, receipts: {}, focus: null, chain: null, busy: new Set() };
+const foldOf = (k, def = true) => { const v = store.get('fold', {})[k]; return v === undefined ? def : v; };
+function setFold(k, open) { const f = store.get('fold', {}); f[k] = open; store.set('fold', f); }
+const soWaiting = () => FmOrder.signoffOrder([...S.recs.values()]).map((id) => S.recs.get(id));
+const soHeld = () => [...S.recs.values()].filter(FmOrder.isSignoffHeld).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+const soShown = () => {
+  const open = soWaiting();
+  const sent = [...S.recs.values()].filter((r) => r.kind === 'signoff' && r.status === 'answered' && SO.receipts[r.id] && !open.includes(r));
+  return [...open, ...sent];
+};
+const optOf = (r, verb) => (r.options || []).find((o) => o.verb === verb);
+const unanswered = (r) => (r.items || []).filter((i) => !i.answer);
+const itemName = (it) => (it.repo && it.number ? `${it.repo} ${it.number}` : it.label);
+const subst = (text, n) => String(text || '').replace('{n}', n);
+const isStack = (r) => r.subject === 'pr' || (r.items || []).length > 1;
+
+function soSummary(rs) {
+  const by = {};
+  let prs = 0;
+  for (const r of rs) {
+    if (r.subject === 'pr') prs += unanswered(r).length || (r.items || []).length;
+    else by[r.subject || 'other'] = (by[r.subject || 'other'] || 0) + 1;
+  }
+  const parts = [];
+  if (prs) parts.push(plural(prs, 'draft PR'));
+  if (by.prready) parts.push(plural(by.prready, 'PR to merge', 'PRs to merge'));
+  if (by.plan) parts.push(plural(by.plan, 'plan'));
+  if (by.design) parts.push(plural(by.design, 'design'));
+  if (by.branch) parts.push(plural(by.branch, 'local branch', 'local branches'));
+  if (by.other) parts.push(plural(by.other, 'other item', 'other items'));
+  const look = rs.filter(FmOrder.needsLook).length;
+  const oldest = rs.reduce((m, r) => Math.min(m, Date.parse(r.created_at)), Infinity);
+  const days = Math.floor((NOW() - oldest) / DAY);
+  return parts.join(' · ') + (look ? ` · ${look} needs a look` : '') + (days >= 1 ? ` · oldest ${plural(days, 'day')} ago` : '');
+}
+function soContext(r) {
+  const lines = String(r.context || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return {
+    sum: lines.filter((l) => !l.startsWith('- ') && !/^Merge order:/i.test(l)).join(' '),
+    points: lines.filter((l) => l.startsWith('- ')).map((l) => l.slice(2)),
+    order: (lines.find((l) => /^Merge order:/i.test(l)) || '').replace(/^Merge order:\s*/i, ''),
+  };
+}
+const ext = () => ico('ext', 'ext');
+function liveFacts(it) {
+  const l = it.live;
+  if (!l) return [];
+  const f = [];
+  if (l.checks === 'pass') f.push(['ok', 'checks pass']); else if (l.checks === 'fail') f.push(['bad', 'checks fail']); else if (l.checks) f.push(['', 'no checks']);
+  if (l.sync === 'behind') f.push(['warn', 'behind base']);
+  if (l.approval === 'approved') f.push(['ok', l.approved_by ? `approved by ${l.approved_by}` : 'approved']);
+  if (l.comments) f.push(['info', plural(l.comments, 'new comment')]);
+  return f.map(([t, label]) => h('span', { class: 'fact fact--sm' + (t ? ' fact--' + t : '') }, label));
+}
+async function soPress(id, option, { item = null, note = '' } = {}) {
+  const run = async () => {
+    const rec = S.recs.get(id);
+    if (!rec) return false;
+    let res = null;
+    try { res = await post('/api/answer', { id, revision: rec.revision, action: 'answer', choice: option.label, item: item || undefined, note }); } catch { res = null; }
+    if (res && res.ok) {
+      S.recs.set(id, { ...rec, ...res.body.ask });
+      if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
+      return true;
+    }
+    toast(`Couldn’t send that: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' });
+    return false;
+  };
+  const p = (SO.chain || Promise.resolve()).then(run, run);
+  SO.chain = p;
+  return p;
+}
+async function soAct(r, verb, { item = null, note = '' } = {}) {
+  const option = optOf(r, verb);
+  if (!option) return;
+  const key = r.id + (item || '');
+  if (SO.busy.has(key)) return;
+  SO.busy.add(key); renderSignoff();
+  const ok = await soPress(r.id, option, { item, note });
+  SO.busy.delete(key);
+  if (ok) {
+    SO.compose = SO.confirm = null; SO.menus.delete(item); delete SO.text[key];
+    const after = S.recs.get(r.id);
+    if (after.status === 'sleeping') toast('Signed off. It moved to “On hold” below; start it from there any time.', { silent: false });
+    else if (after.status === 'answered') SO.receipts[r.id] = { verb, all: !item && isStack(r), at: NOW() };
+  }
+  renderSignoff();
+}
+async function soRequest(r, it, request) {
+  const key = r.id + it.key + request;
+  if (SO.busy.has(key)) return;
+  SO.busy.add(key); renderSignoff();
+  let res = null;
+  try { res = await post('/api/answer', { id: r.id, revision: r.revision, action: 'request', item: it.key, request }); } catch { res = null; }
+  SO.busy.delete(key);
+  if (res && res.ok) { SO.receipts[key] = true; if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true }); } else toast(`Couldn’t send that: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' });
+  renderSignoff();
+}
+async function soResume(r) {
+  let res = null;
+  try { res = await post('/api/answer', { id: r.id, revision: r.revision, action: 'wake' }); } catch { res = null; }
+  if (!res || !res.ok) { toast(`Couldn’t bring it back: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' }); return; }
+  S.recs.set(r.id, { ...r, ...res.body.ask });
+  await soAct(S.recs.get(r.id), 'go');
+}
+function soItemLine(r, it, i) {
+  const a = it.answer;
+  const small = (t) => h('small', null, ' · ' + t);
+  if (a.verb === 'hold') return h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Signed off', small('kept in draft'));
+  if (a.verb === 'changes') return h('span', { class: 'signed', style: 'color:var(--info)' }, ico('send', 'ico--sm'), 'Sent back', small('with your note'));
+  if (a.verb === 'drop') return h('span', { class: 'signed', style: 'color:var(--text-3)' }, ico('x', 'ico--sm'), 'Closing');
+  const before = r.items.slice(0, i).filter((p) => !p.answer || p.answer.verb !== 'go');
+  const nm = (p) => p.number || r.items.indexOf(p) + 1;
+  const when = before.length ? `goes live after ${andList(before.map(nm))}` : i > 0 ? `goes live after ${nm(r.items[i - 1])}`
+    : it.live && it.live.checks === 'fail' ? 'goes live once checks pass' : 'going live now';
+  return h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Signed off', small(when));
+}
+function soItemRow(r, it, i) {
+  const go = optOf(r, 'go'), a = it.answer;
+  const busy = SO.busy.has(r.id + it.key);
+  const body = it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext()) : it.label;
+  const li = h('li', { class: 'it', 'data-key': it.key },
+    h('span', { class: 'it__n' + (a && (a.verb === 'go' || a.verb === 'hold') ? ' it__n--ok' : ''), title: 'Merge order' }, a && (a.verb === 'go' || a.verb === 'hold') ? ico('check', 'ico--sm') : String(i + 1)),
+    h('div', { class: 'it__main' }, h('div', { class: 'it__t' }, body), h('div', { class: 'it__sub' }, h('span', { class: 'mono' }, itemName(it)), liveFacts(it))),
+    h('div', { class: 'it__side' }, a ? soItemLine(r, it, i) : [
+      h('button', { type: 'button', class: 'tick', disabled: busy || null, title: `${go.tick || go.label}: ${go.detail || ''}`, onclick: () => soAct(r, 'go', { item: it.key, note: SO.text[r.id + '#note'] || '' }) }, h('span', { class: 'box' }), go.tick || go.label),
+      h('button', { type: 'button', class: 'more', 'aria-label': 'Other choices for ' + itemName(it), 'aria-expanded': String(SO.menus.has(it.key)), onclick: () => { SO.menus.has(it.key) ? SO.menus.delete(it.key) : SO.menus.add(it.key); renderSignoff(); } }, ico('dots', 'ico--sm'))]));
+  if (!a && SO.menus.has(it.key)) {
+    li.append(h('div', { class: 'it__menu' }, ['hold', 'changes', 'drop'].map((v) => optOf(r, v)).filter(Boolean).map((o) => h('button', { type: 'button', class: 'abtn abtn--sm', onclick: () => {
+      if (o.verb === 'hold') { SO.menus.delete(it.key); soAct(r, 'hold', { item: it.key }); } else if (o.verb === 'changes') { SO.compose = { id: r.id, item: it.key }; SO.confirm = null; SO.focus = 'compose'; renderSignoff(); } else { SO.confirm = { id: r.id, item: it.key }; SO.compose = null; renderSignoff(); }
+    } }, o.label, h('small', null, o.detail || '')))));
+  }
+  const l = it.live;
+  if (l && l.checks === 'fail' && !a) {
+    li.append(h('div', { class: 'it__alert it__alert--bad' }, ico('alert', 'ico--sm'), h('span', null, h('b', null, 'Not ready yet: '), `${(l.failing || []).join(', ') || 'a check'} failing. You can still sign it off; it goes live once they pass.`), h('span', { class: 'grow' }),
+      SO.receipts[r.id + it.key + 'fix'] ? h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Asked') : h('button', { type: 'button', class: 'abtn abtn--sm', onclick: () => soRequest(r, it, 'fix') }, 'Have Firstmate fix it', h('small', null, 'a worker fixes the check; it stays here'))));
+  }
+  if (l && l.comments && !a) {
+    li.append(h('div', { class: 'it__alert it__alert--warn' }, ico('info', 'ico--sm'), h('span', null, h('b', null, `${l.commenter || 'Someone'} left ${plural(l.comments, 'comment')}`), l.comments_at ? ` ${ago(Date.parse(l.comments_at))}, after Firstmate finished this.` : ' after Firstmate finished this.'), h('span', { class: 'grow' }),
+      SO.receipts[r.id + it.key + 'comments'] ? h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Asked') : h('button', { type: 'button', class: 'abtn abtn--sm', onclick: () => soRequest(r, it, 'comments') }, 'Have Firstmate answer them', h('small', null, 'it replies or fixes, then tells you here'))));
+  }
+  return li;
+}
+function soThing(r) {
+  const it = (r.items || [])[0];
+  if (!it) return null;
+  const st = subj(r);
+  const where = it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext())
+    : it.path ? h('button', { type: 'button', class: 'inline-file', title: it.path, onclick: () => openFile(it.path) }, ico('file', 'ico--xs'), it.label) : h('span', null, it.label);
+  const sub = it.path || it.branch || (it.url ? it.url.replace(/^https?:\/\//, '') : '');
+  return h('div', { class: 'thing' }, h('span', { class: 'thing__ico' }, ico(st.icon)),
+    h('div', { class: 'thing__main' }, h('div', { class: 'thing__t' }, where), sub ? h('div', { class: 'thing__p' }, sub) : null),
+    h('div', { class: 'facts' }, [...(r.chips || []).map((c) => h('span', { class: 'fact fact--sm' }, c)), ...liveFacts(it)]));
+}
+function soReceipt(r) {
+  const rc = SO.receipts[r.id];
+  const go = optOf(r, 'go');
+  const text = { go: 'Sent. ' + (rc.all ? go.detail_all || go.detail : go.detail), changes: 'Sent back with your note. It returns here when fixed.', drop: 'Sent. ' + (optOf(r, 'drop')?.detail || '').replace(', after you confirm', ''), hold: 'Signed off and on hold.' }[rc.verb];
+  return h('div', { class: 'handed' }, ico('check-c', 'ico--sm'), h('span', null, text));
+}
+function soActions(r) {
+  const left = unanswered(r), n = left.length, all = n === (r.items || []).length;
+  const go = optOf(r, 'go');
+  const key = r.id;
+  const busy = SO.busy.has(key);
+  if (SO.receipts[r.id] && r.status === 'answered') return soReceipt(r);
+  if ((r.items || []).length && !left.length) return h('div', { class: 'handed' }, ico('check-c', 'ico--sm'), h('span', null, 'Every item has your answer. Firstmate works through them in order; the card leaves once they are done.'));
+  const target = SO.compose && SO.compose.id === r.id ? SO.compose : null;
+  if (target) {
+    const ta = h('textarea', { 'aria-label': 'What needs to change', 'data-f': 'compose', placeholder: target.item ? `What should change in ${target.item}?` : 'What should change?', oninput: (e) => { SO.text[key + (target.item || '')] = e.target.value; } });
+    ta.value = SO.text[key + (target.item || '')] || '';
+    const changes = optOf(r, 'changes');
+    return h('div', { class: 'compose' }, ta, h('div', { class: 'compose__row' },
+      h('button', { type: 'button', class: 'btn btn--sm btn--primary', onclick: () => { const t = ta.value.trim(); if (!t) { ta.focus(); return; } soAct(r, 'changes', { item: target.item, note: t }); } }, ico('send', 'ico--sm'), 'Send to Firstmate'),
+      h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { SO.compose = null; renderSignoff(); } }, 'Cancel'), h('span', null, changes ? changes.detail : '')));
+  }
+  const cf = SO.confirm && SO.confirm.id === r.id ? SO.confirm : null;
+  if (cf) {
+    const it = cf.item ? r.items.find((x) => x.key === cf.item) : null;
+    const what = it ? itemName(it) : r.subject === 'pr' ? `all ${n} PRs` : r.subject === 'branch' ? `the branch ${(r.items[0] && r.items[0].branch) || ''}`.trim() : 'this item';
+    const commits = r.items[0] && r.items[0].commits;
+    const ask = r.subject === 'pr' || r.subject === 'prready' ? `Close ${what} on GitHub? The branches stay; you can reopen them.`
+      : r.subject === 'branch' ? `Delete ${what}? ${commits ? `Its ${plural(commits, 'commit')} are lost.` : 'Its commits are lost.'}` : `Close ${what} in your backlog?`;
+    return h('div', { class: 'confirm' }, ico('alert', 'ico--sm'), h('span', null, ask), h('span', { class: 'grow' }),
+      h('button', { type: 'button', class: 'btn btn--sm btn--warn', onclick: () => soAct(r, 'drop', { item: cf.item, note: SO.text[key + '#note'] || '' }) }, r.subject === 'branch' ? 'Delete it' : 'Close it'),
+      h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { SO.confirm = null; renderSignoff(); } }, 'Keep it'));
+  }
+  const stack = isStack(r) && (r.items || []).length > 1;
+  const label = stack ? (all ? subst(go.label_all, n) || go.label : subst(go.label_rest, n) || go.label) : go.label;
+  const then = stack ? go.detail_all || go.detail : go.detail;
+  const note = () => SO.text[key + '#note'] || '';
+  const btn = (o, cls, fn) => h('button', { type: 'button', class: 'abtn' + (cls ? ' ' + cls : ''), disabled: busy || null, onclick: fn }, o.label, h('small', null, o.detail || ''));
+  const kids = [h('div', { class: 'acts' },
+    btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() })),
+    optOf(r, 'hold') ? btn(optOf(r, 'hold'), '', () => soAct(r, 'hold', { note: note() })) : null,
+    optOf(r, 'changes') ? btn(optOf(r, 'changes'), '', () => { SO.compose = { id: r.id, item: null }; SO.confirm = null; SO.focus = 'compose'; renderSignoff(); }) : null,
+    optOf(r, 'drop') ? btn(optOf(r, 'drop'), 'abtn--quiet', () => { SO.confirm = { id: r.id, item: null }; SO.compose = null; renderSignoff(); }) : null)];
+  if (SO.notes.has(key)) {
+    const ta = h('textarea', { 'aria-label': 'Note to Firstmate', 'data-f': 'note', placeholder: 'Optional: a note that goes with whichever button you press', oninput: (e) => { SO.text[key + '#note'] = e.target.value; } });
+    ta.value = note();
+    kids.push(h('div', { class: 'compose' }, ta));
+  } else kids.push(h('button', { type: 'button', class: 'btn btn--sm btn--quiet', style: 'margin-top:6px', onclick: () => { SO.notes.add(key); SO.focus = 'note'; renderSignoff(); } }, '+ Add a note to your answer'));
+  return kids;
+}
+function soCard(r) {
+  const st = subj(r);
+  const open = foldOf('card:' + r.id);
+  const n = (r.items || []).length, left = unanswered(r).length;
+  const created = Date.parse(r.created_at);
+  const days = Math.floor((NOW() - created) / DAY);
+  const ctx = soContext(r);
+  const look = FmOrder.needsLook(r);
+  const el = h('article', { class: 'so', id: r.id, 'data-open': String(open) });
+  el.append(h('div', { class: 'so__head' },
+    h('button', { type: 'button', class: 'so__fold', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Unfold ') + r.title, onclick: () => { setFold('card:' + r.id, !open); renderSignoff(); } }, ico('chev', 'ico--sm')),
+    h('span', { class: 'kind ' + st.cls }, ico(st.icon, 'ico--sm'), r.subject === 'pr' && n > 1 ? `Draft PRs · ${n} in order` : st.tag),
+    h('h3', { class: 'so__t' }, voice(r.title)),
+    h('span', { class: 'grow', style: 'flex:1' }),
+    h('span', { class: 'so__meta' }, !open && n > 1 && left < n ? `${n - left} of ${n} signed off · ` : '', !open && look ? h('span', { class: 'stale-tag' }, 'needs a look · ') : '',
+      days >= 3 ? h('span', { class: 'stale-tag' }, `finished ${ago(created)}`) : `finished ${ago(created)}`, ' · ', h('span', { class: 'qid' }, r.id))));
+  if (ctx.sum) el.append(h('p', { class: 'so__sum' }, ctx.sum));
+  const body = h('div', { class: 'so__body' });
+  if (ctx.order && n > 1) body.append(h('div', { class: 'so__note' }, ico('info', 'ico--sm'), h('div', null, h('b', null, 'Merge order: '), ctx.order)));
+  if (isStack(r) && n) body.append(h('ol', { class: 'so__items' }, r.items.map((it, i) => soItemRow(r, it, i))));
+  else if (n) body.append(soThing(r));
+  if (ctx.points.length) body.append(h('ul', { class: 'points' }, ctx.points.map((p) => h('li', null, p))));
+  body.append(...[soActions(r)].flat());
+  const from = r.source === 'github-drafts' ? `From your GitHub drafts${r.checked_at ? `, checked ${ago(Date.parse(r.checked_at))}` : ''}` : 'Filed by Firstmate';
+  body.append(h('div', { class: 'so__foot' }, h('span', null, from)));
+  el.append(body);
+  return el;
+}
+function renderSignoff() {
+  const host = $('#soSec');
+  if (!host) return;
+  const shown = soShown(), held = soHeld(), waiting = soWaiting();
+  host.hidden = !shown.length && !held.length;
+  if (host.hidden) { host.replaceChildren(); return; }
+  const open = foldOf('sec:signoff');
+  host.dataset.open = String(open);
+  const sum = waiting.length ? soSummary(waiting) : 'nothing waiting';
+  keepFocus(host, () => {
+    host.replaceChildren(
+      h('button', { type: 'button', class: 'fold__h', 'aria-expanded': String(open), 'aria-controls': 'soBody', onclick: () => { setFold('sec:signoff', !open); renderSignoff(); } },
+        ico('chev', 'ico--sm fold__chev'), h('h2', { class: 'fold__t', id: 'h-signoff' }, 'Ready for your sign-off'),
+        waiting.length ? h('span', { class: 'count' }, waiting.length) : null, h('span', { class: 'fold__sum' }, open ? '' : sum)),
+      h('div', { class: 'fold__b', id: 'soBody' },
+        waiting.length ? h('p', { class: 'fold__d' }, 'Finished work Firstmate is holding for your go-ahead. Nothing goes live, lands or starts before you say so.') : null,
+        shown.length ? shown.map(soCard) : h('div', { class: 'empty-line' }, 'Nothing waiting on your sign-off. Finished work Firstmate holds for your go-ahead shows up here.'),
+        held.length ? h('details', { class: 'onhold', open: foldOf('onhold', false) || null, ontoggle: (e) => setFold('onhold', e.target.open) }, h('summary', null, `On hold, signed off (${held.length})`),
+          h('ul', null, held.map((r) => h('li', { 'data-key': r.id }, h('span', { class: 'kind ' + subj(r).cls }, subj(r).tag), h('span', { class: 'grow' }, voice(r.title)),
+            h('button', { type: 'button', class: 'btn btn--sm', onclick: () => soResume(r) }, (optOf(r, 'go') || {}).label || 'Go ahead'))))) : null,
+        h('div', { class: 'so__foot', style: 'margin-top:12px' }, h('span', null, 'Shows work Firstmate filed for your sign-off.'))));
+    if (!open) host.querySelector('.fold__b').hidden = true;
+  });
+  if (SO.focus) { const t = host.querySelector(`[data-f="${SO.focus}"]`); SO.focus = null; t?.focus(); }
+}
+function initFolds() {
+  const q = $('#qFold');
+  const applyQ = () => {
+    const open = foldOf('sec:questions');
+    $('#qBody').hidden = !open;
+    q.setAttribute('aria-expanded', String(open));
+    q.setAttribute('aria-label', open ? 'Fold the questions' : 'Unfold the questions');
+    renderNowHead();
+  };
+  q.addEventListener('click', () => { setFold('sec:questions', !foldOf('sec:questions')); applyQ(); });
+  applyQ();
+  for (const panel of $$('.panel')) {
+    const title = $('.panel__t', panel);
+    if (!title) continue;
+    const key = 'rail:' + title.id;
+    const b = h('button', { type: 'button', class: 'panel__fold' }, ico('chev', 'ico--sm'));
+    const apply = () => { const open = foldOf(key); panel.classList.toggle('is-folded', !open); b.setAttribute('aria-expanded', String(open)); b.setAttribute('aria-label', (open ? 'Fold ' : 'Unfold ') + title.textContent); };
+    b.addEventListener('click', () => { setFold(key, !foldOf(key)); apply(); });
+    $('.panel__h', panel).prepend(b);
+    apply();
+  }
+}
 
 /* ================= init ================= */
 async function init() {
@@ -2434,6 +2732,7 @@ async function init() {
   setTheme(p.get('theme') || store.get('theme', null) || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
   if (p.get('motion')) de.dataset.motion = p.get('motion');
   S.mode = p.get('mode') === 'all' ? 'all' : 'focus';
+  initFolds();
   new ResizeObserver(() => { de.dataset.narrow = String($('#app').clientWidth <= 980); renderDock(); }).observe($('#app'));
   if (p.get('v')) setView(p.get('v'), { silent: true });
   try {

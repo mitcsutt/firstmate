@@ -11,7 +11,7 @@
 #   fm-ask.sh add --title <title> [fields] [--json]
 #   fm-ask.sh update <id> [fields] [--json]
 #   fm-ask.sh reopen <id> [fields] [--json]
-#   fm-ask.sh answer <id> --via chat (--text <text> | --choice <label>)... [--json]
+#   fm-ask.sh answer <id> --via chat (--text <text> | --choice <label>)... [--item <key>] [--json]
 #   fm-ask.sh later <id> --until <time> [--json]
 #   fm-ask.sh close <id> [--outcome <line>] [--json]
 #   fm-ask.sh show <id>
@@ -21,7 +21,7 @@
 # Fields (add and update; a list flag given on update replaces that whole list):
 #   --title <line>               the question, one line
 #   --key <slug>                 short name used in answer text (default: from the title)
-#   --kind question|command|wait (default question)
+#   --kind question|command|wait|signoff (default question)
 #   --link [<label>=]<url>       repeatable; the first link is the card's primary link
 #   --chip <text>                repeatable short state fact; --no-chips clears
 #   --since <line>               what changed since the captain last looked
@@ -39,6 +39,20 @@
 #                                fm-inbox.sh answer; --task-home <path> names a
 #                                secondmate home that owns it; --release lifts the
 #                                hold instead of closing it
+#
+# Sign-off asks (--kind signoff) hold finished work for the captain's go or no-go:
+#   --subject pr|prready|plan|design|branch|other   picks the four default actions
+#   --item <label>               repeatable, in merge order; each may be followed by
+#                                --item-url <http(s)>, --item-path <absolute path>,
+#                                --item-branch, --item-repo, --item-number, --item-commits, --item-key
+#   --source firstmate|github-drafts, --source-ref <id>   who filed it, and its id there
+#   --verb go|hold|changes|drop  right after an --option: marks it one of the four
+#                                actions (only needed to write your own instead of the
+#                                defaults; one must be go)
+# `answer --item <key>` answers one item of a sign-off; without it, every item that
+# has no answer yet. A sign-off never counts as a question on the page.
+# Example: fm-ask.sh add --kind signoff --subject plan --title "Move the export onto
+# the queue" --item "Export plan" --item-path /abs/report.md --task <id> --release
 #
 # `add` prints the new id (Q<n>, the next number after the highest existing
 # record and the `next-id` floor). `next-id <n>` raises that floor so numbering

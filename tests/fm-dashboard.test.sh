@@ -265,7 +265,7 @@ test_summary_view_drops_bulk_and_adds_counts_and_order() {
   assert_equals null "$(jq -c '.view' <<<"$full")" "the default response has no view field"
   assert_equals null "$(jq -c '.counts' <<<"$full")" "the default response has no counts"
   assert_equals null "$(jq -c '.now' <<<"$full")" "the default response has no order"
-  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1}' "$(jq -c .counts <<<"$sum")" "server-computed counts"
+  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1,"signoff":0}' "$(jq -c .counts <<<"$sum")" "server-computed counts"
   assert_equals '["Q1","Q3"]' "$(jq -c .now <<<"$sum")" "ids that need the captain, in order"
   page_order=$(jq -c '.asks' <<<"$full" | node -e 'const o=require(process.argv[1]);let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(o.nowOrder(JSON.parse(s)))))' "$ROOT/bin/fm-dashboard-ui/order.cjs")
   assert_equals "$(jq -c .now <<<"$sum")" "$page_order" "the page's ordering module gives the same order"
@@ -1080,7 +1080,191 @@ test_internal_host_label_follows_the_private_config() {
   pass "the internal page label follows config/dashboard-internal-host"
 }
 
+note_text() {  # <home> <note id>; the delivered note body
+  cat "$1/state/inbox/$2.note" "$1/state/inbox/handled/$2.note" 2>/dev/null
+}
+
+add_stack() {  # <home>; a three-PR sign-off, Q1
+  ask "$1" add --kind signoff --subject pr --title "Page uploads" --key page-uploads \
+    --context $'Inline video, one-write uploads and version labels.\nMerge order: acme-infra 41 deploys before acme/web 53 merges.' \
+    --item "acme-infra 41" --item-repo acme/acme-infra --item-number 41 --item-url https://github.com/acme/acme-infra/pull/41 \
+    --item "acme/web 53" --item-repo acme/web --item-number 53 --item-url https://github.com/acme/web/pull/53 \
+    --item "acme/web 54" --item-repo acme/web --item-number 54 --item-url https://github.com/acme/web/pull/54 >/dev/null
+}
+
+test_signoff_press_goes_to_firstmate_per_item_and_settles() {
+  local home url code nid
+  home=$(dash_home signoff-press)
+  add_stack "$home" || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Make it live","item":"acme/web#53","note":"after 41"}')
+  assert_equals 200 "$code" "one item is signed off: $(cat "$POST_OUT")"
+  assert_equals "open 2" "$(field "$home" Q1 '[.status, .revision] | join(" ")')" "the ask stays open with a new revision"
+  assert_equals "go after 41" "$(field "$home" Q1 '.items[1].answer | [.verb, .note] | join(" ")')" "the item holds its answer"
+  nid=$(field "$home" Q1 '.items[1].answer.note_id')
+  assert_contains "$(note_text "$home" "$nid")" \
+    "Captain sign-off from the dashboard [page-uploads] Q1 acme/web 53: Make it live | comment: after 41" "firstmate reads the press in one line"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Make it live","item":"acme/web#54"}')
+  assert_equals 409 "$code" "a stale revision is refused"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Make it live","item":"acme/web#53"}')
+  assert_equals 409 "$code" "an item already answered is refused"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Nope"}')
+  assert_equals 409 "$code" "a label that is not an action is refused"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Make it live","item":"a b"}')
+  assert_equals 400 "$code" "a malformed item key is refused"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"later","until":"+1h"}')
+  assert_equals 400 "$code" "a sign-off is not snoozed with a time"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Make the other 2 live"}')
+  assert_equals 409 "$code" "the page's plural wording is display only, never a choice"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Make it live"}')
+  assert_equals 200 "$code" "the rest are signed off together: $(cat "$POST_OUT")"
+  assert_equals "answered dashboard" "$(field "$home" Q1 '[.status, .answer.via] | join(" ")')" "every item answered settles the ask"
+  assert_equals "go go go" "$(field "$home" Q1 '[.items[].answer.verb] | join(" ")')" "the press covered the items without an answer"
+  assert_contains "$(note_text "$home" "$(field "$home" Q1 .answer.note_id)")" "Q1 acme/acme-infra 41, acme/web 54: Make it live" "the last note names the items it covered"
+  code=$(post "$url" '{"id":"Q1","revision":3,"action":"answer","choice":"Make it live"}')
+  assert_equals 409 "$code" "a settled sign-off is not answered again"
+  pass "a sign-off press reaches firstmate per item and settles when every item has an answer"
+}
+
+test_signoff_on_a_held_task_uses_the_hold_intake_once() {
+  local home url code
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "signoff on a held task # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home signoff-hold-task)
+  add_notifier "$home"
+  run_captain "$home" hold export-plan --title "Export plan" --reason "Approve the plan?" --repo sample >/dev/null || fail "hold"
+  ask "$home" add --kind signoff --subject plan --title "Export plan" --key export-plan --task export-plan --release \
+    --item "Plan" --item-path "$home/plan.md" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Approve, not yet"}')
+  assert_equals 200 "$code" "hold: $(cat "$POST_OUT")"
+  assert_equals "sleeping later null" "$(field "$home" Q1 '[.status, .answer.action, (.until | tostring)] | join(" ")')" "a held sign-off sleeps with no wake time"
+  assert_equals 1 "$(jq -r .counts.total "$home/state/captain-view.json")" "holding does not lift the task hold"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"wake"}')
+  assert_equals 200 "$code" "wake: $(cat "$POST_OUT")"
+  assert_equals "open null" "$(field "$home" Q1 '[.status, (.items[0].answer | tostring)] | join(" ")')" "waking asks again"
+  code=$(post "$url" '{"id":"Q1","revision":3,"action":"answer","choice":"Approve: build it"}')
+  assert_equals 200 "$code" "go: $(cat "$POST_OUT")"
+  assert_contains "$(note_of "$home" Q1)" "Captain answered held task export-plan from the dashboard (Q1)" "the keyed answer reaches firstmate"
+  assert_equals 0 "$(jq -r .counts.total "$home/state/captain-view.json")" "go on a release ask lifts the hold"
+  pass "a sign-off on a held task uses the hold intake once, when it settles"
+}
+
+test_signoffs_have_their_own_count_order_and_never_alert() {
+  local home url sum
+  home=$(dash_home signoff-order)
+  ask "$home" add --title "A question" --option A >/dev/null || fail "add question"
+  add_stack "$home" || fail "add stack"
+  ask "$home" add --kind signoff --subject branch --title "Token rule" --item "fm/token-rule" --item-branch fm/token-rule >/dev/null || fail "add branch"
+  ask "$home" add --kind signoff --subject design --title "Held design" --item "Mockup" --item-path "$home/m.html" >/dev/null || fail "add design"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q4","revision":1,"action":"answer","choice":"Like it, not yet"}')
+  assert_equals 200 "$code" "hold the design: $(cat "$POST_OUT")"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "GET summary"
+  assert_equals '["Q2","Q3"]' "$(jq -c .signoff <<<"$sum")" "open sign-offs, oldest first"
+  assert_equals '["Q1"]' "$(jq -c .now <<<"$sum")" "sign-offs are not questions"
+  assert_equals '{"needs_you":1,"waiting":0,"snoozed":0,"handed_over":0,"signoff":2}' "$(jq -c .counts <<<"$sum")" "their own count, and a held one is not snoozed"
+  sleep 0.5
+  assert_not_contains "$(cat "$home/notified" 2>/dev/null)" "Page uploads" "a sign-off never raises a desktop alert"
+  pass "sign-offs have their own count and order and never alert"
+}
+
+test_signoff_row_requests_reach_firstmate_without_answering() {
+  local home url code first second
+  home=$(dash_home signoff-request)
+  add_stack "$home" || fail "add"
+  ask "$home" add --title "A question" --option A >/dev/null || fail "add question"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"fix"}')
+  assert_equals 200 "$code" "fix request: $(cat "$POST_OUT")"
+  first=$(jq -r .ask.request.note_id "$POST_OUT")
+  assert_contains "$(note_text "$home" "$first")" "[page-uploads] Q1 acme/web 54: Have Firstmate fix it" "firstmate gets the request"
+  assert_equals "open 1" "$(field "$home" Q1 '[.status, .revision] | join(" ")')" "a request changes nothing in the record"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"fix"}')
+  second=$(jq -r .ask.request.note_id "$POST_OUT")
+  assert_equals "$first" "$second" "pressing again replays the same request"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"comments"}')
+  assert_equals 200 "$code" "comments request"
+  assert_contains "$(note_text "$home" "$(jq -r .ask.request.note_id "$POST_OUT")")" "Have Firstmate answer them" "the comments request has its own words"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"other"}')
+  assert_equals 400 "$code" "an unknown request is refused"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"nope","request":"fix"}')
+  assert_equals 404 "$code" "an unknown item is refused"
+  code=$(post "$url" '{"id":"Q2","revision":1,"action":"request","item":"x","request":"fix"}')
+  assert_equals 409 "$code" "an ordinary question takes no row request"
+  pass "sign-off row requests reach firstmate without answering"
+}
+
+test_signoff_plan_path_opens_from_its_card() {
+  local home url code
+  home=$(dash_home signoff-open)
+  printf 'plan\n' > "$home/plan.md"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/opened"\n' "$home" > "$home/opener"
+  chmod +x "$home/opener"
+  ask "$home" add --kind signoff --subject plan --title "Plan" --item "Open the plan" --item-path "$home/plan.md" >/dev/null || fail "add"
+  url=$(FM_DASHBOARD_OPENER="$home/opener" start "$home") || fail "start: $url"
+  code=$(post_open "$url" "{\"path\":\"$home/plan.md\"}")
+  assert_equals 200 "$code" "an item path opens: $(cat "$POST_OUT")"
+  wait_for test -s "$home/opened" || fail "the opener ran"
+  code=$(post_open "$url" "{\"id\":\"Q1\",\"path\":\"$home/other.md\"}")
+  assert_equals 403 "$code" "only the item's own path opens"
+  pass "a sign-off plan path opens from its card"
+}
+
+test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home signoff-page)
+  ask "$home" add --title "Keep the export on?" --option Yes --option No >/dev/null || fail "add question"
+  add_stack "$home" || fail "add stack"
+  ask "$home" add --kind signoff --subject branch --title "One token rule" --context "Every command reads the same token." \
+    --chip "tests pass" --item "fm/token-rule" --item-branch fm/token-rule --item-commits 3 >/dev/null || fail "add branch"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-signoff-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_eval "document.querySelector('#h-signoff')?.textContent || ''")
+  assert_contains "$out" "Ready for your sign-off" "the section is named for the act"
+  out=$(page_eval "document.querySelector('#soSec .count')?.textContent || ''")
+  assert_contains "$out" "2" "the header counts what waits"
+  out=$(page_eval "[...document.querySelectorAll('#Q2 .acts .abtn')].map((b) => b.textContent.replace(/\\s+/g, ' ').trim()).join(' || ')")
+  assert_contains "$out" "Make all 3 live" "a stack's go button says how many go live"
+  assert_contains "$out" "Firstmate takes them out of draft in merge order. You are still asked before each merges." "every button says what happens next"
+  assert_contains "$out" "Looks good, keep in draft" "the hold button"
+  out=$(page_eval "[...document.querySelectorAll('#Q3 .acts .abtn')].map((b) => b.firstChild.textContent).join(' | ')")
+  assert_contains "$out" "Land it on main | Looks good, hold | Needs changes… | Throw it away…" "a branch has its own words"
+  out=$(page_eval "document.querySelector('#nowMain').innerText + ' ' + document.querySelector('#soSec').innerText")
+  assert_not_contains "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" "review" "the word review is not used"
+  page_eval "document.querySelector('#Q2 .so__items .it:nth-child(2) .tick').click()" >/dev/null
+  sleep 1
+  assert_equals "open 2" "$(field "$home" Q2 '[.status, .revision] | join(" ")')" "ticking one PR answers only that item"
+  out=$(page_eval "document.querySelector('#Q2 .so__items .it:nth-child(2) .signed')?.textContent.replace(/\\s+/g, ' ') || ''")
+  assert_contains "$out" "Signed off · goes live after 41" "a ticked PR says what it waits for"
+  out=$(page_eval "[...document.querySelectorAll('#Q2 .acts .abtn')][0].firstChild.textContent")
+  assert_contains "$out" "Make the other 2 live" "the card button counts what is left"
+  page_eval "document.querySelector('#soSec .fold__h').click()" >/dev/null
+  page_eval "document.querySelector('#qFold').click()" >/dev/null
+  page_eval "document.querySelector('.panel__fold').click()" >/dev/null
+  out=$(page_eval "[document.querySelector('#soSec .fold__b').hidden, document.querySelector('#qBody').hidden, document.querySelector('.panel').classList.contains('is-folded')].join()")
+  assert_contains "$out" "true,true,true" "sections fold from their headers"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page reopens"; }
+  sleep 1
+  out=$(page_eval "[document.querySelector('#soSec .fold__b').hidden, document.querySelector('#qBody').hidden, document.querySelector('.panel').classList.contains('is-folded')].join()")
+  assert_contains "$out" "true,true,true" "folds are remembered across a reload"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the page shows the sign-off section, folds it, and signs off one item"
+}
+
 fm_test_run \
+  test_signoff_press_goes_to_firstmate_per_item_and_settles \
+  test_signoff_on_a_held_task_uses_the_hold_intake_once \
+  test_signoffs_have_their_own_count_order_and_never_alert \
+  test_signoff_row_requests_reach_firstmate_without_answering \
+  test_signoff_plan_path_opens_from_its_card \
+  test_page_shows_the_signoff_section_folds_and_signs_off_one_item \
   test_lifecycle_start_status_url_stop \
   test_state_api_serves_records_holds_and_refuses_foreign_hosts \
   test_events_push_a_new_ask_live \

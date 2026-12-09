@@ -15,8 +15,10 @@
 //   GET  /api/events         server-sent events; one `state` event per change
 //                            Either takes ?view=summary: no done feed or backlog items,
 //                            plus `counts` and `now` (ask ids that need the captain, in
-//                            the page's order, from bin/fm-dashboard-ui/order.cjs).
-//   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer())
+//                            the page's order, from bin/fm-dashboard-ui/order.cjs) and `signoff`
+//                            (ids of the finished work waiting on the captain's go-ahead, in order).
+//   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer());
+//                            a sign-off is answered with one of its actions, for one item or all
 //   POST /api/work           ask firstmate to start a queued item, turn a held one into a
 //                            question, or check or stop a wait (see work())
 //   POST /api/work/nudge     remind firstmate of a request it has not picked up (see nudge())
@@ -60,11 +62,12 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
-  AskError, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, validId, withLock,
+  AskError, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, validId, wakeSignoff, withLock,
 } from './fm-ask.mjs';
 
 const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
@@ -85,7 +88,9 @@ const BODY_LIMIT = 64 * 1024;
 // Delivery runs while the ask lock is held, so it must finish well inside the
 // lock's 30 s staleness window.
 const DELIVERY_TIMEOUT_MS = 20000;
-const ACTIONS = new Set(['answer', 'later', 'drop', 'wake']);
+const ACTIONS = new Set(['answer', 'later', 'drop', 'wake', 'request']);
+// What a sign-off row can ask firstmate for besides answering: fix a failing check, or answer comments.
+const ITEM_REQUESTS = { fix: 'Have Firstmate fix it', comments: 'Have Firstmate answer them' };
 // A nudge re-rings a start request at most this often.
 const NUDGE_GAP_MS = 60000;
 // What a work request asks firstmate to do. start, decide, close act on a backlog item;
@@ -382,6 +387,7 @@ const LOCAL_PATH_RE = /(?<![\w/.~:-])\/(?:[\w.@%+~-]+\/)+[\w.@%+~-]*[\w@%+~-]/g;
 export function askPaths(rec) {
   const texts = [rec.title, rec.context, rec.since, rec.command, rec.next, rec.outcome];
   for (const o of rec.options || []) texts.push(o.label, o.detail);
+  for (const it of rec.items || []) texts.push(it.label, it.path);
   const found = new Set();
   for (const t of texts) {
     if (typeof t === 'string') for (const m of t.matchAll(LOCAL_PATH_RE)) found.add(m[0]);
@@ -811,7 +817,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // this server runs; records already present at start are not re-announced.
   function alerts(snap) {
     for (const rec of snap.asks) {
-      if (rec.kind === 'wait') continue;
+      if (rec.kind === 'wait' || rec.kind === 'signoff') continue;
       const prev = lastStatus.get(rec.id);
       lastStatus.set(rec.id, rec.status);
       if (!primed) {
@@ -836,6 +842,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       backlog: { available: snap.backlog.available, error: snap.backlog.error, count: snap.backlog.items.length },
       counts: FmOrder.counts(snap.asks, snap.waiting_holds),
       now: FmOrder.nowOrder(snap.asks),
+      signoff: FmOrder.signoffOrder(snap.asks),
     };
   }
 
@@ -965,6 +972,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
   }
 
+  const ITEM_KEY_RE = /^[A-Za-z0-9._#/-]{1,80}$/;
+
   function parseAnswer(raw) {
     let body;
     try {
@@ -975,7 +984,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     if (!body || typeof body !== 'object') throw new HttpError(400, 'the request body must be an object');
     if (!validId(String(body.id || ''))) throw new HttpError(400, 'id must look like Q12');
     if (!Number.isInteger(body.revision)) throw new HttpError(400, 'revision must be an integer');
-    if (!ACTIONS.has(body.action)) throw new HttpError(400, 'action must be answer, later, drop or wake');
+    if (!ACTIONS.has(body.action)) throw new HttpError(400, 'action must be answer, later, drop, wake or request');
     return {
       id: body.id,
       revision: body.revision,
@@ -983,7 +992,68 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       choice: oneLine(body.choice, 500),
       note: oneLine(body.note, 8000),
       until: body.until === undefined || body.until === null ? '' : String(body.until),
+      item: body.item === undefined || body.item === null || body.item === '' ? null : String(body.item),
+      request: body.request === undefined || body.request === null ? null : String(body.request),
     };
+  }
+
+  // The words firstmate reads for a sign-off press, and where they go. Every press
+  // is a plain note, except the one that settles the whole ask on an ask linked to a
+  // held task: that goes through the keyed-answer intake (go lifts the hold).
+  function deliverSignoff(rec, { option, targets, note, done }) {
+    const names = targets.map((it) => (it.repo && it.number ? `${it.repo} ${it.number}` : it.label));
+    const what = names.length ? names.join(', ') : rec.title;
+    const comment = note ? ` | comment: ${note}` : '';
+    const tag = createHash('sha1').update(targets.map((it) => it.key).join('|')).digest('hex').slice(0, 8);
+    const requestId = `dash-${rec.id}-r${rec.revision}-${option.verb}-${tag}`;
+    const keyed = rec.task && done && option.verb !== 'hold';
+    const args = keyed
+      ? ['answer', '--request-id', requestId, '--source', `the dashboard (${rec.id})`, '--json',
+        '--label', option.label,
+        ...(rec.task_home ? ['--home', rec.task_home] : []),
+        ...(rec.release && option.verb === 'go' ? ['--release'] : []),
+        '--', rec.task, `${option.label} (${rec.id} ${what})${comment}`]
+      : ['note', '--request-id', requestId, '--json', '--',
+        `Captain sign-off from the dashboard [${rec.key}] ${rec.id} ${what}: ${option.label}${comment}`];
+    const { receipt, status } = inbox(args);
+    return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
+  }
+
+  // {action: request, item, request: fix|comments} asks firstmate to deal with one row of a
+  // sign-off (a failing check, new comments) without answering it: a plain note, replayed
+  // rather than resent when pressed again. Nothing in the record changes.
+  function itemRequest(a) {
+    const rec = listAsks(dirs.asks).find((r) => r.id === a.id);
+    if (!rec) throw new HttpError(404, `${a.id} is not an ask`);
+    if (rec.kind !== 'signoff') throw new HttpError(409, `${a.id} is not waiting for a sign-off`);
+    if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
+    if (!ITEM_REQUESTS[a.request]) throw new HttpError(400, 'request must be fix or comments');
+    const it = (rec.items || []).find((i) => i.key === a.item);
+    if (!it) throw new HttpError(404, `${rec.id} has no item ${a.item}`);
+    if (it.answer) throw new HttpError(409, `${a.item} already has an answer`);
+    const tag = createHash('sha1').update(`${it.key}|${a.request}`).digest('hex').slice(0, 8);
+    const name = it.repo && it.number ? `${it.repo} ${it.number}` : it.label;
+    const { receipt, status } = inbox(['note', '--request-id', `dash-${rec.id}-${a.request}-${tag}`, '--json', '--',
+      `Captain sign-off from the dashboard [${rec.key}] ${rec.id} ${name}: ${ITEM_REQUESTS[a.request]}`]);
+    return { ...rec, request: { item: it.key, kind: a.request, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' } };
+  }
+
+  // Answers one press on a sign-off for the item named, or every item without an
+  // answer. Delivery runs first, so a record never says "sent" for a press firstmate
+  // did not receive; the ask is answered once every item has one.
+  function answerSignoff(a, t, via) {
+    return mutateAsk(dirs.asks, a.id, (rec) => {
+      if (rec.revision !== a.revision) {
+        throw new HttpError(409, `${rec.id} changed since the page showed it; read it again before answering`);
+      }
+      if (rec.kind !== 'signoff') throw new HttpError(409, `${rec.id} is not waiting for a sign-off`);
+      if (a.action !== 'answer' || !a.choice) throw new HttpError(400, 'pick one of the sign-off actions');
+      if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
+      if (a.item && !ITEM_KEY_RE.test(a.item)) throw new HttpError(400, 'item must be an item key');
+      const dry = recordSignoffAnswer(structuredClone(rec), { via, choice: a.choice, note: a.note, item: a.item }, t);
+      const sent = deliverSignoff(rec, { option: dry.option, targets: dry.targets, note: a.note, done: dry.done });
+      return recordSignoffAnswer(rec, { via, choice: a.choice, note: a.note, item: a.item, ...sent }, t).rec;
+    }, t);
   }
 
   // POST /api/answer {id, revision, action: answer|later|drop, choice?, note?, until?}
@@ -993,6 +1063,15 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   function answer(a, via = 'dashboard') {
     const t = now();
     if (a.action === 'wake') return wake(a, t);
+    if (a.action === 'request') return itemRequest(a);
+    if (listAsks(dirs.asks).some((r) => r.id === a.id && r.kind === 'signoff')) {
+      try {
+        return answerSignoff(a, t, via);
+      } catch (err) {
+        if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
+        throw err;
+      }
+    }
     let until = null;
     if (a.action === 'later') {
       try {
@@ -1035,6 +1114,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           throw new HttpError(409, `${rec.id} changed since the page showed it; read it again first`);
         }
         if (rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is ${rec.status}, not snoozed`);
+        if (rec.kind === 'signoff') return wakeSignoff(rec);
         rec.status = 'open';
         rec.until = null;
         return rec;
@@ -1307,7 +1387,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       const a = parseAnswer(await readBody(req));
       const rec = answer(a, via);
       refresh();
-      const warning = a.action !== 'wake' && rec.answer && rec.answer.delivery === 'saved'
+      const saved = rec.request ? rec.request.delivery : rec.answer && rec.answer.delivery;
+      const warning = a.action !== 'wake' && saved === 'saved'
         ? 'Saved for firstmate, but it was not alerted; mention it in the terminal.'
         : null;
       return sendJson(res, 200, { ok: true, ask: rec, warning });

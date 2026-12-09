@@ -11,8 +11,9 @@
 //   id           "Q<n>", stable and never reused
 //   n            the number in id
 //   key          short slug naming the question in answer text
-//   kind         "question", "command" (the captain runs something) or "wait"
-//                (waiting on someone else; never asks the captain anything)
+//   kind         "question", "command" (the captain runs something), "wait"
+//                (waiting on someone else; never asks the captain anything) or
+//                "signoff" (finished work held for the captain's go or no-go)
 //   title        one line
 //   links[]      {label, url}; url is http(s) only
 //   chips[]      short state facts ("approved", "checks green")
@@ -34,6 +35,22 @@
 //   answer       null, or {via, action, choice, note, until, at, request_id,
 //                note_id, delivery}; via is "dashboard" or "chat"
 //   outcome      one line set when firstmate closes the ask, or null
+//   subject      signoff only: "pr" (a draft PR or stack), "prready" (a ready PR
+//                waiting on the captain's merge word), "plan", "design", "branch"
+//                or "other"; it picks the default action words
+//   items[]      signoff only: what is signed off, in order. Each is {key, label,
+//                url, path, branch, repo, number, commits, answer}; url is http(s) only and
+//                answer is null or {verb, note, at, note_id}. A plan or branch is
+//                one item; a PR stack is one item per PR in merge order. Live facts
+//                (checks, comments) are never stored here: a source overlays them on
+//                the snapshot as items[].live
+//   source       signoff only: "firstmate" (filed by firstmate) or "github-drafts"
+//   source_ref   signoff only: the id a source finds its own record again by, or null
+// A signoff ask's options[] are its four actions and carry a `verb` of go, hold,
+// changes or drop; go may also carry label_all and label_rest (with {n}), detail_all
+// and tick for a stack. Pressing one answers the named item, or every item without
+// an answer; the ask is `answered` once every item has one, or `sleeping` with no
+// wake time (on hold) when every answer was hold.
 // Additive fields may appear; a reader must ignore what it does not know.
 //
 // Status moves open -> answered -> closed, or open -> sleeping -> open, or
@@ -45,7 +62,60 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SCHEMA = 'fm-ask.v1';
-const KINDS = new Set(['question', 'command', 'wait']);
+const KINDS = new Set(['question', 'command', 'wait', 'signoff']);
+const SUBJECTS = new Set(['pr', 'prready', 'plan', 'design', 'branch', 'other']);
+const SOURCES = new Set(['firstmate', 'github-drafts']);
+const VERBS = new Set(['go', 'hold', 'changes', 'drop']);
+
+// The four sign-off actions per subject: what each button says and what happens
+// next. Firstmate may write its own options instead; these fill in when it does not.
+const act = (verb, label, detail, who, extra = {}) => ({ verb, label, detail, who, ...extra });
+const CHANGES = act('changes', 'Needs changes…', 'Your note goes back to the worker; it returns here when fixed.', 'firstmate');
+const PR_DROP = act('drop', 'Not needed…', 'Firstmate closes the PR on GitHub, after you confirm.', 'firstmate');
+const ITEM_DROP = act('drop', 'Not needed…', 'Firstmate closes the backlog item, after you confirm.', 'firstmate');
+export const SIGNOFF_ACTIONS = {
+  pr: [
+    act('go', 'Make it live', 'Firstmate takes it out of draft. You are still asked before it merges.', 'firstmate', {
+      label_all: 'Make all {n} live',
+      label_rest: 'Make the other {n} live',
+      detail_all: 'Firstmate takes them out of draft in merge order. You are still asked before each merges.',
+      tick: 'Make live',
+    }),
+    act('hold', 'Looks good, keep in draft', 'Signed off. Nothing changes on GitHub until you say go.', 'nobody'),
+    CHANGES,
+    PR_DROP,
+  ],
+  prready: [
+    act('go', 'Merge it', 'Firstmate merges it now.', 'firstmate'),
+    act('hold', 'Looks good, not yet', 'Signed off. Stays open; nothing merges until you say go.', 'nobody'),
+    CHANGES,
+    PR_DROP,
+  ],
+  plan: [
+    act('go', 'Approve: build it', 'Firstmate starts a worker on it. What it builds comes back here.', 'firstmate'),
+    act('hold', 'Approve, not yet', 'Signed off. Waits in your backlog; start it from there any time.', 'nobody'),
+    act('changes', 'Needs changes…', 'Firstmate revises the plan and brings it back here.', 'firstmate'),
+    ITEM_DROP,
+  ],
+  design: [
+    act('go', 'Go with this design', 'Firstmate starts building it. What it builds comes back here.', 'firstmate'),
+    act('hold', 'Like it, not yet', 'Signed off. Stays in your backlog until you start it.', 'nobody'),
+    act('changes', 'Another round…', 'Your note goes to the designer worker for one more round.', 'firstmate'),
+    ITEM_DROP,
+  ],
+  branch: [
+    act('go', 'Land it on main', 'Firstmate fast-forwards your local main to this branch. Nothing is pushed.', 'firstmate'),
+    act('hold', 'Looks good, hold', 'Signed off. The branch waits until you say go.', 'nobody'),
+    CHANGES,
+    act('drop', 'Throw it away…', 'Firstmate deletes the branch, after you confirm.', 'firstmate'),
+  ],
+  other: [
+    act('go', 'Go ahead', 'Firstmate goes ahead with it.', 'firstmate'),
+    act('hold', 'Looks good, not yet', 'Signed off. Nothing happens until you say go.', 'nobody'),
+    CHANGES,
+    ITEM_DROP,
+  ],
+};
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 30000;
 
@@ -210,6 +280,47 @@ function cleanWho(value) {
   return value;
 }
 
+const itemSlug = (text) => String(text).replace(/[^A-Za-z0-9._#/-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+
+function cleanItem(it, i) {
+  const label = oneLine(it.label, 'item label');
+  const out = {
+    key: it.key ? itemSlug(it.key) : itemSlug(it.repo && it.number ? `${it.repo}#${it.number}` : label) || `item-${i + 1}`,
+    label,
+    url: null,
+    path: null,
+    branch: null,
+    repo: null,
+    number: null,
+    commits: null,
+    answer: null,
+  };
+  if (it.url) {
+    const url = String(it.url).trim();
+    if (!/^https?:\/\/\S+$/.test(url)) throw new AskError(`item urls must be http(s) URLs: ${url}`);
+    out.url = url;
+  }
+  if (it.path) {
+    const file = String(it.path).trim();
+    if (!file.startsWith('/')) throw new AskError(`an item path must be absolute: ${file}`);
+    out.path = file;
+  }
+  if (it.branch) out.branch = oneLine(it.branch, 'item branch');
+  if (it.repo) out.repo = oneLine(it.repo, 'item repo');
+  if (it.number !== undefined && it.number !== null && it.number !== '') {
+    const n = Number(it.number);
+    if (!Number.isInteger(n) || n < 1) throw new AskError(`an item number must be a positive whole number: ${it.number}`);
+    out.number = n;
+  }
+  if (it.commits !== undefined && it.commits !== null && it.commits !== '') {
+    const n = Number(it.commits);
+    if (!Number.isInteger(n) || n < 0) throw new AskError(`an item commits count must be a whole number: ${it.commits}`);
+    out.commits = n;
+  }
+  if (it.answer) out.answer = it.answer;
+  return out;
+}
+
 function isoTime(value, now) {
   const s = String(value).trim();
   if (s === 'now') return now.toISOString();
@@ -225,7 +336,7 @@ function applyFields(rec, f, now = new Date()) {
   if (f.title !== undefined) rec.title = oneLine(f.title, 'title');
   if (f.key !== undefined) rec.key = slug(f.key);
   if (f.kind !== undefined) {
-    if (!KINDS.has(f.kind)) throw new AskError(`kind must be question, command or wait: ${f.kind}`);
+    if (!KINDS.has(f.kind)) throw new AskError(`kind must be question, command, wait or signoff: ${f.kind}`);
     rec.kind = f.kind;
   }
   if (f.links !== undefined) rec.links = f.links.map(cleanLink);
@@ -233,12 +344,20 @@ function applyFields(rec, f, now = new Date()) {
   if (f.since !== undefined) rec.since = f.since === null ? null : oneLine(f.since, 'since');
   if (f.context !== undefined) rec.context = f.context === null ? null : String(f.context).replace(/\r/g, '').trim() || null;
   if (f.options !== undefined) {
-    rec.options = f.options.map((o) => ({
-      label: oneLine(o.label, 'option label'),
-      detail: o.detail ? oneLine(o.detail, 'option detail') : null,
-      who: cleanWho(o.who),
-      recommended: false,
-    }));
+    rec.options = f.options.map((o) => {
+      const opt = {
+        label: oneLine(o.label, 'option label'),
+        detail: o.detail ? oneLine(o.detail, 'option detail') : null,
+        who: cleanWho(o.who),
+        recommended: false,
+      };
+      if (o.verb) {
+        if (!VERBS.has(o.verb)) throw new AskError(`an option verb must be go, hold, changes or drop: ${o.verb}`);
+        opt.verb = o.verb;
+        for (const k of ['label_all', 'label_rest', 'detail_all', 'tick']) if (o[k]) opt[k] = oneLine(o[k], `option ${k}`);
+      }
+      return opt;
+    });
   }
   if (f.recommend !== undefined) {
     const i = Number(f.recommend);
@@ -254,6 +373,30 @@ function applyFields(rec, f, now = new Date()) {
   if (f.task !== undefined) rec.task = f.task === null ? null : oneLine(f.task, 'task');
   if (f.task_home !== undefined) rec.task_home = f.task_home === null ? null : path.resolve(f.task_home);
   if (f.release !== undefined) rec.release = Boolean(f.release);
+  if (f.subject !== undefined) {
+    if (!SUBJECTS.has(f.subject)) throw new AskError(`subject must be pr, prready, plan, design, branch or other: ${f.subject}`);
+    rec.subject = f.subject;
+  }
+  if (f.items !== undefined) {
+    rec.items = f.items.map(cleanItem);
+    if (new Set(rec.items.map((i) => i.key)).size !== rec.items.length) throw new AskError('item keys must be unique');
+  }
+  if (f.source !== undefined) {
+    if (!SOURCES.has(f.source)) throw new AskError(`source must be firstmate or github-drafts: ${f.source}`);
+    rec.source = f.source;
+  }
+  if (f.source_ref !== undefined) rec.source_ref = f.source_ref === null ? null : oneLine(f.source_ref, 'source ref');
+  if (rec.kind === 'signoff') {
+    rec.subject ??= 'other';
+    rec.items ??= [];
+    rec.source ??= 'firstmate';
+    rec.source_ref ??= null;
+    if (!(rec.options || []).length) {
+      rec.options = SIGNOFF_ACTIONS[rec.subject].map((o) => ({ ...o, recommended: false }));
+    } else if (!rec.options.some((o) => o.verb === 'go')) {
+      throw new AskError('a signoff needs a go option (--verb go on one --option)');
+    }
+  }
   if (rec.kind === 'wait' && !rec.waiting_on) throw new AskError('a wait needs --waiting-on <who>');
   if (rec.kind === 'command' && !rec.command) throw new AskError('a command ask needs --command <cmd>');
   if (rec.release && !rec.task) throw new AskError('--release needs --task <task-id>');
@@ -323,12 +466,14 @@ export function reopenAsk(asksDir, id, now) {
     rec.answer = null;
     rec.outcome = null;
     rec.closed_at = null;
+    for (const it of rec.items || []) it.answer = null;
     return rec;
   }, now);
 }
 
 export function recordAnswer(rec, answer, now = new Date()) {
   if (rec.kind === 'wait') throw new AskError(`${rec.id} is a wait on ${rec.waiting_on}; there is nothing to answer`);
+  if (rec.kind === 'signoff') throw new AskError(`${rec.id} is a signoff; answer it with one of its actions`);
   if (rec.status === 'closed') throw new AskError(`${rec.id} is already closed`);
   rec.answer = { at: now.toISOString(), ...answer };
   if (answer.action === 'later') {
@@ -341,8 +486,56 @@ export function recordAnswer(rec, answer, now = new Date()) {
   return rec;
 }
 
-export function answerFromChat(asksDir, id, { text, choice }, now = new Date()) {
-  return mutateAsk(asksDir, id, (rec) => recordAnswer(rec, {
+// Records one press on a signoff: the named item, or every item without an
+// answer. Returns {rec, done, option, targets}; `done` is true once nothing is
+// left unanswered, and only then does the record itself become answered (or, when
+// every answer was hold, sleep with no wake time: "on hold").
+export function recordSignoffAnswer(rec, a, now = new Date()) {
+  if (rec.kind !== 'signoff') throw new AskError(`${rec.id} is not a signoff`);
+  if (rec.status !== 'open' && rec.status !== 'sleeping') throw new AskError(`${rec.id} is already ${rec.status}`);
+  const option = (rec.options || []).find((o) => o.label === a.choice && o.verb);
+  if (!option) throw new AskError(`"${a.choice}" is not one of ${rec.id}'s sign-off actions`);
+  const at = now.toISOString();
+  const note = a.note ? String(a.note).trim() || null : null;
+  let targets;
+  if (a.item) {
+    const it = rec.items.find((i) => i.key === a.item);
+    if (!it) throw new AskError(`${rec.id} has no item ${a.item}`);
+    if (it.answer) throw new AskError(`${a.item} already has an answer`);
+    targets = [it];
+  } else {
+    targets = rec.items.filter((i) => !i.answer);
+    if (rec.items.length && !targets.length) throw new AskError(`every item of ${rec.id} already has an answer`);
+  }
+  for (const it of targets) it.answer = { verb: option.verb, note, at, note_id: a.note_id ?? null };
+  const done = rec.items.every((i) => i.answer);
+  if (done) {
+    const hold = rec.items.length ? rec.items.every((i) => i.answer.verb === 'hold') : option.verb === 'hold';
+    rec.answer = {
+      at, via: a.via, action: hold ? 'later' : 'answer', choice: option.label, note, until: null,
+      request_id: a.request_id ?? null, note_id: a.note_id ?? null, delivery: a.delivery ?? null,
+    };
+    rec.status = hold ? 'sleeping' : 'answered';
+    rec.until = null;
+  } else {
+    rec.status = 'open';
+  }
+  return { rec, done, option, targets };
+}
+
+// Brings a held signoff back: the items that were only held ask again.
+export function wakeSignoff(rec) {
+  for (const it of rec.items || []) if (it.answer && it.answer.verb === 'hold') it.answer = null;
+  rec.answer = null;
+  rec.status = 'open';
+  rec.until = null;
+  return rec;
+}
+
+export function answerFromChat(asksDir, id, { text, choice, item }, now = new Date()) {
+  return mutateAsk(asksDir, id, (rec) => rec.kind === 'signoff'
+    ? recordSignoffAnswer(rec, { via: 'chat', choice, note: text, item, delivery: 'chat' }, now).rec
+    : recordAnswer(rec, {
     via: 'chat',
     action: 'answer',
     choice: choice ? oneLine(choice, 'choice') : null,
@@ -403,6 +596,7 @@ function parseFieldArgs(args) {
   const f = {};
   const flags = { json: false };
   let lastOption = null;
+  let lastItem = null;
   const take = (i, name) => {
     if (i + 1 >= args.length) throw new AskError(`${name} needs a value`);
     return args[i + 1];
@@ -430,6 +624,23 @@ function parseFieldArgs(args) {
         f.context = fs.readFileSync(p === '-' ? 0 : p, 'utf8');
         break;
       }
+      case '--subject': f.subject = take(i, a); i += 1; break;
+      case '--source': f.source = take(i, a); i += 1; break;
+      case '--source-ref': f.source_ref = take(i, a); i += 1; break;
+      case '--item':
+        lastItem = { label: take(i, a) };
+        (f.items ??= []).push(lastItem);
+        i += 1;
+        break;
+      case '--item-key': case '--item-url': case '--item-path': case '--item-branch': case '--item-repo': case '--item-number': case '--item-commits':
+        if (!lastItem) throw new AskError(`${a} must follow the --item it describes`);
+        lastItem[a.slice('--item-'.length)] = take(i, a); i += 1;
+        break;
+      case '--no-items': f.items = []; break;
+      case '--verb':
+        if (!lastOption) throw new AskError('--verb must follow the --option it describes');
+        lastOption.verb = take(i, a); i += 1;
+        break;
       case '--option':
         lastOption = { label: take(i, a), detail: null, who: null };
         (f.options ??= []).push(lastOption);
@@ -496,10 +707,12 @@ export function main(argv, env = process.env) {
       const [id, ...more] = rest;
       let text = null;
       let choice = null;
+      let item = null;
       let via = null;
       let json = false;
       for (let i = 0; i < more.length; i += 1) {
         if (more[i] === '--text' && i + 1 < more.length) { text = more[i + 1]; i += 1; }
+        else if (more[i] === '--item' && i + 1 < more.length) { item = more[i + 1]; i += 1; }
         else if (more[i] === '--choice' && i + 1 < more.length) { choice = more[i + 1]; i += 1; }
         else if (more[i] === '--via' && i + 1 < more.length) { via = more[i + 1]; i += 1; }
         else if (more[i] === '--json') json = true;
@@ -507,7 +720,7 @@ export function main(argv, env = process.env) {
       }
       if (via !== 'chat') throw new AskError('answer records a chat answer: pass --via chat (the dashboard records its own)');
       if (!text && !choice) throw new AskError('answer needs --text and/or --choice');
-      emit(answerFromChat(asks, id, { text, choice }), json);
+      emit(answerFromChat(asks, id, { text, choice, item }), json);
       return 0;
     }
     case 'later': {
