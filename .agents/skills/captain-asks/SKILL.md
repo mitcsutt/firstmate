@@ -51,6 +51,9 @@ If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; i
 - A held backlog item shows "Answer in Now" only when an ask names it with `--task`; without one it shows "Decide now".
   "Decide now" arrives as `Captain from the dashboard: make this a question now [backlog <task-id>] <title> | comment: <text>`.
   Run `bin/fm-ask.sh add --task <task-id>` with the item's written choices (or write them from its notes), each with `--who`, then reply with `bin/fm-inbox.sh reply <note-id> "Q<n> is ready in Now"` and acknowledge the note.
+- A queued or held item's "Ask Firstmate to close it" arrives as `Captain from the dashboard: close this if it is already done [backlog <task-id>] <title> | comment: <text>`.
+  Check the evidence first: when the work is done, close the item with its outcome, otherwise update its `May be done` and other plain fields (`docs/configuration.md` "Backlog plain fields").
+  Reply with one line saying which, then acknowledge the note.
 - A wait's "Check now" arrives as `Captain from the dashboard: check this wait now [<Q-id or backlog task-id>] <title>`.
   Re-read its live state, run `bin/fm-ask.sh update <Q-id> --checked-at now` for an ask wait, reply with one line saying what you found (or why you could not check), then acknowledge the note.
   Reply even when nothing changed: the page treats a reply without a newer `checked_at` as "couldn't check".

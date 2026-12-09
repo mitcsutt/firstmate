@@ -274,8 +274,27 @@ test_ship_modes_generate_clean_briefs() {
     assert_grep "mid-task \`working:\` line (including setup complete) is nonterminal" "$brief" \
       "$id: brief missing nonterminal working:/setup-complete gate protection"
     assert_no_grep "EOF" "$brief" "$id: brief leaked a heredoc EOF marker (unterminated heredoc)"
+    assert_grep "The \`done\` note is one plain sentence a person can read cold" "$brief" \
+      "$id: brief missing the plain done-sentence rule"
+    assert_no_grep "done [at=<epoch>]: {summary}" "$brief" "$id: brief still shows the old done placeholder"
   done
   pass "fm-brief.sh: no-mistakes/direct-PR/local-only briefs generate cleanly"
+}
+
+# The plain done-sentence rule reaches scouts too, where it replaces the old
+# one-line conclusion placeholder.
+test_scout_brief_asks_for_plain_done_sentence() {
+  local home brief
+  home="$TMP_ROOT/scout-done-home"
+  mkdir -p "$home/data"
+  FM_HOME="$home" "$ROOT/bin/fm-brief.sh" brief-scout-plain --scout some-proj >/dev/null 2>&1
+  brief="$home/data/brief-scout-plain/brief.md"
+  assert_present "$brief" "scout brief was not scaffolded"
+  assert_grep "The \`done\` note is one plain sentence a person can read cold" "$brief" \
+    "scout brief missing the plain done-sentence rule"
+  assert_grep "{one plain sentence}" "$brief" "scout brief lost the done placeholder"
+  assert_no_grep "{one-line conclusion}" "$brief" "scout brief still shows the old done placeholder"
+  pass "fm-brief.sh: scout brief asks for one plain done sentence"
 }
 
 # --forge forgejo is the Forgejo value of the project's registered forge binding
@@ -1910,6 +1929,7 @@ test_script_parses
 test_no_heredoc_in_command_substitution
 test_help_includes_entire_header
 test_ship_modes_generate_clean_briefs
+test_scout_brief_asks_for_plain_done_sentence
 test_forge_selection_renders_correct_cli
 test_forge_external_renders_the_review_rail
 test_ship_mode_is_required_and_closed_set

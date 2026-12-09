@@ -804,6 +804,161 @@ test_backlog_rows_carry_plain_fields() {
   pass "backlog rows carry the full title, headline, project, waits and links"
 }
 
+test_backlog_notes_carry_labelled_fields() {
+  local home url body
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "backlog notes carry labelled fields # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home notefields)
+  add_notifier "$home"
+  cat > "$home/body-plain.md" <<'NOTE'
+Some older history that is not the summary.
+
+Summary: The audit script was patched; a full weekday fills its tag section.
+Waiting on: nothing; ready when you are.
+Then: a worker re-runs the audit, see https://github.com/acme/web/pull/7.
+May be done: mate-a reported the tag section done on 2026-12-01.
+Updated: 2026-12-09
+Summary: a second summary line is ignored
+NOTE
+  cat > "$home/body-held.md" <<'NOTE'
+Captain hold resolved: answered in chat.
+
+Summary: Held item with its block below the hold lines.
+Choices: A, B or C
+Updated: 12 December
+NOTE
+  printf 'Just a paragraph of history with no labels.\n' > "$home/body-legacy.md"
+  tasks_in "$home" add plain-fields "Re-run the patched audit" --repo acme/web --body-file "$home/body-plain.md" >/dev/null || fail "add plain"
+  tasks_in "$home" add held-fields "Pick a direction" --body-file "$home/body-held.md" >/dev/null || fail "add held"
+  tasks_in "$home" add legacy-note "Older item" --body-file "$home/body-legacy.md" >/dev/null || fail "add legacy"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals "nothing; ready when you are.|2026-12-09|a worker re-runs the audit, see https://github.com/acme/web/pull/7." \
+    "$(jq -r '.backlog.items[] | select(.id == "plain-fields") | [.fields.waiting_on, .fields.updated, .fields.then] | join("|")' <<<"$body")" \
+    "labelled lines become fields"
+  assert_equals "The audit script was patched; a full weekday fills its tag section." \
+    "$(jq -r '.backlog.items[] | select(.id == "plain-fields") | .summary' <<<"$body")" "a Summary field replaces the summary read from the body, and the first one wins"
+  assert_equals "https://github.com/acme/web/pull/7" \
+    "$(jq -r '[.backlog.items[] | select(.id == "plain-fields") | .links[] | .url // empty] | join(",")' <<<"$body")" "a link in a field is a chip"
+  assert_equals "Held item with its block below the hold lines.|A, B or C|null" \
+    "$(jq -r '.backlog.items[] | select(.id == "held-fields") | "\(.fields.summary)|\(.fields.choices)|\(.fields.updated)"' <<<"$body")" \
+    "a hold resolution block above the fields does not hide them, and a malformed date is dropped"
+  assert_equals "null|Just a paragraph of history with no labels." \
+    "$(jq -r '.backlog.items[] | select(.id == "legacy-note") | "\(.fields)|\(.summary)"' <<<"$body")" "a note without the block has no fields and keeps the older summary"
+  pass "backlog notes carry labelled plain fields"
+}
+
+test_close_request_on_a_backlog_item() {
+  local home url code nid
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "close request on a backlog item # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home closereq)
+  add_notifier "$home"
+  tasks_in "$home" add queued-one "Audit the example-repo tags" >/dev/null || fail "add queued"
+  tasks_in "$home" add busy-one "Already running" --start >/dev/null || fail "add in flight"
+  tasks_in "$home" add held-one "Waiting on the captain" >/dev/null || fail "add held"
+  tasks_in "$home" hold held-one --reason "pick A or B" --kind captain >/dev/null || fail "hold"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post_work "$url" '{"task":"busy-one","request":"abc123","verb":"close"}')
+  assert_equals 409 "$code" "an item being worked on cannot be closed from the page"
+  code=$(post_work "$url" '{"task":"nope","request":"abc123","verb":"close"}')
+  assert_equals 404 "$code" "an unknown item is refused"
+  code=$(post_work "$url" '{"task":"queued-one","request":"abc123","verb":"close","note":"it shipped"}')
+  assert_equals 200 "$code" "close on a queued item is accepted: $(cat "$POST_OUT")"
+  nid=$(jq -r '.["queued-one"].note_id' "$home/state/dashboard/work.json")
+  assert_contains "$(cat "$home/state/inbox/$nid.note")" \
+    "Captain from the dashboard: close this if it is already done [backlog queued-one] Audit the example-repo tags | comment: it shipped" \
+    "firstmate gets the close request in one line"
+  assert_equals close "$(jq -r '.["queued-one"].verb' "$home/state/dashboard/work.json")" "the record names its verb"
+  code=$(post_work "$url" '{"task":"queued-one","request":"def456","verb":"close"}')
+  assert_equals "true $nid" "$(jq -r '"\(.work.reused) \(.work.note_id)"' "$POST_OUT")" "a second close replays the open request"
+  assert_equals 1 "$(pending_notes "$home")" "a second close sends nothing"
+  code=$(post_work "$url" '{"task":"held-one","request":"ghi789","verb":"close"}')
+  assert_equals 200 "$code" "close on a held item is accepted: $(cat "$POST_OUT")"
+  assert_equals close "$(curl -sf "${url}api/state" | jq -r '.backlog.items[] | select(.id == "held-one") | .work.verb')" "the row carries the verb"
+  pass "close asks firstmate to close a queued or held item"
+}
+
+test_done_lines_carry_a_first_sentence() {
+  local home url body now long
+  home=$(dash_home donesentence)
+  now=$(date +%s)
+  long="Moved the audit to the new runner. $(printf 'More detail about the change and why it was needed. %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14)"
+  {
+    printf 'done [at=%s]: [pr=https://github.com/acme/web/pull/9] corr=abc The web PR is ready to merge: approved and green.\n' "$now"
+    printf 'done [at=%s]: [report=/tmp/acme/report.md] %s\n' "$((now - 60))" "$long"
+    printf 'done [at=%s]: Short note with no stop\n' "$((now - 120))"
+    printf 'done [at=%s]: %s\n' "$((now - 180))" "$(printf 'x%.0s' $(seq 1 400))"
+  } > "$home/state/mate-a.status"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals "The web PR is ready to merge: approved and green.|null" \
+    "$(jq -r '.done[] | select(.title | startswith("The web PR")) | "\(.sentence)|\(.more)"' <<<"$body")" "a plain line is its own sentence with nothing more"
+  assert_equals "Moved the audit to the new runner.|true" \
+    "$(jq -r '.done[] | select(.title | startswith("Moved the audit")) | "\(.sentence)|\(.more | startswith("More detail"))"' <<<"$body")" "a long legacy note is cut at its first sentence and keeps the rest"
+  assert_equals "/tmp/acme/report.md" "$(jq -r '.done[] | select(.title | startswith("Moved the audit")) | .report' <<<"$body")" "an absolute report tag stays on the row"
+  assert_equals "Short note with no stop|null" \
+    "$(jq -r '.done[] | select(.title | startswith("Short note")) | "\(.sentence)|\(.more)"' <<<"$body")" "a short note with no sentence end is whole"
+  assert_equals "true|true" \
+    "$(jq -r '.done[] | select(.title | startswith("xxxx")) | "\((.sentence | length) <= 241)|\(.more != null)"' <<<"$body")" "a note with no sentence end is cut near 240 characters"
+  pass "done lines carry a first sentence and the rest"
+}
+
+test_page_shows_plain_fields_close_and_no_project() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "page plain fields # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home pagefields)
+  add_notifier "$home"
+  cat > "$home/body-fields.md" <<'NOTE'
+Summary: The audit script was patched and is ready to re-run.
+Waiting on: nothing; ready when you are.
+Then: a worker re-runs the audit.
+May be done: mate-a reported the section done.
+Updated: 2026-01-02
+NOTE
+  tasks_in "$home" add with-fields "Re-run the patched audit" --repo acme/web --body-file "$home/body-fields.md" >/dev/null || fail "add fields"
+  tasks_in "$home" add no-project "Tidy the notes" >/dev/null || fail "add no project"
+  printf 'done [at=%s]: %s\n' "$(date +%s)" "Shipped the audit. $(printf 'Extra detail here. %.0s' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20)" > "$home/state/mate-a.status"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-fields-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  page_eval "setView('backlog')" >/dev/null
+  sleep 1
+  out=$(page_eval "document.querySelector('#bl-with-fields')?.textContent.replace(/\\s+/g, ' ') || ''")
+  assert_contains "$out" "The audit script was patched and is ready to re-run." "the Summary field is the row's summary"
+  assert_contains "$out" "Then" "a Then line is shown"
+  assert_contains "$out" "This may already be done." "a May be done field raises the hint"
+  assert_contains "$out" "Ask Firstmate to close it" "with a button to ask for the close"
+  out=$(page_eval "document.querySelector('#bl-no-project')?.textContent.replace(/\\s+/g, ' ') || ''")
+  assert_contains "$out" "Filed before plain notes" "a row without fields says so quietly"
+  out=$(page_eval "document.querySelector('#blRail')?.textContent.replace(/\\s+/g, ' ') || ''")
+  assert_contains "$out" "No project" "items without a project are listed as No project"
+  assert_contains "$out" "All projects" "the filter that shows everything keeps its name"
+  page_eval "document.querySelector('[data-f=\"close\"]').click()" >/dev/null
+  out=$(page_eval "document.querySelector('.startbox')?.textContent || ''")
+  assert_contains "$out" "Close this as already done?" "Ask Firstmate to close it opens its box"
+  page_eval "document.querySelector('.startbox .btn--primary').click()" >/dev/null
+  sleep 1
+  out=$(page_eval "document.querySelector('.track ol.steps')?.textContent || ''")
+  assert_contains "$out" "Closed or updated" "the row tracks the close request"
+  grep -rqF "close this if it is already done [backlog with-fields] Re-run the patched audit" "$home/state/inbox" || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the close request reaches firstmate"; }
+  page_eval "setView('done')" >/dev/null
+  sleep 1
+  out=$(page_eval "document.querySelector('.log__more summary')?.textContent || ''")
+  assert_contains "$out" "The rest of the worker" "a long done note is folded to its first sentence"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the page shows plain fields, asks to close, labels No project and folds long done notes"
+}
+
 test_done_feed_hides_tests_and_repeats_and_links_finished_items() {
   local home url body now
   if [ -z "$TASKS_AXI_BIN" ]; then
@@ -921,6 +1076,10 @@ fm_test_run \
   test_decide_request_on_a_held_item \
   test_page_shows_who_and_sends_wait_and_decide_requests \
   test_backlog_rows_carry_plain_fields \
+  test_backlog_notes_carry_labelled_fields \
+  test_close_request_on_a_backlog_item \
+  test_done_lines_carry_a_first_sentence \
+  test_page_shows_plain_fields_close_and_no_project \
   test_done_feed_hides_tests_and_repeats_and_links_finished_items \
   test_files_the_page_shows_open_without_an_ask \
   test_surface_switch_starts_and_stops_the_server

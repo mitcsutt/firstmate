@@ -44,7 +44,10 @@
 // summary split from it, the project, what the item waits on (the captain, a
 // date, other work, or the person a captain-view waiting-on card names), its
 // links and its created date, so the page can read as sentences rather than
-// notes.
+// notes. A note may carry a block of labelled plain-fields lines (docs/
+// configuration.md "Backlog plain fields"); they come through as `fields`, and
+// a Summary there replaces the summary read from the body. Done status lines
+// carry `sentence` (the note up to its first sentence end) and `more` (the rest).
 //
 // The done feed covers the last DONE_DAYS days and merges four sources: asks
 // closed in that window (with the captain's answer, minus test asks and
@@ -85,14 +88,14 @@ const DELIVERY_TIMEOUT_MS = 20000;
 const ACTIONS = new Set(['answer', 'later', 'drop', 'wake']);
 // A nudge re-rings a start request at most this often.
 const NUDGE_GAP_MS = 60000;
-// What a work request asks firstmate to do. start, decide act on a backlog item;
+// What a work request asks firstmate to do. start, decide, close act on a backlog item;
 // check, stop act on a wait, and their records are keyed "<verb>:<wait id>".
-const VERBS = new Set(['start', 'decide', 'check', 'stop']);
+const VERBS = new Set(['start', 'decide', 'close', 'check', 'stop']);
 const WAIT_VERBS = ['check', 'stop'];
 const REQUEST_TEXT = {
-  start: 'work on this now', decide: 'make this a question now', check: 'check this wait now', stop: 'stop waiting',
+  start: 'work on this now', decide: 'make this a question now', close: 'close this if it is already done', check: 'check this wait now', stop: 'stop waiting',
 };
-const NUDGE_NAME = { start: 'start', decide: 'question', check: 'check', stop: 'stop' };
+const NUDGE_NAME = { start: 'start', decide: 'question', close: 'close', check: 'check', stop: 'stop' };
 const DONE_DAYS = 30;
 const DAY_MS = 86400000;
 const BACKLOG_TTL_MS = 30000;
@@ -219,8 +222,30 @@ export function parseToonRecord(text) {
   return out;
 }
 
+// The labelled lines of a backlog note's plain-fields block, which may sit
+// anywhere in the body (a hold resolution block can come first). A label's
+// first line wins; a body with none yields null.
+const NOTE_FIELDS = {
+  Summary: 'summary', 'Waiting on': 'waiting_on', Then: 'then', Choices: 'choices', 'May be done': 'may_be_done',
+  'Moving to': 'moving_to', 'Duplicate of': 'duplicate_of', Updated: 'updated',
+};
+const NOTE_FIELD_RE = /^(Summary|Waiting on|Then|Choices|May be done|Moving to|Duplicate of|Updated):[ \t]*(.*\S)[ \t]*$/;
+export function parseNoteFields(body) {
+  const fields = {};
+  for (const line of String(body || '').split('\n')) {
+    const m = NOTE_FIELD_RE.exec(line.trim());
+    if (!m) continue;
+    const key = NOTE_FIELDS[m[1]];
+    if (key in fields) continue;
+    if (key === 'updated' && !/^\d{4}-\d{2}-\d{2}$/.test(m[2])) continue;
+    fields[key] = m[2];
+  }
+  return Object.keys(fields).length ? fields : null;
+}
+
 function firstParagraph(body) {
-  const para = String(body || '').trim().split(/\n\s*\n/)[0] || '';
+  const plain = String(body || '').split('\n').filter((l) => !NOTE_FIELD_RE.test(l.trim())).join('\n');
+  const para = plain.trim().split(/\n\s*\n/)[0] || '';
   const text = para.split('\n').filter((l) => !/^#+\s/.test(l) && !/^Captain hold [a-z]+:/.test(l.trim()))
     .join(' ').replace(/\s+/g, ' ').trim();
   return text || null;
@@ -327,6 +352,24 @@ export function parseDoneLine(line) {
   text = text.replace(/^corr=\S+\s+/, '').trim();
   if (text.length > 600) text = `${text.slice(0, 597).trimEnd()}...`;
   return { at: at.toISOString(), text, pr: pr && /^https?:\/\/\S+$/.test(pr) ? pr : null, report };
+}
+
+const SENTENCE_MAX = 240;
+
+// A note's first sentence (at most SENTENCE_MAX characters) and the rest, or
+// null when the note is that one sentence.
+export function splitSentence(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const end = /[.!?](?=\s|$)/.exec(t);
+  let cut = end && end.index + 1 <= SENTENCE_MAX ? end.index + 1 : -1;
+  if (cut < 0) {
+    if (t.length <= SENTENCE_MAX) return { sentence: t, more: null };
+    const space = t.lastIndexOf(' ', SENTENCE_MAX - 1);
+    cut = space > 40 ? space : SENTENCE_MAX;
+    return { sentence: `${t.slice(0, cut).trimEnd()}…`, more: t.slice(cut).trim() };
+  }
+  const more = t.slice(cut).trim();
+  return { sentence: t.slice(0, cut), more: more || null };
 }
 
 // An absolute local path in ask text: at least two segments, not inside a URL,
@@ -455,6 +498,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         const { full: title, truncated, body } = r;
         const { headline, summary, project } = splitNote(title);
         const links = noteLinks(r.links, title, body);
+        const fields = parseNoteFields(body);
         if (r.state === 'done') {
           if (r.closed) done.push({ id: r.id, title, headline, closed: r.closed, links });
           continue;
@@ -476,7 +520,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           title,
           truncated,
           headline,
-          summary: firstParagraph(body) || summary,
+          summary: (fields && fields.summary) || firstParagraph(body) || summary,
+          fields,
           project: r.repo || project,
           owner: null,
           hold_kind: r.hold_kind || null,
@@ -510,6 +555,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           truncated: false,
           headline,
           summary,
+          fields: null,
           project,
           owner: owner === '(main)' ? null : owner,
           hold_kind: until ? null : 'captain',
@@ -630,7 +676,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       for (const line of text.split('\n')) {
         const d = parseDoneLine(line);
         if (!d || new Date(d.at) < since) continue;
-        out.push({ at: d.at, source: 'report', tag: 'done', title: d.text, url: d.pr, report: d.report, who });
+        out.push({ at: d.at, source: 'report', tag: 'done', title: d.text, ...splitSentence(d.text), url: d.pr, report: d.report, who });
       }
     }
     return out;
@@ -1016,7 +1062,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
 
   function parseVerb(raw) {
     const verb = raw === undefined || raw === null ? 'start' : String(raw);
-    if (!VERBS.has(verb)) throw new HttpError(400, 'verb must be start, decide, check or stop');
+    if (!VERBS.has(verb)) throw new HttpError(400, 'verb must be start, decide, close, check or stop');
     return verb;
   }
 
@@ -1072,7 +1118,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // POST /api/work {task, request, verb?, note?}
   // Hands one request to firstmate as an inbox note, then records it. verb is
   // start (the default; a queued item), decide (a captain-held item becomes a
-  // question), or check or stop (a wait). A task holds one request per verb
+  // question), close (a queued or held item firstmate closes if it is done), or
+  // check or stop (a wait). A task holds one request per verb
   // until firstmate acknowledges it, so a second request returns the open one
   // (reused: true) instead of sending another note, and the page's request id
   // makes a retried click replay rather than resend.
@@ -1107,6 +1154,10 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const check = () => {
       if (verb === 'start') {
         if (item.state !== 'queued') throw new HttpError(409, `${task} is ${item.state.replace('_', ' ')}, not queued`);
+        return;
+      }
+      if (verb === 'close') {
+        if (item.state === 'in_flight') throw new HttpError(409, `${task} is being worked on, so it cannot be closed from here`);
         return;
       }
       if (item.state !== 'held' || item.hold_kind !== 'captain') {

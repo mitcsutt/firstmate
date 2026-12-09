@@ -681,6 +681,11 @@ html[data-motion="reduced"] .ring .fg { animation-duration: 4s !important; }
 .hints { display: grid; gap: 6px; margin-top: 10px; }
 .hints .hint { margin-top: 0; }
 .hint__btn { margin-top: 6px; }
+.hint--quiet { background: none; padding: 0; color: var(--text-3); font-size: 12.5px; }
+.hint--quiet .ico { color: var(--text-3); }
+.log__more { margin-top: 4px; font-size: 13px; color: var(--text-2); }
+.log__more summary { cursor: pointer; color: var(--text-3); width: fit-content; min-height: 24px; display: flex; align-items: center; }
+.log__more p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .item--call .item__ico { background: var(--accent-soft); color: var(--accent-text); }
 .item--late .item__ico { background: var(--warn-soft); color: var(--warn); }
 .item--ready .item__ico { background: var(--ok-soft); color: var(--ok); }
