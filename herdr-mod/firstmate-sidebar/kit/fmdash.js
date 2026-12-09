@@ -78,19 +78,26 @@ export function slim(snap) {
     waiting_holds: Array.isArray(snap.waiting_holds) ? snap.waiting_holds : [],
     counts: snap.counts && typeof snap.counts === "object" ? snap.counts : null,
     now: Array.isArray(snap.now) ? snap.now : null,
+    signoff: Array.isArray(snap.signoff) ? snap.signoff : null,
   };
 }
 
-export const isOpen = (r) => r.kind !== "wait" && (r.status === "open" || (r.status === "sleeping" && r.awake));
+export const isOpen = (r) => r.kind !== "wait" && r.kind !== "signoff" && (r.status === "open" || (r.status === "sleeping" && r.awake));
 
 // The Needs-you list and the footer counts. The summary view carries the server's `counts` and `now`
 // (ask ids in the dashboard's order), used as is. Without them (a server older than F1) they are
-// computed from `asks` the way the server does.
+// computed from `asks` the way the server does. `signoff` is the sign-offs waiting for a go-ahead, in the
+// server's order (the summary's `signoff` ids), and `held` how many are on hold; a server without
+// sign-offs has neither, and both are empty.
 export function derive(snap) {
   const asks = snap?.asks ?? [];
+  const byId = new Map(asks.map((r) => [r.id, r]));
+  const signoff = snap?.signoff ? snap.signoff.map((id) => byId.get(id)).filter(Boolean) : asks.filter((r) => r.kind === "signoff" && r.status === "open");
+  const held = asks.filter((r) => r.kind === "signoff" && r.status === "sleeping" && !r.until).length;
   if (snap?.counts && snap?.now) {
-    const byId = new Map(asks.map((r) => [r.id, r]));
     return {
+      signoff,
+      held,
       open: snap.now.map((id) => byId.get(id)).filter(Boolean),
       waiting: snap.counts.waiting ?? 0,
       snoozed: snap.counts.snoozed ?? 0,
@@ -98,11 +105,33 @@ export function derive(snap) {
     };
   }
   return {
+    signoff,
+    held,
     open: asks.filter(isOpen),
     waiting: asks.filter((r) => r.kind === "wait" && r.status !== "closed").length + (snap?.waiting_holds?.length ?? 0),
-    snoozed: asks.filter((r) => r.status === "sleeping" && !r.awake && r.kind !== "wait").length,
-    handed: asks.filter((r) => r.kind !== "wait" && r.status === "answered" && r.answer?.action !== "later").length,
+    snoozed: asks.filter((r) => r.status === "sleeping" && !r.awake && r.kind !== "wait" && r.kind !== "signoff").length,
+    handed: asks.filter((r) => r.kind !== "wait" && r.kind !== "signoff" && r.status === "answered" && r.answer?.action !== "later").length,
   };
+}
+
+// What a live PR fact line says, from the overlay the dashboard adds to each item.
+export function liveText(live) {
+  if (!live) return "";
+  return [
+    live.checks === "fail" ? "checks failing" : live.checks === "pass" ? "checks pass" : null,
+    live.sync === "conflict" ? "conflict" : null,
+    live.comments ? `${live.comments} comment${live.comments === 1 ? "" : "s"}` : null,
+  ].filter(Boolean).join(" · ");
+}
+
+export const remaining = (rec) => (rec.items ?? []).filter((i) => !i.answer).length;
+
+// The go button's words for the whole record: a stack says how many go live.
+export function goLabel(option, rec) {
+  const n = remaining(rec);
+  const all = (rec.items ?? []).length > 1;
+  const text = all && n === (rec.items ?? []).length ? option.label_all : all && n > 0 ? option.label_rest : null;
+  return (text ?? option.label).replace("{n}", String(n));
 }
 
 export class DashStream {
@@ -221,7 +250,7 @@ function friendly(reason, status) {
 }
 
 // Posts the page's own body. Resolves { ok, warning } or { ok: false, status, error }; never throws.
-export async function sendAnswer({ fetch: doFetch, port, ask, action, choice, note, until }) {
+export async function sendAnswer({ fetch: doFetch, port, ask, action, choice, note, until, item }) {
   const body = {
     id: ask.id,
     revision: ask.revision,
@@ -229,6 +258,7 @@ export async function sendAnswer({ fetch: doFetch, port, ask, action, choice, no
     choice: action === "answer" ? choice || "" : "",
     note: action === "answer" ? note || "" : "",
     ...(action === "later" ? { until } : {}),
+    ...(item ? { item } : {}),
   };
   let res;
   try {

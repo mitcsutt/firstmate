@@ -30,7 +30,7 @@ const stripMd = (s) => String(s ?? "").replace(/\*\*/g, "").replace(/\[([^\]]+)\
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s);
 const field = (t, child) => div().rounded(6).border_1().border_color(t.input).bg(t.background).p(6).child(child);
 
-function button(id, label, t, kind, action, disabled = false) {
+export function button(id, label, t, kind, action, disabled = false) {
   const primary = kind === "primary";
   const warn = kind === "warn";
   return div()
@@ -93,6 +93,7 @@ export class Asks {
       cx.spawn(async (cx) => {
         this.stream.onChange = () => {
           this.sync();
+          this.onSync?.();
           cx.notify();
         };
         this.stream.onTick = () => cx.timer.after(1, () => {});
@@ -209,8 +210,9 @@ export class Asks {
     }
   }
 
-  // Height the block needs for this section, in px.
-  height() {
+  // Height the block needs for this section, in px. `folded` keeps just the heading.
+  height(folded = false) {
+    if (folded) return 30;
     if (!this.live) return 30 + 26;
     const { open } = this.view();
     return 30 + Math.max(1, open.length) * ROW_PX + (this.openId && this.drafts.has(this.openId) ? CARD_PX : 0) + 26;
@@ -222,11 +224,12 @@ export class Asks {
     return n ? `${n} to answer` : "nothing needs you";
   }
 
-  list(t) {
-    const title = heading("asks", "NEEDS YOU", this.live ? this.view().open.length : null, t);
+  list(t, toggle) {
+    const title = heading("asks", "NEEDS YOU", this.live ? this.view().open.length : null, t, toggle);
     const out = [this.live
       ? h_flex().w_full().items_center().pr(6).child(div().flex_1().child(title)).child(button("fm-dashboard-open", "Dashboard ↗", t, "quiet", () => this.openDashboard()))
       : title];
+    if (toggle && !toggle.open) return out;
     if (!this.live) {
       const text = this.stream.status === "connecting" ? "Connecting to the dashboard…" : this.stream.status === "idle" ? "Dashboard not connected" : this.downText();
       out.push(div().px(10).pb(2).text_size(12).text_color(this.stream.error ? t.blocked : t.dim).child(text));

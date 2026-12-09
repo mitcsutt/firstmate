@@ -11,18 +11,43 @@ import { theme, run, props, watchFolder, nextCommand } from "herdr";
 import { FM_ROOT } from "./data.js";
 import { Crew } from "./crew.js";
 import { Asks } from "./asks.js";
+import { Signoffs } from "./signoff.js";
 import { dot } from "./kit/ui.js";
 
 const BLOCK = "firstmate";
 const HEADER_PX = 38;
 const OVERVIEW_MAX_PX = 620;
 const OPEN_KEY = "firstmate.open";
+const FOLD_PREFIX = "firstmate.fold.";
+
+// A section's fold, kept per copy like the accordion itself. Open unless the captain folded it.
+function fold(name) {
+  const key = FOLD_PREFIX + name;
+  let open = true;
+  try {
+    open = localStorage.getItem(key) !== "1";
+  } catch {}
+  return {
+    get open() {
+      return open;
+    },
+    flip() {
+      open = !open;
+      try {
+        localStorage.setItem(key, open ? "" : "1");
+      } catch {}
+    },
+  };
+}
 const RELOAD_ON = /(\.status|\.meta|\.busy-state)$/;
 
 export default class Firstmate extends View {
   init(_props, cx) {
     this.crew = new Crew();
     this.asks = new Asks({ connect: net.connect, fetch: (url, opts) => fetch(url, opts) });
+    this.signoffs = new Signoffs(this.asks);
+    this.asks.onSync = () => this.signoffs.sync();
+    this.folds = { asks: fold("asks"), signoff: fold("signoff") };
     this.loaded = false;
     this.error = null;
     this.watching = new Set();
@@ -98,7 +123,7 @@ export default class Firstmate extends View {
     else {
       const crew = this.crew;
       const empties = (crew.mates.length ? 0 : 1) + (crew.topCrew().length ? 0 : 1);
-      block = { px: Math.min(OVERVIEW_MAX_PX, HEADER_PX + this.asks.height() + crew.rowCount() * 44 + 2 * 30 + empties * 22 + 16) };
+      block = { px: Math.min(OVERVIEW_MAX_PX, HEADER_PX + this.asks.height(!this.folds.asks.open) + (this.folds.signoff.open ? this.signoffs.height() : this.signoffs.view().length ? 30 : 0) + crew.rowCount() * 44 + 2 * 30 + empties * 22 + 16) };
     }
     const key = JSON.stringify(block);
     if (key === this.size) return;
@@ -109,6 +134,7 @@ export default class Firstmate extends View {
   header(t) {
     const stuck = this.crew.needsYou().length;
     const toAnswer = this.asks.needsCount();
+    const toSign = this.signoffs.count();
     const summary = this.error ? "can't read firstmate's records" : !this.loaded ? "…" : this.asks.live ? this.crew.summary() : this.asks.summary();
     return h_flex()
       .id("fm-header")
@@ -128,6 +154,7 @@ export default class Firstmate extends View {
       .child(div().w(10).flex_none().text_size(10).text_color(t.dim).child(this.open ? "▾" : "▸"))
       .child(div().flex_none().text_size(12.5).font_semibold().text_color(t.foreground).child("Firstmate"))
       .when(toAnswer > 0, (el) => el.child(div().flex_none().text_size(11.5).font_semibold().text_color(t.accent).child(`${toAnswer} to answer`)))
+      .when(toSign > 0, (el) => el.child(div().flex_none().text_size(11.5).font_semibold().text_color(t.accent).child(`${toSign} to sign off`)))
       .when(stuck > 0, (el) => el.child(div().flex_none().text_size(11.5).font_semibold().text_color(t.blocked).child(`${stuck} need${stuck === 1 ? "s" : ""} you`)))
       .child(div().flex_1().truncate().text_size(11.5).text_color(this.error ? t.blocked : t.muted).child(summary))
       .when(stuck > 0, (el) => el.child(dot(t.blocked)));
@@ -146,7 +173,8 @@ export default class Firstmate extends View {
       .child(this.header(t))
       .when(this.open, (el) => el.child(
         v_flex().id("fm-lists").flex_1().min_h(0).overflow_y_scrollbar().px(4).pb(8)
-          .children(this.asks.list(t))
+          .children(this.asks.list(t, this.folds.asks))
+          .children(this.signoffs.list(t, this.folds.signoff))
           .child(this.crew.list(t)),
       ));
   }
