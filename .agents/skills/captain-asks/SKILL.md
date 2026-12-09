@@ -3,7 +3,7 @@ name: captain-asks
 description: >-
   Keep one live page of everything waiting on the captain, so asks stop scattering across chat messages: a Lavish page, or the firstmate dashboard when the captain surface is `dashboard`.
   Use when the captain invokes /captain-asks or asks for a live page, list, or board of the asks waiting on them.
-  Also use when adding or removing an ask, on a procevent lavish wake whose source id is the asks page's, and on an inbox note that starts with `Captain answer from the dashboard` or names the dashboard as its source.
+  Also use when adding or removing an ask, on a procevent lavish wake whose source id is the asks page's, and on an inbox note that starts with `Captain answer from the dashboard` or `Captain sign-off from the dashboard`, or names the dashboard as its source.
 user-invocable: true
 metadata:
   internal: true
@@ -60,6 +60,34 @@ If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; i
 - A wait's "Stop waiting" arrives as `Captain from the dashboard: stop waiting [<Q-id or backlog task-id>] <title>`.
   Close an ask wait with `bin/fm-ask.sh close <Q-id> --outcome "<line>"`, or release the hold and stop any watch for it, reply with one line, then acknowledge the note.
   A reminder starting `Captain from the dashboard: reminder, still waiting on the` names the same request as the original note, whichever kind it was.
+
+### Sign-offs
+
+Finished work that waits on the captain's go-ahead is a sign-off, never a question.
+That covers a scout report that recommends building, a design round, a local-only ready branch, and a PR whose merge needs the captain's word.
+File it at the point you would otherwise tell the captain in chat that it is ready, with `bin/fm-ask.sh add --kind signoff --subject pr|prready|plan|design|branch --title <title> --item <label> ...`.
+`bin/fm-ask.sh --help` owns the item fields, and the subject fills in the four buttons and what each says happens next.
+Give each item its link, path or branch, put the key points as `--context` bullets and any cross-repo order as a `Merge order:` line, and pass `--task <held task> --release` when a captain hold backs it.
+A sign-off sits under "Ready for your sign-off" on the page, with its own count, and never counts as a question.
+Nothing a button says happens until you do it, so act on each note under the ordinary authority rules and then close the ask with `bin/fm-ask.sh close`.
+
+A press arrives as `Captain sign-off from the dashboard [<key>] Q<n> <item names>: <button> | comment: <text>`, once per item when the captain ticks items one at a time.
+When the record has a `--task`, the press that settles the whole ask arrives instead as a keyed answer naming the held task and "the dashboard (Q<n>)".
+What each button means:
+
+| Button | You do |
+| --- | --- |
+| `Make it live`, `Make all N live` | Mark each draft PR ready on GitHub in merge order, waiting for every earlier PR first, and let a PR that is failing checks go live once they pass. This never merges: with merge authority off, file a `prready` sign-off once it is green. |
+| `Merge it` | The captain's explicit word to merge that PR, so merge it through `bin/fm-pr-merge.sh`. |
+| `Approve: build it`, `Go with this design` | Release the held item and dispatch, or promote the scout, under the normal delivery mode. |
+| `Land it on main` | The captain's explicit word to land that local-only branch, so use `bin/fm-merge-local.sh`. Nothing is pushed. |
+| A hold button (`Looks good, keep in draft` and its kin) | Record the sign-off and change nothing. The ask sleeps with no wake time, and the page offers the go button from "On hold". |
+| `Needs changes…`, `Another round…` | Steer or relaunch the worker with the note. File a new sign-off when the fix is ready. |
+| `Not needed…`, `Throw it away…` | The captain has confirmed. Close the PR on GitHub (never its branch), close the backlog item, or, for `Throw it away…`, delete that branch: that is the explicit authority to discard it. |
+
+`Have Firstmate fix it` and `Have Firstmate answer them` arrive as `Captain sign-off from the dashboard [<key>] Q<n> <item name>: <that text>`.
+They answer nothing: dispatch a fix for that one item, or reply to its comments and fix what they ask, and leave its sign-off as it stands.
+A source can also file sign-offs for you; `docs/configuration.md` "Dashboard settings" lists the opt-in ones.
 
 ### Switching surfaces
 

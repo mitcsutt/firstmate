@@ -171,7 +171,70 @@ test_option_who_is_recorded_and_validated() {
   pass "options record who acts and refuse other values"
 }
 
+test_signoff_records_carry_subject_items_and_default_actions() {
+  local home out
+  home=$(make_home signoff)
+  out=$(ask "$home" add --kind signoff --subject pr --title "Page uploads" --source github-drafts --source-ref stack-1 \
+    --item "acme-infra 41" --item-repo acme/acme-infra --item-number 41 --item-url https://github.com/acme/acme-infra/pull/41 \
+    --item "acme/web 53" --item-repo acme/web --item-number 53) || fail "add: $out"
+  assert_equals Q1 "$out" "a signoff takes the next id"
+  assert_equals "signoff pr github-drafts stack-1" "$(field "$home" Q1 '[.kind, .subject, .source, .source_ref] | join(" ")')" "kind, subject and source"
+  assert_equals "acme/acme-infra#41 acme/web#53" "$(field "$home" Q1 '[.items[].key] | join(" ")')" "item keys default to repo#number"
+  assert_equals "go hold changes drop" "$(field "$home" Q1 '[.options[].verb] | join(" ")')" "the four default actions"
+  assert_equals "Make it live|Make all {n} live" "$(field "$home" Q1 '.options[0] | [.label, .label_all] | join("|")')" "a stack's go option carries its plural words"
+  ask "$home" add --kind signoff --subject branch --title "Token rule" --item fm/token-rule --item-branch fm/token-rule --item-commits 3 >/dev/null || fail "add branch"
+  assert_equals "Land it on main|Throw it away…" "$(field "$home" Q2 '[.options[0].label, .options[3].label] | join("|")')" "a branch has its own words"
+  assert_equals 3 "$(field "$home" Q2 '.items[0].commits')" "the commit count is recorded"
+  ask "$home" add --kind signoff --title "Plain" >/dev/null || fail "add other"
+  assert_equals "other [] firstmate" "$(field "$home" Q3 '[.subject, (.items | tostring), .source] | join(" ")')" "defaults when nothing is given"
+  out=$(ask "$home" add --kind signoff --subject nonsense --title X 2>&1)
+  expect_code 1 "$?" "an unknown subject is refused"
+  assert_contains "$out" "subject must be" "the refusal lists the subjects"
+  out=$(ask "$home" add --kind signoff --title X --item a --item-url ftp://x 2>&1)
+  expect_code 1 "$?" "a non-http item url is refused"
+  out=$(ask "$home" add --kind signoff --title X --item a --item-path relative.md 2>&1)
+  expect_code 1 "$?" "a relative item path is refused"
+  out=$(ask "$home" add --kind signoff --title X --option Only --who firstmate 2>&1)
+  expect_code 1 "$?" "your own options need a go verb"
+  assert_contains "$out" "needs a go option" "the refusal says why"
+  assert_equals question "$(ask "$home" add --title Q --json | jq -r .kind)" "ordinary asks are unchanged"
+  assert_equals null "$(ask "$home" show Q4 | jq -r '.items // null | tostring | if . == "null" then "null" else . end')" "an ordinary ask gets no signoff fields"
+  pass "signoff records carry subject, items and default actions"
+}
+
+test_signoff_answers_per_item_and_settles_when_every_item_has_one() {
+  local home out
+  home=$(make_home signoff-answer)
+  ask "$home" add --kind signoff --subject pr --title "Stack" --item "web 1" --item-repo acme/web --item-number 1 \
+    --item "web 2" --item-repo acme/web --item-number 2 --item "web 3" --item-repo acme/web --item-number 3 >/dev/null || fail "add"
+  ask "$home" answer Q1 --via chat --choice "Make it live" --item "acme/web#1" --text "first" >/dev/null || fail "answer one item"
+  assert_equals "open 2" "$(field "$home" Q1 '[.status, .revision] | join(" ")')" "one answered item leaves the ask open"
+  assert_equals "go first" "$(field "$home" Q1 '.items[0].answer | [.verb, .note] | join(" ")')" "the item records its verb and note"
+  out=$(ask "$home" answer Q1 --via chat --choice "Make it live" --item "acme/web#1" 2>&1)
+  expect_code 1 "$?" "an item cannot be answered twice"
+  out=$(ask "$home" answer Q1 --via chat --choice "Not an action" 2>&1)
+  expect_code 1 "$?" "an unknown action is refused"
+  assert_contains "$out" "not one of Q1's sign-off actions" "the refusal names the rule"
+  ask "$home" answer Q1 --via chat --choice "Make it live" >/dev/null || fail "answer the rest"
+  assert_equals "answered answer" "$(field "$home" Q1 '[.status, .answer.action] | join(" ")')" "every item answered settles the ask"
+  assert_equals "go go go" "$(field "$home" Q1 '[.items[].answer.verb] | join(" ")')" "the press covered the unanswered items"
+  assert_equals "" "$(ask "$home" reopen Q1 >/dev/null; field "$home" Q1 '[.items[].answer | select(. != null)] | join("")')" "reopen clears the item answers"
+  pass "a signoff is answered per item and settles once every item has an answer"
+}
+
+test_signoff_hold_sleeps_without_a_wake_time() {
+  local home
+  home=$(make_home signoff-hold)
+  ask "$home" add --kind signoff --subject plan --title "Plan" --item "Export plan" --item-path /tmp/plan.md >/dev/null || fail "add"
+  ask "$home" answer Q1 --via chat --choice "Approve, not yet" >/dev/null || fail "hold"
+  assert_equals "sleeping later null" "$(field "$home" Q1 '[.status, .answer.action, (.until | tostring)] | join(" ")')" "hold sleeps with no wake time"
+  pass "a held signoff sleeps with no wake time"
+}
+
 fm_test_run \
+  test_signoff_records_carry_subject_items_and_default_actions \
+  test_signoff_answers_per_item_and_settles_when_every_item_has_one \
+  test_signoff_hold_sleeps_without_a_wake_time \
   test_option_who_is_recorded_and_validated \
   test_wait_next_and_checked_at_fields \
   test_add_writes_a_complete_record_with_stable_ids \
