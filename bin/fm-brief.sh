@@ -747,6 +747,13 @@ IFS= read -r -d '' SHARED_NO_CD_RULE <<'EOF' || true
 EOF
 SHARED_NO_CD_RULE=${SHARED_NO_CD_RULE%$'\n'}
 
+# One shared string keeps the ship and scout recursive-delete rule identical.
+IFS= read -r -d '' SHARED_RM_RULE <<'EOF' || true
+9. Never `rm -rf` or `rm -r` a path held in a variable or built from command substitution.
+   Use a literal absolute path, or leave temporary files in place: a variable path stops you on a permission prompt that only a human can answer.
+EOF
+SHARED_RM_RULE=${SHARED_RM_RULE%$'\n'}
+
 if [ -n "$BASE_BRANCH" ]; then
   SETUP_BASE="You are in a disposable git worktree of ${REPO:-the task repository}, at a detached HEAD on a clean copy of its base branch.
 Base branch: $BASE_BRANCH"
@@ -797,6 +804,7 @@ $CREWMATE_PAUSE_INSTRUCTIONS
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
+$SHARED_RM_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 
@@ -884,6 +892,7 @@ $ASK_USER_BLOCK
    Firstmate's reply normally writes that closing line at answer time; when a blocker or wait clears WITHOUT a firstmate reply, append \`resolved [at=<epoch>]: {how it cleared}\` yourself (same \`[key=<slug>]\` if you opened it with one) as you resume.
 $SHARED_INFRA_RULE
 $SHARED_NO_CD_RULE
+$SHARED_RM_RULE
 
 $WAIT_BLOCK$INBOX_SECTION
 

@@ -6856,6 +6856,18 @@ BUSY_GEN=
     j_submit=$(json_escape "$busy_cmd_prefix busy $busy_suffix --event user-prompt-submit 2>/dev/null || true")
     j_stopfail=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event stop-failure 2>/dev/null || true")
     j_sessionend=$(json_escape "$busy_cmd_prefix idle $busy_suffix --event session-end 2>/dev/null || true")
+    # PermissionRequest fires the moment a tool-permission dialog opens, and a
+    # waiting dialog fires no turn-closing hook, so the prompt is recorded
+    # beside the busy record for the classifier (fm-busy-lib.sh's permission
+    # prompts section). The writer prints nothing: any stdout here could be
+    # read as a permission decision. PostToolUse and PostToolUseFailure clear
+    # it once the tool ran, testing for the file first so an ordinary tool
+    # call costs no writer start.
+    busy_writer=$(shell_quote "$FM_ROOT/bin/fm-busy-event.sh")
+    prompt_args="$(shell_quote "$STATE_REAL") $(shell_quote "$ID") --gen $(shell_quote "$BUSY_GEN")"
+    j_prompt=$(json_escape "$busy_writer prompt $prompt_args >/dev/null 2>&1 || true")
+    j_prompt_clear=$(json_escape "[ ! -e $(shell_quote "$STATE_REAL/$ID.permission-prompt") ] || $busy_writer prompt-clear $prompt_args >/dev/null 2>&1 || true")
+    prompt_entries="\"PermissionRequest\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_prompt\"}]}],\"PostToolUse\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_prompt_clear\"}]}],\"PostToolUseFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_prompt_clear\"}]}],"
     stop_entry=
     if [ "$KIND" = secondmate ] && grep -qF '.fm-busy-stop' "$WT/bin/fm-turnend-guard.sh" 2>/dev/null; then
       {
@@ -6873,7 +6885,7 @@ BUSY_GEN=
       j_stop=$(json_escape "${stop_turnend}$busy_cmd_prefix idle $busy_suffix --event stop 2>/dev/null || true")
       stop_entry="\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stop\"}]}],"
     fi
-    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
+    hooks_json="\"hooks\":{\"UserPromptSubmit\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_submit\"}]}],${stop_entry}${prompt_entries}\"StopFailure\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_stopfail\"}]}],\"SessionEnd\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"$j_sessionend\"}]}]}"
     if [ "$KIND" = secondmate ]; then
       session_keys='"feedbackDrafts":"off",'
       if [ "$KEEP_AI_TRAILERS" != 1 ]; then

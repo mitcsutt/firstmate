@@ -675,6 +675,35 @@ test_claude_hooks_semantic_lifecycle() {
   pass "claude hooks open on UserPromptSubmit and close on Stop, StopFailure, and SessionEnd"
 }
 
+test_claude_hooks_record_permission_prompt() {
+  local rec id=busy-cl-prompt out state settings ev
+  rec=$(make_spawn_case claude-prompt claude "$id")
+  read_case_record "$rec"
+  out=$(run_spawn "$HOME_DIR" "$WT_DIR" "$FAKEBIN_DIR" "$id" "$PROJ_DIR")
+  expect_code 0 $? "claude spawn should succeed: $out"
+  state="$HOME_DIR/state"
+  settings="$WT_DIR/.claude/settings.local.json"
+  for ev in PermissionRequest PostToolUse PostToolUseFailure; do
+    jq -e ".hooks[\"$ev\"]" "$settings" >/dev/null || fail "claude hook settings lack $ev"
+  done
+  run_claude_hook "$settings" UserPromptSubmit
+  run_claude_hook "$settings" PostToolUse || fail "PostToolUse with no prompt pending must succeed"
+  # shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
+  out=$(printf '%s' '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf \"$R\""}}' \
+    | run_claude_hook "$settings" PermissionRequest) || fail "PermissionRequest hook command failed"
+  [ -z "$out" ] || fail "the PermissionRequest hook must print nothing, or Claude reads it as a decision: '$out'"
+  out=$(classify claude "$id" "$state")
+  [ "$out" = "unknown permission-prompt" ] || fail "PermissionRequest must classify unknown permission-prompt, got '$out'"
+  run_claude_hook "$settings" PostToolUse || fail "PostToolUse hook command failed"
+  out=$(classify claude "$id" "$state")
+  [ "$out" = "busy claude-hook" ] || fail "PostToolUse after approval must return to busy, got '$out'"
+  printf '{"tool_name":"Bash","tool_input":{"command":"false"}}' | run_claude_hook "$settings" PermissionRequest
+  run_claude_hook "$settings" PostToolUseFailure || fail "PostToolUseFailure hook command failed"
+  out=$(classify claude "$id" "$state")
+  [ "$out" = "busy claude-hook" ] || fail "PostToolUseFailure must also clear the prompt, got '$out'"
+  pass "claude PermissionRequest records a prompt silently and a tool run clears it"
+}
+
 test_claude_hooks_stale_incarnation_harmless() {
   local rec id=busy-cl-2 out state settings
   rec=$(make_spawn_case claude-stale claude "$id")
@@ -1339,6 +1368,7 @@ test_opencode_plugin_v2_execution_lifecycle
 test_opencode_plugin_applies_events_in_emission_order
 test_opencode_plugin_v2_applies_events_in_emission_order
 test_claude_hooks_semantic_lifecycle
+test_claude_hooks_record_permission_prompt
 test_claude_hooks_stale_incarnation_harmless
 test_gemini_hooks_semantic_lifecycle
 test_gemini_hooks_stale_incarnation_harmless

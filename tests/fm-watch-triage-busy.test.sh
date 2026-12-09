@@ -1853,6 +1853,88 @@ test_exit_picker_stale_names_the_dialog() {
   pass "a pane on the exit picker is a named stale, from the one capture the poll already takes"
 }
 
+prime_permission_prompt_window() {  # <state> <id> <window> <capture>
+  local state=$1 id=$2 window=$3 capture=$4 statusf gen
+  statusf="$state/$id.status"
+  printf 'window=%s\nkind=ship\nbackend=tmux\nharness=claude\n' "$window" > "$state/$id.meta"
+  printf 'working: implementing\n' > "$statusf"
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-${id}_status"
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id")
+  "$ROOT/bin/fm-busy-event.sh" apply "$state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  printf '%s' "$gen"
+}
+
+test_permission_prompt_hook_wakes_with_command() {
+  local dir state fakebin out capture_file window gen pid
+  dir=$(make_case permission-prompt-hook); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-pp"
+  printf '%s\n' '⏺ Cleaning up' '✻ Thinking… (esc to interrupt)' > "$capture_file"
+  gen=$(prime_permission_prompt_window "$state" pp "$window" "$capture_file")
+  # shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
+  printf '{"tool_name":"Bash","tool_input":{"command":"R=/tmp/example; rm -rf \\"$R/out\\""}}' \
+    | "$ROOT/bin/fm-busy-event.sh" prompt "$state" pp --gen "$gen"
+  export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
+  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STALE_ESCALATE_SECS=999
+  pid=$!
+  wait_for_exit "$pid" 100 || fail "watcher did not wake on a recorded permission prompt: $(cat "$out")"
+  grep -F "stale: $window (permission prompt: $window task=pp command: R=/tmp/example; rm -rf \"\$R/out\"" "$out" >/dev/null \
+    || fail "the wake did not name the window, task, and command: $(cat "$out")"
+  grep -F 'a captain decision' "$out" >/dev/null || fail "the wake did not mark the prompt a captain decision: $(cat "$out")"
+  grep -F 'permission prompt' "$state/.wake-queue" >/dev/null || fail "the permission-prompt wake was not queued durably"
+  [ -s "$state/.permission-prompt-$(watch_window_key "$window")" ] || fail "the prompt was not recorded as surfaced"
+
+  : > "$out"
+  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STALE_ESCALATE_SECS=999
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "the same prompt woke the supervisor twice: $(cat "$out")"
+  wait_poll_cycle "$state" "$pid" || fail "the same prompt woke the supervisor twice: $(cat "$out")"
+  reap "$pid"
+  grep -F 'permission prompt' "$out" >/dev/null && fail "the same prompt was surfaced again: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "a hook-recorded permission prompt wakes once, naming the window, task, and command"
+}
+
+test_permission_prompt_rendered_dialog_wakes() {
+  local dir state fakebin out capture_file window pid
+  dir=$(make_case permission-prompt-pane); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-pp-pane"
+  printf '%s\n' ' Bash command' '' '   rm -rf /tmp/example-pane' '   Remove it' '' \
+    ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' > "$capture_file"
+  prime_permission_prompt_window "$state" pp2 "$window" "$capture_file" >/dev/null
+  export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
+  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STALE_ESCALATE_SECS=999
+  pid=$!
+  wait_for_exit "$pid" 100 || fail "watcher did not wake on a rendered permission dialog: $(cat "$out")"
+  grep -F "stale: $window (permission prompt: $window task=pp2 command: rm -rf /tmp/example-pane" "$out" >/dev/null \
+    || fail "the wake did not name the rendered command: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "Claude's rendered permission dialog mid-turn wakes with the command it shows"
+}
+
+test_permission_prompt_ordinary_busy_absorbed() {
+  local dir state fakebin out capture_file window pid
+  dir=$(make_case permission-prompt-none); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-pp-none"
+  printf '%s\n' '⏺ Cleaning up' '✻ Thinking… (esc to interrupt)' > "$capture_file"
+  prime_permission_prompt_window "$state" pp3 "$window" "$capture_file" >/dev/null
+  export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
+  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STALE_ESCALATE_SECS=999
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "an ordinary busy worker woke the supervisor: $(cat "$out")"
+  wait_poll_cycle "$state" "$pid" || fail "an ordinary busy worker woke the supervisor: $(cat "$out")"
+  reap "$pid"
+  grep -F 'permission prompt' "$out" >/dev/null && fail "an ordinary busy worker was named as a prompt: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "an ordinary busy worker is not surfaced as a permission prompt"
+}
+
 test_exit_picker_wedge_keeps_climbing() {
   local dir state fakebin out capture_file window key pid n
   dir=$(make_case exit-picker-wedge); state="$dir/state"; fakebin="$dir/fakebin"
@@ -2012,4 +2094,7 @@ fm_test_run \
   test_exit_picker_wedge_keeps_climbing \
   test_quoted_exit_picker_stays_ordinary_stale \
   test_secondmate_exit_picker_stays_quiet \
-  test_closed_exit_picker_drops_saved_dialog_name
+  test_closed_exit_picker_drops_saved_dialog_name \
+  test_permission_prompt_hook_wakes_with_command \
+  test_permission_prompt_rendered_dialog_wakes \
+  test_permission_prompt_ordinary_busy_absorbed

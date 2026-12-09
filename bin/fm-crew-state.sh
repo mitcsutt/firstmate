@@ -209,8 +209,9 @@
 #      to reattach, not by escalating.
 #   4. No current run for this crew (pre-validation, uninitialized repository,
 #      proven historical head, or kind=scout): fall back to the recorded
-#      backend's pane busy state, then the resolved status declaration
-#      when its verb maps to a recognized run-state. Decision-only events such as
+#      backend's pane busy state (a worker waiting on a tool-permission
+#      prompt reads blocked, naming the window and command), then the
+#      resolved status declaration when its verb maps to a recognized run-state. Decision-only events such as
 #      `resolved` never become current state or detail. With config/done-head-latch
 #      set, a Codex pane, which is unverified by design, stays unknown except
 #      that a ship `done:` the named-head gate accepts reads done from the
@@ -436,7 +437,8 @@ pane_readable() {  # <target>
   esac
 }
 # crew_busy_verdict: the crew's semantic busy state from the one contract
-# owner (bin/fm-busy-lib.sh), as "<busy|idle|unknown> <source>". A converted
+# owner (bin/fm-busy-lib.sh), as "<busy|idle|unknown> <source>"; an unknown
+# permission-prompt verdict reports blocked. A converted
 # adapter answers from its own lifecycle record; Grok answers from its
 # isolated rendered-tail fallback; a herdr crew's native `busy` is accepted
 # when no record exists, but its native `idle` is NOT, because agent.get
@@ -450,10 +452,12 @@ pane_readable() {  # <target>
 # A t3code crew's native busy AND idle are both accepted: the T3 server
 # reports its own session status and there is no shell in front of the agent
 # to misread.
+# Sets BUSY_VERDICT, and keeps the capture in CREW_TAIL40 so a
+# permission-prompt verdict names its command from the same read.
+CREW_TAIL40=
 crew_busy_verdict() {  # <target>
-  local tail40
-  tail40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || tail40=''
-  fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$tail40"
+  CREW_TAIL40=$(fm_backend_capture "$TASK_BACKEND" "$1" 40 "$EXPECTED_LABEL" 2>/dev/null) || CREW_TAIL40=''
+  BUSY_VERDICT=$(fm_busy_classify "$TASK_BACKEND" "$1" "$HARNESS" "$ID" "$STATE" "$CREW_TAIL40")
 }
 
 # --- no-mistakes run lookup (authoritative when a run matches this branch) --
@@ -1633,7 +1637,12 @@ fi
 # verdict permits the status-log fallback below. Missing, malformed, stale, or
 # unverified semantic state remains unknown.
 if [ "$KIND" != secondmate ]; then
-  BUSY_VERDICT=$(crew_busy_verdict "$BACKEND_TARGET")
+  crew_busy_verdict "$BACKEND_TARGET"
+  if [ "$BUSY_VERDICT" = "unknown permission-prompt" ]; then
+    PROMPT_DETAIL=$(fm_busy_permission_prompt "$STATE" "$ID" "$HARNESS" "$CREW_TAIL40") || PROMPT_DETAIL='pane 0 (command not shown)'
+    PROMPT_DETAIL=${PROMPT_DETAIL#* }
+    emit blocked pane "waiting on a permission prompt in $BACKEND_TARGET: ${PROMPT_DETAIL#* }${SEP}a captain decision; never answer it automatically"
+  fi
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;

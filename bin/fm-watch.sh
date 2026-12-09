@@ -124,6 +124,11 @@
 #                          classification still reads running resets the timer
 #                          while its latest turn boundary is under
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
+#   stale: <window> (permission prompt: <window> task=<id> command: <cmd> - ...)
+#                          a worker waiting on a tool-permission prompt
+#                          (permission_prompt_check): surfaced at once, once per
+#                          prompt, as a captain decision, and kept off the stale
+#                          and wedge paths while it waits; never answered here
 #   stale: <window> (unread firstmate instruction: ...)
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
@@ -571,6 +576,32 @@ window_is_busy() {  # <window> <tail40>
     busy\ *) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# permission_prompt_check: 0 when <task>'s worker is waiting on a
+# tool-permission prompt (bin/fm-busy-lib.sh's permission prompts section).
+# That wait is a captain decision rather than a wedge, so it surfaces at once,
+# once per prompt, naming the window, task, and command, and stays off the
+# stale and wedge paths while it waits. Nothing here answers or dismisses it.
+permission_prompt_check() {  # <window> <task> <window-key> <tail40>
+  local w=$1 task=$2 key=$3 tail40=$4 meta harness detail cmd reason marker
+  marker="$STATE/.permission-prompt-$key"
+  meta="$STATE/$task.meta"
+  if [ -n "$task" ] && [ -f "$meta" ]; then
+    harness=$(window_meta_values "$meta" harness)
+    if detail=$(fm_busy_permission_prompt "$STATE" "$task" "$harness" "$tail40") \
+      && [ "$(fm_busy_classify_meta "$meta" "$task" "$STATE" "$tail40")" = "unknown permission-prompt" ]; then
+      [ "$(cat "$marker" 2>/dev/null || true)" != "$detail" ] || return 0
+      cmd=${detail#* }
+      cmd=${cmd#* }
+      reason="stale: $w (permission prompt: $w task=$task command: $cmd - a captain decision; never answer or dismiss it automatically)"
+      fm_wake_append stale "$w" "$reason" || exit 1
+      printf '%s' "$detail" > "$marker"
+      wake "$reason"
+    fi
+  fi
+  [ ! -e "$marker" ] || rm -f "$marker"
+  return 1
 }
 
 # Every value of <key>= in <meta>, newline-separated, read with builtins: the
@@ -5021,6 +5052,9 @@ EOF
     tail40=$WATCHER_CAPTURE
     # The matcher is already defined in this shell. It reads the capture this
     # poll already takes, and a miss drops a name the away daemon saved.
+    if permission_prompt_check "$w" "$task" "$key" "$tail40"; then
+      continue
+    fi
     dialog=$(fm_composer_blocking_dialog "$tail40") || dialog=
     [ -n "$dialog" ] || clear_dialog_suffix "$task"
     h=$(printf '%s' "$tail40" | hash_pane)
