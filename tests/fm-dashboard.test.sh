@@ -417,6 +417,7 @@ test_file_chips_in_an_ask_open_when_clicked_in_the_page() {
   home=$(dash_home chips)
   mkdir -p "$home/files"
   echo "# r" > "$home/files/report.md"
+  # shellcheck disable=SC2016
   printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/opened.log"\n' "$home" > "$home/opener.sh"
   chmod +x "$home/opener.sh"
   ask "$home" add --title "Look at the report" --context "Read $home/files/report.md first." --option Ship >/dev/null || fail "add"
@@ -588,6 +589,176 @@ test_one_start_request_per_task_and_nudge() {
   pass "a task holds one start request, and a nudge reminds without starting twice"
 }
 
+test_state_passes_option_who_through() {
+  local home url body
+  home=$(dash_home who)
+  ask "$home" add --title "Pick a plan" --option "Small fixes" --who firstmate --detail "opens draft PRs" --option "Not now" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals "firstmate|null" "$(jq -r '.asks[0].options | map(.who | tostring) | join("|")' <<<"$body")" "state carries each option's who unchanged"
+  pass "the state passes option who through"
+}
+
+test_check_and_stop_requests_on_waits() {
+  local home url body code nid
+  home=$(dash_home waitreq)
+  ask "$home" add --title "Sam reviews example-repo 12" --kind wait --waiting-on Sam >/dev/null || fail "add wait Q1"
+  ask "$home" add --title "A question" --option Yes >/dev/null || fail "add question Q2"
+  cat > "$home/state/captain-view.json" <<'JSON'
+{"schema":"fm-captain-view.v1","cards":[
+ {"key":"(main)/vendor-review","state":"waiting-on","waiting_on":"Alex","title":"Vendor review PROJ-123","reason":"approved"}]}
+JSON
+  url=$(start "$home") || fail "start: $url"
+  code=$(post_work "$url" '{"task":"Q1","request":"abc123","verb":"bogus"}')
+  assert_equals 400 "$code" "an unknown verb is refused"
+  code=$(post_work "$url" '{"task":"Q2","request":"abc123","verb":"check"}')
+  assert_equals 409 "$code" "a question is not a wait"
+  code=$(post_work "$url" '{"task":"Q9","request":"abc123","verb":"check"}')
+  assert_equals 404 "$code" "an unknown wait is refused"
+  code=$(post_work "$url" '{"task":"Q1","request":"abc123","verb":"check"}' "http://evil.example")
+  assert_equals 403 "$code" "a foreign Origin is refused"
+  [ ! -d "$home/state/inbox" ] || assert_equals 0 "$(pending_notes "$home")" "refusals send nothing"
+  code=$(post_work "$url" '{"task":"Q1","request":"abc123","verb":"check"}')
+  assert_equals 200 "$code" "check is accepted: $(cat "$POST_OUT")"
+  nid=$(jq -r '.["check:Q1"].note_id' "$home/state/dashboard/work.json")
+  assert_contains "$(cat "$home/state/inbox/$nid.note")" "Captain from the dashboard: check this wait now [Q1] Sam reviews example-repo 12" "firstmate gets the check request in one line"
+  body=$(curl -sf "${url}api/state")
+  assert_equals "check|false|false" "$(jq -r '.asks[] | select(.id == "Q1") | .request | "\(.verb)|\(.acknowledged)|\(.checked)"' <<<"$body")" \
+    "the wait carries its open request"
+  code=$(post_work "$url" '{"task":"Q1","request":"def456","verb":"check"}')
+  assert_equals "true $nid" "$(jq -r '"\(.work.reused) \(.work.note_id)"' "$POST_OUT")" "a second check replays the open request"
+  assert_equals 1 "$(pending_notes "$home")" "a second check sends nothing"
+  mkdir -p "$home/state/inbox/handled" "$home/state/inbox/.replies"
+  mv "$home/state/inbox/$nid.note" "$home/state/inbox/handled/"
+  printf 'id=%s\nat=2026-12-08T03:00:00Z\nseq=1\n--\nStill open: approved, waiting on Sam.\n' "$nid" > "$home/state/inbox/.replies/$nid"
+  body=$(curl -sf "${url}api/state")
+  assert_equals "true|false|Still open: approved, waiting on Sam." \
+    "$(jq -r '.asks[] | select(.id == "Q1") | .request | "\(.acknowledged)|\(.checked)|\(.reply)"' <<<"$body")" \
+    "a reply without a fresh read is not counted as checked"
+  sleep 0.1
+  ask "$home" update Q1 --checked-at now >/dev/null || fail "update checked-at"
+  assert_equals true "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id == "Q1") | .request.checked')" \
+    "checked turns true once checked_at moves past the request"
+  code=$(post_work "$url" '{"task":"Q1","request":"ghi789","verb":"check"}')
+  assert_equals "false" "$(jq -r .work.reused "$POST_OUT")" "after firstmate has it, a new check is a new request"
+  code=$(post_nudge "$url" '{"task":"Q1","verb":"check"}')
+  assert_equals 200 "$code" "a nudge on a check is accepted: $(cat "$POST_OUT")"
+  grep -rqF "still waiting on the check request for [Q1]" "$home/state/inbox" || fail "the reminder names the check request"
+  code=$(post_nudge "$url" '{"task":"Q1","verb":"stop"}')
+  assert_equals 404 "$code" "there is nothing to nudge for a stop that was never sent"
+  code=$(post_work "$url" '{"task":"Q1","request":"jkl012","verb":"stop"}')
+  assert_equals 200 "$code" "stop is accepted: $(cat "$POST_OUT")"
+  nid=$(jq -r '.["stop:Q1"].note_id' "$home/state/dashboard/work.json")
+  assert_contains "$(cat "$home/state/inbox/$nid.note")" "Captain from the dashboard: stop waiting [Q1] Sam reviews example-repo 12" "firstmate gets the stop request"
+  assert_equals stop "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id == "Q1") | .request.verb')" "the newest request is shown"
+  ask "$home" close Q1 --outcome "Stopped" >/dev/null || fail "close"
+  code=$(post_work "$url" '{"task":"Q1","request":"mno345","verb":"check"}')
+  assert_equals 409 "$code" "a closed wait cannot be checked"
+  code=$(post_work "$url" '{"task":"vendor-review","request":"pqr678","verb":"check"}')
+  assert_equals 200 "$code" "a waiting hold can be checked: $(cat "$POST_OUT")"
+  nid=$(jq -r '.["check:vendor-review"].note_id' "$home/state/dashboard/work.json")
+  assert_contains "$(cat "$home/state/inbox/$nid.note")" "Captain from the dashboard: check this wait now [backlog vendor-review] Vendor review PROJ-123" "a hold is named by its backlog id"
+  code=$(post_work "$url" '{"task":"(main)/vendor-review","request":"stu901","verb":"check"}')
+  assert_equals "true $nid" "$(jq -r '"\(.work.reused) \(.work.note_id)"' "$POST_OUT")" "the card key and the id name the same wait"
+  body=$(curl -sf "${url}api/state")
+  assert_equals "vendor-review|check|null" "$(jq -r '.waiting_holds[0] | "\(.id)|\(.request.verb)|\(.request.checked)"' <<<"$body")" \
+    "the hold carries its request"
+  pass "check and stop requests reach firstmate and show on the wait"
+}
+
+test_decide_request_on_a_held_item() {
+  local home url body code nid
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "decide request on a held item # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home decide)
+  add_notifier "$home"
+  tasks_in "$home" add queued-one "Audit the example-repo tags" >/dev/null || fail "add queued"
+  cat > "$home/state/captain-view.json" <<'JSON'
+{"schema":"fm-captain-view.v1","cards":[
+ {"key":"example-mate/pick-colour","state":"needs-you","waiting_on":null,"title":"Pick a colour","reason":"red or blue",
+  "options":[{"label":"Red","recommended":true},{"label":"Blue","recommended":false}]},
+ {"key":"example-mate/no-choices","state":"needs-you","waiting_on":null,"title":"Name the thing","reason":"open question"}]}
+JSON
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "GET /api/state"
+  assert_equals 2 "$(jq -r '.backlog.items[] | select(.id == "pick-colour") | .question.options' <<<"$body")" \
+    "a held item reports how many choices are written"
+  assert_equals null "$(jq -r '.backlog.items[] | select(.id == "no-choices") | .question' <<<"$body")" "no written choices means no question"
+  code=$(post_work "$url" '{"task":"queued-one","request":"abc123","verb":"decide"}')
+  assert_equals 409 "$code" "a queued item has no decision to make"
+  code=$(post_work "$url" '{"task":"pick-colour","request":"abc123","verb":"decide","note":"by Friday"}')
+  assert_equals 200 "$code" "decide is accepted: $(cat "$POST_OUT")"
+  nid=$(jq -r '.["pick-colour"].note_id' "$home/state/dashboard/work.json")
+  assert_contains "$(cat "$home/state/inbox/$nid.note")" "Captain from the dashboard: make this a question now [backlog pick-colour] Pick a colour | comment: by Friday" "firstmate gets the decide request in one line"
+  assert_equals decide "$(jq -r '.["pick-colour"].verb' "$home/state/dashboard/work.json")" "the record names its verb"
+  code=$(post_work "$url" '{"task":"pick-colour","request":"def456","verb":"decide"}')
+  assert_equals "true $nid" "$(jq -r '"\(.work.reused) \(.work.note_id)"' "$POST_OUT")" "a second decide replays the open request"
+  assert_equals 1 "$(pending_notes "$home")" "a second decide sends nothing"
+  assert_equals decide "$(curl -sf "${url}api/state" | jq -r '.backlog.items[] | select(.id == "pick-colour") | .work.verb')" "the row carries the verb"
+  code=$(post_work "$url" '{"task":"queued-one","request":"ghi789"}')
+  assert_equals 200 "$code" "start still works with no verb: $(cat "$POST_OUT")"
+  assert_equals start "$(curl -sf "${url}api/state" | jq -r '.backlog.items[] | select(.id == "queued-one") | .work.verb')" "an item with no verb is a start"
+  mkdir -p "$home/state/inbox/handled"
+  mv "$home/state/inbox/$nid.note" "$home/state/inbox/handled/"
+  ask "$home" add --title "Pick a colour" --task pick-colour --option Red --who captain >/dev/null || fail "add the question"
+  code=$(post_work "$url" '{"task":"pick-colour","request":"jkl012","verb":"decide"}')
+  assert_equals 409 "$code" "an item that already has a question is refused"
+  assert_contains "$(cat "$POST_OUT")" "already has a question, Q1" "the refusal names the question"
+  pass "decide turns a held item into a question request"
+}
+
+page_eval() {  # <js>; prints the result line
+  chrome-devtools-axi eval "$1" 2>&1
+}
+
+test_page_shows_who_and_sends_wait_and_decide_requests() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "page who, wait and decide requests # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home pagereq)
+  add_notifier "$home"
+  cat > "$home/state/captain-view.json" <<'JSON'
+{"schema":"fm-captain-view.v1","cards":[
+ {"key":"example-mate/pick-colour","state":"needs-you","waiting_on":null,"title":"Pick a colour","reason":"red or blue",
+  "options":[{"label":"Red","recommended":true},{"label":"Blue","recommended":false}]}]}
+JSON
+  ask "$home" add --title "Pick a plan" --option "Small fixes" --who firstmate --detail "opens draft PRs" --option "Not now" >/dev/null || fail "add question"
+  ask "$home" add --title "Sam reviews example-repo 12" --kind wait --waiting-on Sam >/dev/null || fail "add wait"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-v3req-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_eval "JSON.stringify([...document.querySelectorAll('.opt')].map((o) => o.textContent.replace(/\\s+/g, ' ').trim()))")
+  assert_contains "$out" "Firstmate" "an option with who names the actor"
+  assert_contains "$out" "opens draft PRs" "and keeps its detail"
+  assert_contains "$out" "2Not now" "the second option is listed"
+  for who in Firstmate You Nobody; do
+    assert_not_contains "$out" "Not now$who" "an option that names nobody shows no actor ($who)"
+  done
+  page_eval "document.querySelector('[data-f=\"check\"]').click()" >/dev/null
+  sleep 1
+  out=$(page_eval "document.querySelector('.wait__req')?.textContent || ''")
+  assert_contains "$out" "Check asked at" "Check now shows the request on the wait"
+  grep -rqF "check this wait now [Q2] Sam reviews example-repo 12" "$home/state/inbox" || { chrome-devtools-axi stop >/dev/null 2>&1; fail "Check now reaches firstmate"; }
+  page_eval "setView('backlog')" >/dev/null
+  sleep 1
+  page_eval "document.querySelector('[data-f=\"act\"]').click()" >/dev/null
+  out=$(page_eval "document.querySelector('.startbox')?.textContent || ''")
+  assert_contains "$out" "Turn this into a question?" "Decide now offers the written choices"
+  page_eval "document.querySelector('.startbox .btn--primary').click()" >/dev/null
+  sleep 1
+  out=$(page_eval "document.querySelector('.track ol.steps')?.textContent || ''")
+  assert_contains "$out" "Question ready" "the row tracks the question to ready"
+  grep -rqF "make this a question now [backlog pick-colour] Pick a colour" "$home/state/inbox" || { chrome-devtools-axi stop >/dev/null 2>&1; fail "Decide now reaches firstmate"; }
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the page shows who acts and sends check and decide requests"
+}
+
 test_backlog_rows_carry_plain_fields() {
   local home url body long
   if [ -z "$TASKS_AXI_BIN" ]; then
@@ -745,6 +916,10 @@ fm_test_run \
   test_backlog_and_work_on_this_now \
   test_wake_brings_a_snoozed_ask_back_without_sending \
   test_one_start_request_per_task_and_nudge \
+  test_state_passes_option_who_through \
+  test_check_and_stop_requests_on_waits \
+  test_decide_request_on_a_held_item \
+  test_page_shows_who_and_sends_wait_and_decide_requests \
   test_backlog_rows_carry_plain_fields \
   test_done_feed_hides_tests_and_repeats_and_links_finished_items \
   test_files_the_page_shows_open_without_an_ask \

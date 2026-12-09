@@ -18,7 +18,8 @@
 //   chips[]      short state facts ("approved", "checks green")
 //   since        one line: what changed since the captain last saw it, or null
 //   context      plain text, may span lines; lines starting "- " are bullets
-//   options[]    {label, detail, recommended}; detail says what happens
+//   options[]    {label, detail, recommended, who}; detail says what happens and
+//                who is "firstmate", "captain", "nobody" or null (not said)
 //   command      the exact command for a "command" ask, or null
 //   waiting_on   who a "wait" is waiting on, or null
 //   next         one line: what happens once the wait clears, or null
@@ -201,6 +202,14 @@ function cleanLink(link) {
   return { label: link.label ? oneLine(link.label, 'link label') : url.replace(/^https?:\/\//, ''), url };
 }
 
+const WHO = new Set(['firstmate', 'captain', 'nobody']);
+
+function cleanWho(value) {
+  if (value === undefined || value === null) return null;
+  if (!WHO.has(value)) throw new AskError(`who must be firstmate, captain or nobody: ${value}`);
+  return value;
+}
+
 function isoTime(value, now) {
   const s = String(value).trim();
   if (s === 'now') return now.toISOString();
@@ -227,6 +236,7 @@ function applyFields(rec, f, now = new Date()) {
     rec.options = f.options.map((o) => ({
       label: oneLine(o.label, 'option label'),
       detail: o.detail ? oneLine(o.detail, 'option detail') : null,
+      who: cleanWho(o.who),
       recommended: false,
     }));
   }
@@ -421,13 +431,17 @@ function parseFieldArgs(args) {
         break;
       }
       case '--option':
-        lastOption = { label: take(i, a), detail: null };
+        lastOption = { label: take(i, a), detail: null, who: null };
         (f.options ??= []).push(lastOption);
         i += 1;
         break;
       case '--detail':
         if (!lastOption) throw new AskError('--detail must follow the --option it explains');
         lastOption.detail = take(i, a); i += 1;
+        break;
+      case '--who':
+        if (!lastOption) throw new AskError('--who must follow the --option it describes');
+        lastOption.who = take(i, a); i += 1;
         break;
       case '--no-options': f.options = []; break;
       case '--recommend': f.recommend = take(i, a); i += 1; break;

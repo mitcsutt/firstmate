@@ -144,6 +144,16 @@ function parseWho(detail) {
   if (/^I \w/.test(d)) return { who: 'you', text: d.replace(/^I /, '').replace(/\bmyself\b/g, 'yourself').replace(/\bmy\b/g, 'your') };
   return { who: null, text: d };
 }
+// fm-ask.v1 options may say who acts (firstmate, captain, nobody); older records only say it in the wording.
+const WHO_FIELD = { firstmate: 'firstmate', captain: 'you', nobody: 'nobody' };
+function whoOf(o) {
+  if (!o) return { who: null, text: '' };
+  const who = WHO_FIELD[o.who];
+  if (!who) return parseWho(o.detail);
+  const parsed = parseWho(o.detail);
+  const text = parsed.who ? parsed.text : who === 'firstmate' ? fmSelf(fixRest(o.detail || '')) : fixRest(o.detail || '');
+  return { who, text };
+}
 // Option labels are written in the answerer's voice ("You delete them" means Firstmate deletes them).
 // When the actor is Firstmate, name it, so "You" only ever means the captain.
 function normLabel(label, who) {
@@ -243,7 +253,7 @@ function cleanReport(t) {
 const S = {
   asks: [], drafts: {}, tray: [], snoozed: [], seq: 0, waits: [], backlog: [], done: [], recs: new Map(), snap: null,
   offline: false, offlineSince: 0, reconnecting: false, loaded: false,
-  newIds: new Set(), queueOpen: false, trayOpen: false, waitsOpen: false, openWaits: new Set(),
+  newIds: new Set(), queueOpen: false, trayOpen: false, waitsOpen: false, openWaits: new Set(), waitLocal: {},
   doneRange: 'today', doneOpen: new Set(), doneSig: '', blQuery: '', blProject: '', blOpenGroups: new Set(), blReceipts: [],
   sessionStart: NOW(), session: [], view: 'now', mode: 'focus', settling: false, halfway: null, away: false, requests: {},
 };
@@ -261,7 +271,7 @@ const cur = () => S.asks.find((a) => a.id === S.curId) || null;
 const activeTray = () => S.tray.filter((t) => t.stage !== 'undone');
 
 /* ================= records -> page objects ================= */
-function normOpts(opts) { return (opts || []).map((o) => ({ ...o, raw: o.label, label: normLabel(o.label, parseWho(o.detail).who) })); }
+function normOpts(opts) { return (opts || []).map((o) => ({ ...o, raw: o.label, label: normLabel(o.label, whoOf(o).who) })); }
 const isOpen = FmOrder.isOpen;
 function askFrom(r) {
   return {
@@ -310,12 +320,12 @@ function personLine(who, text) {
 function waitFrom(r) {
   const who = splitNames(r.waiting_on);
   return { id: r.id, who: who.length ? who : ['Someone'], what: waitSubject(r.title, who), refs: r.links || [], facts: (r.chips || []).map((c) => ['', c]),
-    since: Date.parse(r.created_at), checked: r.checked_at ? Date.parse(r.checked_at) : null, context: voice(r.context || ''), next: voice(r.next || '') };
+    since: Date.parse(r.created_at), checked: r.checked_at ? Date.parse(r.checked_at) : null, context: voice(r.context || ''), next: voice(r.next || ''), task: r.id, request: r.request || null };
 }
 function holdWait(c) {
   const who = splitNames(c.waiting_on);
   return { id: 'hold-' + c.key, who: who.length ? who : ['Someone'], what: waitSubject(c.title, who), refs: c.links || [], facts: [],
-    since: Date.parse(c.asked) || NOW(), checked: null, context: voice(c.detail || ''), next: '' };
+    since: Date.parse(c.asked) || NOW(), checked: null, context: voice(c.detail || ''), next: '', task: c.id || String(c.key || '').replace(/^\(main\)\//, ''), request: c.request || null };
 }
 function refFrom(l) {
   if (l.path) return { kind: 'file', label: l.path.split('/').filter(Boolean).pop(), path: l.path };
@@ -336,14 +346,20 @@ function itemFrom(i, prev) {
   else if (w && w.kind === 'work') { const names = andList(w.items.map((x) => x.title || x.id)); gate = 'Starts after ' + names + '.'; lines.push(['Waiting on', 'Other work: ' + names]); }
   else if (w && w.text) lines.push(['Waiting on', voice(w.text)]);
   const created = i.created ? Date.parse(i.created.length === 10 ? i.created + 'T12:00:00' : i.created) : null;
+  const qAsk = S.asks.find((a) => a.task === i.id) || null;
+  if (qAsk && state === 'held') {
+    const at = lines.findIndex(([k]) => k === 'Waiting on');
+    const ready = ['Waiting on', `You. The question is ready in Now (${qAsk.id}).`];
+    if (at < 0) lines.unshift(ready); else lines[at] = ready;
+  }
   const work = i.work ? {
-    ...i.work, sentAt: Date.parse(i.work.at), acked: !!i.work.acknowledged,
-    stage: i.work.acknowledged ? 'seen' : NOW() - Date.parse(i.work.at) > LATE_MS ? 'late' : 'sent',
+    ...i.work, verb: i.work.verb || 'start', sentAt: Date.parse(i.work.at), acked: !!i.work.acknowledged,
+    stage: (i.work.verb === 'decide' && qAsk) ? 'ready' : i.work.acknowledged ? 'seen' : NOW() - Date.parse(i.work.at) > LATE_MS ? 'late' : 'sent',
   } : null;
   return {
     id: i.id, state, kind: i.kind, owner: i.owner, project: i.project || i.repo || (i.owner ? i.owner + ' home' : null),
     title: voice(i.headline || i.title), full: i.title, summary: i.summary ? voice(i.summary) : null, lines, gate, dated, person: !!(w && w.kind === 'person'),
-    blockers: w && w.kind === 'work' ? w.items : null,
+    blockers: w && w.kind === 'work' ? w.items : null, question: i.question || null, qAsk: qAsk ? qAsk.id : null,
     refs: (i.links || []).map(refFrom), age: state === 'flight' ? 'being worked on' : created ? 'added ' + ageOf(created) : '',
     old: created ? NOW() - created > 14 * DAY : false, work: state === 'flight' ? null : work, wasWork: prev && (prev.work || prev.wasWork) || null,
     startNote: prev ? prev.startNote : '',
@@ -419,7 +435,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function trayFrom(r) {
   const a = askFrom(r);
   const ans = r.answer;
-  return { key: ++S.seq, id: r.id, ask: a, index: 0, title: a.title, action: ans.action, choice: ans.action === 'answer' && ans.choice ? normLabel(ans.choice, parseWho((a.options.find((o) => o.raw === ans.choice) || {}).detail).who) : null,
+  return { key: ++S.seq, id: r.id, ask: a, index: 0, title: a.title, action: ans.action, choice: ans.action === 'answer' && ans.choice ? normLabel(ans.choice, whoOf(a.options.find((o) => o.raw === ans.choice)).who) : null,
     raw: ans.choice, note: ans.note || '', via: ans.via, at: Date.parse(ans.at) || NOW(), stage: 'sent', sentAt: Date.parse(ans.at) || NOW(), fresh: false };
 }
 const RANK = { grace: 0, held: 0, sending: 1, sent: 2, seen: 3, done: 4 };
@@ -801,7 +817,7 @@ function toggleCtx(box, btn) {
   }
 }
 function optEl(a, o, i, d) {
-  const w = parseWho(o.detail);
+  const w = whoOf(o);
   const checked = d.choice === o.label;
   const lid = `ol-${a.id}-${i}`, did = `od-${a.id}-${i}`;
   const b = h('button', { type: 'button', class: 'opt' + (o._new ? ' opt--new' : ''), role: 'radio', 'aria-checked': String(checked), 'aria-labelledby': lid, 'aria-describedby': w.text ? did : null, 'data-label': o.label, tabindex: (checked || (!d.choice && i === 0)) ? '0' : '-1' },
@@ -1423,11 +1439,11 @@ function outcomeFor(it, rec) {
   const a = it.ask;
   if (!it.choice) return { who: 'firstmate', text: 'read your note and acted on it.' };
   const o = a.options.find((x) => x.label === it.choice || x.raw === it.raw);
-  const w = parseWho(o?.detail);
+  const w = whoOf(o);
   if (w.who === 'you') return { who: 'you', text: /Firstmate/.test(w.text) ? w.text.replace(/\.?$/, '.') : `${w.text.replace(/\.$/, '')}. Firstmate won’t act.`, noted: true };
   if (w.who === 'nobody') return { who: 'nobody', text: w.text, noted: true };
   if (w.who === 'firstmate') return { who: 'firstmate', text: w.text };
-  return { who: 'firstmate', text: `is acting on “${it.choice}”.` };
+  return { who: null, text: `Firstmate has your answer, “${it.choice}”. The option didn’t say who acts.` };
 }
 function renderWaits() {
   const list = $('#waits');
@@ -1436,7 +1452,7 @@ function renderWaits() {
   $('#waitEmpty').hidden = ws.length > 0;
   list.parentElement.hidden = ws.length === 0;
   const max = S.waitsOpen ? ws.length : 4;
-  keepFocus(list, () => reconcile(list, ws.slice(0, max), (w) => w.id, (w) => JSON.stringify([w.checked, w.what, w.refs.length, w.facts, w.context]), waitItem), () => $('#waitH'));
+  keepFocus(list, () => reconcile(list, ws.slice(0, max), (w) => w.id, (w) => JSON.stringify([w.checked, w.what, w.refs.length, w.facts, w.context, w.request, S.waitLocal[w.id] || null]), waitItem), () => $('#waitH'));
   const more = $('#waitMore');
   more.hidden = ws.length <= 4;
   more.textContent = S.waitsOpen ? 'Show fewer' : `Show ${ws.length - 4} more`;
@@ -1462,14 +1478,91 @@ function waitItem(w) {
     w.context ? h('p', { class: 'wait__ctx' }, inline(w.context)) : null,
     w.facts?.length ? h('div', { class: 'facts wait__facts' }, w.facts.map(([t, l]) => h('span', { class: 'fact' + (t ? ' fact--' + t : '') }, l))) : null,
     h('dl', { class: 'kv' }, h('dt', null, 'Waiting since'), h('dd', null, when(w.since)), h('dt', null, 'Last checked'), h('dd', null, w.checked ? `${when(w.checked)} (${ago(w.checked)})` : `${when(w.since)}, when Firstmate asked`), w.next ? [h('dt', null, 'Then'), h('dd', null, w.next)] : null),
-    h('p', { class: 'wait__hint' }, 'Ask in the terminal to check it now or stop waiting.')));
+    waitButtons(w)));
   row.onclick = () => {
     const nowOpen = !S.openWaits.has(key);
     nowOpen ? S.openWaits.add(key) : S.openWaits.delete(key);
     row.setAttribute('aria-expanded', String(nowOpen));
     fold(more, nowOpen);
   };
-  return h('li', { class: 'wait' }, row, w.refs.length ? h('div', { class: 'wait__refs' }, w.refs.map(linkChip)) : null, more);
+  return h('li', { class: 'wait' + (S.waitLocal[w.id]?.stage === 'grace' ? ' wait--leaving' : ''), 'data-wid': w.id }, row, w.refs.length ? h('div', { class: 'wait__refs' }, w.refs.map(linkChip)) : null, waitStatus(w), more);
+}
+// Check now and Stop waiting send the same kind of inbox note as Start now; firstmate's
+// reply comes back through fm-inbox.sh reply and shows on the row.
+function waitButtons(w) {
+  const loc = S.waitLocal[w.id];
+  const r = w.request;
+  const checking = (loc && loc.stage === 'sending' && loc.verb === 'check') || (r && r.verb === 'check' && !r.reply);
+  const stopping = (loc && loc.verb === 'stop') || (r && r.verb === 'stop');
+  if (stopping) return null;
+  return h('div', { class: 'wait__actions' },
+    h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'check', disabled: checking ? '' : null, onclick: () => waitAct(w, 'check') }, ico('flight', 'ico--sm'), checking ? 'Checking…' : 'Check now'),
+    h('button', { type: 'button', class: 'btn btn--sm btn--quiet', 'data-f': 'stop', onclick: () => waitAct(w, 'stop') }, 'Stop waiting'));
+}
+function waitStatus(w) {
+  const loc = S.waitLocal[w.id];
+  const r = w.request;
+  const box = (cls, icon, ...kids) => h('div', { class: 'wait__req ' + cls, role: 'status' }, ico(icon, 'ico--sm'), h('div', { class: 'grow' }, ...kids));
+  if (loc && loc.stage === 'grace') {
+    return box('', 'hourglass', h('b', null, 'Stopping in ', h('span', { 'data-wgrace': w.id }, Math.ceil((loc.end - NOW()) / 1000) + 's'), '. '), 'Firstmate stops watching this.',
+      h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'undo', onclick: () => waitUndo(w.id) }, 'Undo'));
+  }
+  if (loc && loc.stage === 'failed') {
+    return box('wait__req--warn', 'alert', h('b', null, 'Firstmate didn’t get it, so nothing was sent. '), h('span', { class: 'wait__why', title: loc.reason }, loc.server ? 'Firstmate’s inbox didn’t take it.' : 'The dashboard server isn’t answering.'), ' ',
+      h('button', { type: 'button', class: 'btn btn--sm', onclick: () => waitAct(w, loc.verb) }, 'Try again'));
+  }
+  if (loc && loc.stage === 'sending') return box('', 'send', loc.verb === 'stop' ? 'Telling Firstmate to stop waiting…' : 'Asking Firstmate to check…');
+  if (!r) return null;
+  const at = Date.parse(r.at);
+  if (r.verb === 'stop') return box('', 'check-c', r.acknowledged ? 'Firstmate has it and is stopping this wait.' : `Sent at ${time(at)}: stop waiting.`);
+  if (!r.acknowledged && NOW() - at > LATE_MS) {
+    return box('wait__req--warn', 'alert', `You asked for a check at ${time(at)}; not picked up after ${dur(NOW() - at)}.`,
+      h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'nudge', disabled: r.nudged_at && NOW() - Date.parse(r.nudged_at) < 60000 ? '' : null, onclick: () => waitNudge(w) }, r.nudges ? 'Nudge again' : 'Nudge Firstmate'));
+  }
+  if (!r.reply) return box('', 'flight', r.acknowledged ? 'Firstmate is checking it now.' : `Check asked at ${time(at)}. Waiting for Firstmate to pick it up.`);
+  if (r.checked === false) return box('wait__req--warn', 'alert', h('b', null, 'Firstmate couldn’t check it. '), inline(voice(r.reply.replace(/^Couldn[’']t check:\s*/i, '').replace(/^./, (c) => c.toUpperCase()))), ' Last good check: ', w.checked ? `${when(w.checked)} (${ago(w.checked)})` : 'never.');
+  return box('wait__req--ok', 'check-c', h('b', null, `Checked ${w.checked ? time(w.checked) : time(at)}: `), inline(voice(r.reply)));
+}
+let waitTick = 0;
+async function waitAct(w, verb) {
+  if (verb === 'stop') {
+    S.waitLocal[w.id] = { verb, stage: 'grace', end: NOW() + GRACE };
+    renderWaits();
+    announce(`Stopping the wait on ${andList(w.who)} in 4 seconds. Press Undo to keep it.`);
+    if (!waitTick) waitTick = setInterval(() => {
+      let live = false;
+      for (const [id, l] of Object.entries(S.waitLocal)) {
+        if (l.stage !== 'grace') continue;
+        live = true;
+        const el = $(`[data-wgrace="${CSS.escape(id)}"]`); if (el) el.textContent = Math.max(0, Math.ceil((l.end - NOW()) / 1000)) + 's';
+        if (NOW() >= l.end) { l.stage = 'sending'; const ww = S.waits.find((x) => x.id === id); if (ww) sendWait(ww, 'stop'); }
+      }
+      if (!live) { clearInterval(waitTick); waitTick = 0; }
+    }, 250);
+    return;
+  }
+  S.waitLocal[w.id] = { verb, stage: 'sending' };
+  renderWaits();
+  sendWait(w, verb);
+}
+function waitUndo(id) { delete S.waitLocal[id]; renderWaits(); announce('Kept. Nothing was sent.'); $(`[data-wid="${CSS.escape(id)}"] .wait__row`)?.focus(); }
+async function sendWait(w, verb) {
+  const request = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+  let res = null;
+  try { res = await post('/api/work', { task: w.task, request, verb }); } catch { res = null; }
+  if (!res || !res.ok) {
+    S.waitLocal[w.id] = { verb, stage: 'failed', server: !!res, reason: res ? String(res.body.error || res.status).replace(/^firstmate did not receive it: /, '').replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.') : 'Firstmate’s server isn’t answering.' };
+  } else {
+    delete S.waitLocal[w.id];
+    w.request = { ...res.body.work, verb };
+    if (res.body.work.reused) toast(`You already asked at ${time(Date.parse(res.body.work.at))}. It’s the same request.`);
+  }
+  renderWaits();
+}
+async function waitNudge(w) {
+  let res = null;
+  try { res = await post('/api/work/nudge', { task: w.task, verb: w.request.verb }); } catch { res = null; }
+  toast(res && res.ok ? 'Nudged. It’s the same request, so Firstmate checks once.' : 'Firstmate’s server isn’t answering. Nothing was sent.', res && res.ok ? undefined : { tone: 'warn' });
 }
 function renderSnoozed() {
   const p = $('#snzPanel');
@@ -1701,14 +1794,15 @@ function addReceipt(r, h0) {
 }
 function hints(it) {
   const out = [];
-  if (it.work && it.work.reply) out.push(h('div', { class: 'hint' }, ico('wave', 'ico--sm'), h('div', null, h('b', null, 'Firstmate replied: '), inline(voice(it.work.reply)))));
+  if (it.work && it.work.reply && it.work.verb === 'start') out.push(h('div', { class: 'hint' }, ico('wave', 'ico--sm'), h('div', null, h('b', null, 'Firstmate replied: '), inline(voice(it.work.reply)))));
   return out.length ? h('div', { class: 'hints' }, out) : null;
 }
 function actionBtn(it, g) {
+  if (it.work && it.work.stage === 'ready') return h('button', { type: 'button', class: 'btn btn--sm btn--call', 'data-f': 'act', onclick: () => answerInNow(it) }, ico('decide', 'ico--sm'), 'Answer in Now');
   if (it.work) return null;
   if (g === 'call') {
     if (S.asks.some((a) => a.task === it.id)) return h('button', { type: 'button', class: 'btn btn--sm btn--call', 'data-f': 'act', onclick: () => answerInNow(it) }, ico('decide', 'ico--sm'), 'Answer in Now');
-    return h('button', { type: 'button', class: 'btn btn--sm btn--quiet', 'data-f': 'act', onclick: () => { copy(`Let's decide backlog item ${it.id}: ${it.title}`); toast('Copied. Paste it into the Firstmate terminal to talk it through.'); } }, ico('copy', 'ico--sm'), 'Decide in the terminal');
+    return h('button', { type: 'button', class: 'btn btn--sm btn--call', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openDecide(it, e.currentTarget) }, ico('decide', 'ico--sm'), 'Decide now');
   }
   if (g === 'ready') return h('button', { type: 'button', class: 'btn btn--sm startbtn', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openStart(it, e.currentTarget) }, ico('play', 'ico--sm'), 'Start now');
   if (g === 'later' && it.gate && !it.dated) return h('button', { type: 'button', class: 'btn btn--sm btn--quiet startbtn', 'data-f': 'act', 'aria-expanded': 'false', onclick: (e) => openStart(it, e.currentTarget) }, 'Start anyway');
@@ -1726,6 +1820,32 @@ function jumpTo(id) {
   el.scrollIntoView({ block: 'center', behavior: reduced() ? 'auto' : 'smooth' });
   el.tabIndex = -1; el.focus({ preventScroll: true });
   if (!reduced()) el.animate([{ boxShadow: '0 0 0 2px var(--accent-line)' }, { boxShadow: 'var(--shadow-1)' }], { duration: 1400, delay: 250, easing: 'ease-out' });
+}
+function openDecide(it, btn) {
+  const li = btn.closest('.item');
+  if ($('.startbox', li)) return;
+  btn.hidden = true;
+  const ta = h('textarea', { rows: '1', name: 'decide-note', placeholder: 'What do you want to decide? (optional)', 'aria-label': 'Note for Firstmate' });
+  const pre = h('pre', null, '');
+  const msg = () => `Captain from the dashboard: make this a question now [backlog ${it.id}] ${it.full} | comment: ${ta.value.trim() || '(none)'}`;
+  ta.oninput = () => { pre.textContent = msg(); };
+  const go = h('button', { type: 'button', class: 'btn btn--primary btn--sm' }, ico('send', 'ico--sm'), 'Ask for the question', h('kbd', null, '⌘↵'));
+  const cancel = h('button', { type: 'button', class: 'btn btn--quiet btn--sm' }, 'Cancel');
+  const written = it.question ? it.question.options : 0;
+  const box = h('div', { class: 'startbox' }, h('div', { class: 'startbox__in' },
+    h('p', { class: 'startbox__t' }, written ? 'Turn this into a question?' : 'Ask Firstmate to write the question?'),
+    h('p', { class: 'startbox__s' }, written
+      ? `Firstmate turns its ${plural(written, 'written choice')} into a question card in Now. You answer it there.`
+      : 'No question has been written for this item yet. Firstmate writes one from the item’s notes, with choices, and it appears in Now.'),
+    ta,
+    h('details', { class: 'recv' }, h('summary', null, 'What Firstmate receives'), pre),
+    h('div', { class: 'actions startbox__actions' }, go, cancel)));
+  pre.textContent = msg();
+  li.append(box); expand(box); ta.focus();
+  const close = () => { collapse(box, { duration: 180 }).then(() => { btn.hidden = false; btn.focus(); }); };
+  cancel.onclick = close;
+  go.onclick = () => startIt(it, ta.value.trim(), li, box, 'decide');
+  box.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go.click(); } };
 }
 function openStart(it, btn) {
   const li = btn.closest('.item');
@@ -1754,14 +1874,14 @@ function openStart(it, btn) {
   go.onclick = () => startIt(it, ta.value.trim(), li, box);
   box.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go.click(); } };
 }
-async function startIt(it, note, li, box) {
+async function startIt(it, note, li, box, verb = 'start') {
   if (it.work || it._starting) return;
   it._starting = true;
   const go = $('.btn--primary', box);
   if (go) { go.disabled = true; go.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Sending…'); }
   const request = S.requests[it.id] || (S.requests[it.id] = Math.random().toString(36).slice(2, 12) + Date.now().toString(36));
   let res = null;
-  try { res = await post('/api/work', { task: it.id, request, note }); } catch { res = null; }
+  try { res = await post('/api/work', { task: it.id, request, note, verb }); } catch { res = null; }
   it._starting = false;
   if (!res || !res.ok) {
     if (go) { go.disabled = false; go.replaceChildren(ico('play', 'ico--sm'), 'Try again'); }
@@ -1770,11 +1890,11 @@ async function startIt(it, note, li, box) {
   }
   delete S.requests[it.id];
   const w = res.body.work;
-  it.work = { ...w, sentAt: Date.parse(w.at), acked: false, stage: NOW() - Date.parse(w.at) > LATE_MS ? 'late' : 'sent' };
+  it.work = { ...w, verb, sentAt: Date.parse(w.at), acked: false, stage: NOW() - Date.parse(w.at) > LATE_MS ? 'late' : 'sent' };
   const h0 = box.offsetHeight;
   const tr = trackBox(it);
   box.replaceWith(tr);
-  $('.startbtn', li)?.remove();
+  $('.startbtn', li)?.remove(); $('[data-f="act"]', li)?.remove();
   if (!reduced()) {
     tr.style.overflow = 'hidden';
     tr.animate([{ height: h0 + 'px' }, { height: tr.offsetHeight + 'px' }], { duration: 240, easing: EASE }).finished.then(() => { tr.style.overflow = ''; }).catch(() => {});
@@ -1784,7 +1904,7 @@ async function startIt(it, note, li, box) {
   tr.tabIndex = -1; tr.focus({ preventScroll: true });
   if (w.reused) toast(`You already asked at ${time(Date.parse(w.at))}. It’s the same request, so the work starts once.`);
   else if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
-  announce(`Sent to Firstmate: start ${it.title}.`);
+  announce(verb === 'decide' ? `Sent to Firstmate: make ${it.title} a question.` : `Sent to Firstmate: start ${it.title}.`);
 }
 // The worker picked it up: the row moves to Being worked on and leaves a receipt where it was.
 function workerStarted(it, prev) {
@@ -1804,25 +1924,26 @@ function fillTrack(box, it) {
   const w = it.work;
   const late = w.stage === 'late';
   const seen = w.stage === 'seen';
-  const ok = [true, seen, false];
+  const ready = w.stage === 'ready';
+  const ok = [true, seen || ready, ready];
   let ol = $('ol.steps', box);
-  if (!ol) { ol = h('ol', { class: 'steps' }, ['Sent', 'Firstmate has it', 'Worker started'].map((l) => h('li', null, h('i'), l))); box.append(ol); }
+  if (!ol) { ol = h('ol', { class: 'steps' }, ['Sent', 'Firstmate has it', w.verb === 'decide' ? 'Question ready' : 'Worker started'].map((l) => h('li', null, h('i'), l))); box.append(ol); }
   $$('li', ol).forEach((s, i) => { s.className = ok[i] ? 'is-done' : (ok[i - 1] && !late) ? 'is-now' : ''; });
   $('.track__note', box)?.remove(); $('.track__late', box)?.remove();
-  box.append(h('div', { class: 'track__note' }, `You asked at ${time(w.sentAt)}${w.note ? ', with a note' : ''}.${w.nudged_at ? ` Nudged at ${time(Date.parse(w.nudged_at))}.` : ''}${seen ? ' Firstmate has it.' : ''}`));
+  box.append(h('div', { class: 'track__note' }, `You asked at ${time(w.sentAt)}${w.note ? ', with a note' : ''}.${w.nudged_at ? ` Nudged at ${time(Date.parse(w.nudged_at))}.` : ''}${seen ? ' Firstmate has it.' : ''}`, ready && it.qAsk ? [' ', h('b', null, `${it.qAsk} is ready in Now.`)] : w.reply && w.verb === 'decide' ? [' Firstmate: ', inline(voice(w.reply))] : null));
   // The server takes one nudge a minute; the button rests until then.
   const rest = w.nudged_at ? 60000 - (NOW() - Date.parse(w.nudged_at)) : 0;
   if (late && rest > 0) later(() => { if (box.isConnected && it.work === w) fillTrack(box, it); }, rest + 100);
   if (late) box.append(h('div', { class: 'track__late' }, ico('alert', 'ico--sm'), h('span', { class: 'grow' }, `Not picked up after ${dur(NOW() - w.sentAt)}. Firstmate may be busy with other work.`),
     h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'nudge', disabled: rest > 0 ? '' : null, onclick: () => nudge(it) }, rest > 0 ? 'Nudged just now' : w.nudges ? 'Nudge again' : 'Nudge Firstmate'),
-    h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { copy(`Start backlog item ${it.id} now`); toast('Copied. Paste it into the Firstmate terminal.'); } }, 'Copy for terminal')));
-  else if (!seen) box.append(h('div', { class: 'track__note' }, 'If Firstmate doesn’t pick it up in 10 minutes, you can nudge it here.'));
+    h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { copy(w.verb === 'decide' ? `Make backlog item ${it.id} a question` : `Start backlog item ${it.id} now`); toast('Copied. Paste it into the Firstmate terminal.'); } }, 'Copy for terminal')));
+  else if (!seen && !ready) box.append(h('div', { class: 'track__note' }, 'If Firstmate doesn’t pick it up in 10 minutes, you can nudge it here.'));
 }
 async function nudge(it) {
   const btn = $(`#bl-${CSS.escape(it.id)} [data-f="nudge"]`);
   if (btn) { btn.disabled = true; btn.replaceChildren(h('span', { class: 'spin', 'aria-hidden': 'true' }), 'Nudging…'); }
   let res = null;
-  try { res = await post('/api/work/nudge', { task: it.id }); } catch { res = null; }
+  try { res = await post('/api/work/nudge', { task: it.id, verb: it.work.verb || 'start' }); } catch { res = null; }
   if (res && res.ok) {
     it.work = { ...it.work, ...res.body.work, sentAt: Date.parse(res.body.work.at), stage: it.work.stage };
     const box = $(`#bl-${CSS.escape(it.id)} .track`);

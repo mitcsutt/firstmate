@@ -28,7 +28,8 @@
 #   --context <text>             plain text; lines starting "- " render as bullets
 #   --context-file <path|->      the same, read from a file or stdin
 #   --option <label>             repeatable; --detail <text> right after it says
-#                                what choosing it does; --no-options clears
+#                                what choosing it does; --who firstmate|captain|nobody
+#                                right after it says who acts; --no-options clears
 #   --recommend <n>              1-based recommended option
 #   --command <cmd>              the exact command a command ask needs run
 #   --waiting-on <who>           required for kind wait
