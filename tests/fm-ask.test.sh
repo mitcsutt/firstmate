@@ -153,7 +153,26 @@ test_wait_next_and_checked_at_fields() {
   pass "waits record next and checked-at"
 }
 
+test_option_who_is_recorded_and_validated() {
+  local home out
+  home=$(make_home who)
+  ask "$home" add --title "Pick a plan" \
+    --option "Small fixes only" --who firstmate --detail "opens draft PRs" \
+    --option "Hold" --who nobody --option "I post it" --who captain --option "Unsaid" >/dev/null || fail "add"
+  assert_equals "firstmate nobody captain null" "$(field "$home" Q1 '[.options[].who | tostring] | join(" ")')" "each option records who acts"
+  out=$(ask "$home" add --title "Bad" --who firstmate 2>&1)
+  expect_code 1 "$?" "--who before any --option is refused"
+  assert_contains "$out" "--who must follow the --option" "the refusal names the rule"
+  out=$(ask "$home" add --title "Bad" --option X --who someone 2>&1)
+  expect_code 1 "$?" "an unknown who is refused"
+  assert_contains "$out" "firstmate, captain or nobody" "the refusal lists the allowed values"
+  ask "$home" update Q1 --option "Only one" >/dev/null || fail "update"
+  assert_equals null "$(field "$home" Q1 '.options[0].who')" "an option given without --who has who null"
+  pass "options record who acts and refuse other values"
+}
+
 fm_test_run \
+  test_option_who_is_recorded_and_validated \
   test_wait_next_and_checked_at_fields \
   test_add_writes_a_complete_record_with_stable_ids \
   test_refused_add_writes_nothing_and_keeps_numbering \

@@ -791,3 +791,13 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 .spark__b.is-today .spark__bar { background: var(--accent); }
 .spark__b.is-today .spark__d { color: var(--text); font-weight: 600; }
 .spark__cap { margin: 4px 14px 12px; color: var(--text-3); font-size: 12px; line-height: 1.4; }
+
+.wait__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.wait__req { display: flex; gap: 8px; align-items: flex-start; margin: 0 8px 10px 46px; padding: 7px 10px; border-radius: 8px; background: var(--surface-2); color: var(--text-2); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.wait__req .ico { color: var(--info); margin-top: 2px; flex: none; }
+.wait__req .btn { margin-top: 6px; display: flex; }
+.wait__req b { color: var(--text); font-weight: 600; }
+.wait__req--ok .ico { color: var(--ok); }
+.wait__req--warn { background: var(--warn-soft); }
+.wait__req--warn .ico { color: var(--warn); }
+.wait--leaving .wait__row, .wait--leaving .wait__refs { opacity: 0.55; transition: opacity 200ms var(--ease); }

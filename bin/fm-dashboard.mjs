@@ -17,8 +17,9 @@
 //                            plus `counts` and `now` (ask ids that need the captain, in
 //                            the page's order, from bin/fm-dashboard-ui/order.cjs).
 //   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer())
-//   POST /api/work           ask firstmate to start one queued backlog item (see work())
-//   POST /api/work/nudge     remind firstmate of a start request it has not picked up (see nudge())
+//   POST /api/work           ask firstmate to start a queued item, turn a held one into a
+//                            question, or check or stop a wait (see work())
+//   POST /api/work/nudge     remind firstmate of a request it has not picked up (see nudge())
 //   POST /api/open           open a local file the page shows in its default app (see openFile())
 // Every request must carry a Host of 127.0.0.1:<port> or localhost:<port>, which
 // blocks DNS rebinding. Responses carry no CORS headers, so no other origin can
@@ -32,9 +33,11 @@
 // Runtime record: state/dashboard/server.json (schema fm-dashboard-server.v1:
 // pid, port, url, home, started_at), written once listening and removed on a
 // clean exit. Work requests sent from the page are kept in
-// state/dashboard/work.json (task id -> {at, note, request_id, note_id,
-// delivery, nudges, nudged_at}) so a reload still shows them. A task holds one
-// request at a time: until firstmate acknowledges it, another start replays it.
+// state/dashboard/work.json (task id, or "check:<wait id>" / "stop:<wait id>" ->
+// {verb, at, note, request_id, note_id, delivery, nudges, nudged_at}) so a reload
+// still shows them. A task holds one request per verb at a time: until firstmate
+// acknowledges it, another request replays it. A wait's latest request is shown
+// as `request` on its ask or waiting hold.
 //
 // Backlog rows carry the item's full title (read with `show --full` when the
 // list shortens it, minus the links tasks-axi prints after it), a headline and
@@ -82,6 +85,14 @@ const DELIVERY_TIMEOUT_MS = 20000;
 const ACTIONS = new Set(['answer', 'later', 'drop', 'wake']);
 // A nudge re-rings a start request at most this often.
 const NUDGE_GAP_MS = 60000;
+// What a work request asks firstmate to do. start, decide act on a backlog item;
+// check, stop act on a wait, and their records are keyed "<verb>:<wait id>".
+const VERBS = new Set(['start', 'decide', 'check', 'stop']);
+const WAIT_VERBS = ['check', 'stop'];
+const REQUEST_TEXT = {
+  start: 'work on this now', decide: 'make this a question now', check: 'check this wait now', stop: 'stop waiting',
+};
+const NUDGE_NAME = { start: 'start', decide: 'question', check: 'check', stop: 'stop' };
 const DONE_DAYS = 30;
 const DAY_MS = 86400000;
 const BACKLOG_TTL_MS = 30000;
@@ -371,11 +382,13 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       .map((l) => ({ label: String(l.label || l.url), url: String(l.url) }));
   }
 
+  const holdId = (key) => String(key || '').replace(/^\(main\)\//, '');
+
   function waitingHolds() {
     return viewCards()
       .filter((c) => c.state === 'waiting-on')
       .map((c) => ({
-        key: c.key, title: c.title, waiting_on: c.waiting_on, detail: c.reason, asked: c.asked, links: cardLinks(c),
+        id: holdId(c.key), key: c.key, title: c.title, waiting_on: c.waiting_on, detail: c.reason, asked: c.asked, links: cardLinks(c),
       }));
   }
 
@@ -435,7 +448,9 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       }
       const titles = new Map(rows.map((r) => [r.id, r.full]));
       const waitingOn = new Map(viewCards().filter((c) => c.state === 'waiting-on' && c.waiting_on)
-        .map((c) => [String(c.key || '').replace(/^\(main\)\//, ''), c.waiting_on]));
+        .map((c) => [holdId(c.key), c.waiting_on]));
+      const written = new Map(viewCards().filter((c) => Array.isArray(c.options) && c.options.length)
+        .map((c) => [holdId(c.key), c.options.length]));
       for (const r of rows) {
         const { full: title, truncated, body } = r;
         const { headline, summary, project } = splitNote(title);
@@ -469,6 +484,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           hold_until: r.hold_until || null,
           blocked_by: blockers,
           waiting_on: waiting,
+          question: r.hold_kind === 'captain' && written.has(r.id) ? { options: written.get(r.id) } : null,
           created: r.created || null,
           links,
         });
@@ -501,6 +517,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           hold_until: until,
           blocked_by: [],
           waiting_on: until ? { kind: 'date', until, text: c.reason || null } : { kind: 'captain', text: c.reason || null },
+          question: Array.isArray(c.options) && c.options.length ? { options: c.options.length } : null,
           created: c.asked || null,
           links: [...cardLinks(c).map((l) => ({ kind: 'url', ...l })), ...noteLinks('', c.reason).filter((l) => !l.url)],
         });
@@ -657,6 +674,25 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     return items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   }
 
+  // The newest check or stop request for one wait, from this wait's own lifetime.
+  // `checked` says whether a check led to a fresh read: true once checked_at moves
+  // past the request, null when the wait has no checked_at to compare.
+  function waitRequest(work, id, since, checkedAt) {
+    let best = null;
+    for (const verb of WAIT_VERBS) {
+      const rec = work[`${verb}:${id}`];
+      if (!rec || !rec.at || (since && rec.at < since)) continue;
+      if (!best || rec.at > best.at) best = { ...rec, verb };
+    }
+    if (!best) return null;
+    return {
+      ...best,
+      acknowledged: noteHandled(best.note_id),
+      reply: noteReply(best.note_id),
+      checked: best.verb === 'check' && checkedAt !== undefined ? Boolean(checkedAt) && checkedAt > best.at : null,
+    };
+  }
+
   function acknowledged(rec) {
     const id = rec.answer && rec.answer.note_id;
     if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) return false;
@@ -668,26 +704,27 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const startOfDay = new Date(t);
     startOfDay.setHours(0, 0, 0, 0);
     const all = listAsks(dirs.asks);
+    const work = readWork();
     const asks = all
       .filter((r) => r.status !== 'closed' || (r.closed_at && new Date(r.closed_at) >= startOfDay))
       .map((r) => ({
         ...r,
         awake: r.status === 'sleeping' && Boolean(r.until) && new Date(r.until) <= t,
         acknowledged: acknowledged(r),
+        ...(r.kind === 'wait' ? { request: waitRequest(work, r.id, r.created_at, r.checked_at) } : {}),
       }));
     refreshGithub();
     const backlog = readBacklog();
-    const work = readWork();
     const items = backlog.items.map((i) => {
       const w = work[i.id];
-      return w ? { ...i, work: { ...w, acknowledged: noteHandled(w.note_id), reply: noteReply(w.note_id) } } : i;
+      return w ? { ...i, work: { ...w, verb: w.verb || 'start', acknowledged: noteHandled(w.note_id), reply: noteReply(w.note_id) } } : i;
     });
     return {
       schema: 'fm-dashboard-state.v1',
       generated: t.toISOString(),
       answering: true,
       asks,
-      waiting_holds: waitingHolds(),
+      waiting_holds: waitingHolds().map((h) => ({ ...h, request: waitRequest(work, h.id, h.asked) })),
       backlog: { available: backlog.available, error: backlog.error, items },
       done: doneFeed(all, backlog),
       sources: { github: github.status, github_error: github.error, done_days: DONE_DAYS },
@@ -970,12 +1007,35 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       throw new HttpError(400, 'the request body is not JSON');
     }
     if (!body || typeof body !== 'object') throw new HttpError(400, 'the request body must be an object');
-    const task = String(body.task || '');
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(task)) throw new HttpError(400, 'task must be a backlog task id');
+    const verb = parseVerb(body.verb);
+    const task = parseTask(body.task, verb);
     const request = String(body.request || '');
     if (!/^[A-Za-z0-9]{6,40}$/.test(request)) throw new HttpError(400, 'request must be a short random id');
-    return { task, request, note: oneLine(body.note, 8000) };
+    return { task, request, verb, note: oneLine(body.note, 8000) };
   }
+
+  function parseVerb(raw) {
+    const verb = raw === undefined || raw === null ? 'start' : String(raw);
+    if (!VERBS.has(verb)) throw new HttpError(400, 'verb must be start, decide, check or stop');
+    return verb;
+  }
+
+  // A backlog item is named by its task id; a wait by its ask id (Q12) or, for a
+  // captain-view wait, the card's key (an owner-qualified key keeps its slash).
+  function parseTask(raw, verb) {
+    const task = String(raw || '');
+    if (WAIT_VERBS.includes(verb)) {
+      if (!/^[A-Za-z0-9(][A-Za-z0-9._()/-]{0,120}$/.test(task) || task.includes('..')) {
+        throw new HttpError(400, 'task must be a wait id');
+      }
+    } else if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(task)) {
+      throw new HttpError(400, 'task must be a backlog task id');
+    }
+    return task;
+  }
+
+  const recordKey = (verb, task) => (WAIT_VERBS.includes(verb) ? `${verb}:${task}` : task);
+  const requestToken = (text) => text.replace(/[^A-Za-z0-9._:-]/g, '_').slice(0, 64);
 
   // Runs bin/fm-inbox.sh with --json and returns its receipt and exit status;
   // anything but a receipt (exit 0, or 3 for saved-but-not-alerted) is a 502.
@@ -1009,39 +1069,79 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     });
   }
 
-  // POST /api/work {task, request, note?}
-  // Hands one queued item to firstmate as an inbox note, then records it. A
-  // task holds one request until firstmate acknowledges it, so a second start
-  // returns the open request (reused: true) instead of sending another note,
-  // and the page's request id makes a retried click replay rather than resend.
+  // POST /api/work {task, request, verb?, note?}
+  // Hands one request to firstmate as an inbox note, then records it. verb is
+  // start (the default; a queued item), decide (a captain-held item becomes a
+  // question), or check or stop (a wait). A task holds one request per verb
+  // until firstmate acknowledges it, so a second request returns the open one
+  // (reused: true) instead of sending another note, and the page's request id
+  // makes a retried click replay rather than resend.
   function work(w) {
-    const backlog = readBacklog(true);
-    if (!backlog.available) throw new HttpError(503, `the backlog cannot be read: ${backlog.error}`);
-    const item = backlog.items.find((i) => i.id === w.task);
-    if (!item) throw new HttpError(404, `${w.task} is not an open item in this backlog`);
-    const open = readWork()[w.task];
-    if (open && open.note_id && !noteHandled(open.note_id)) return { task: w.task, reused: true, ...open };
-    if (item.state !== 'queued') throw new HttpError(409, `${w.task} is ${item.state.replace('_', ' ')}, not queued`);
-    const requestId = `dash-work-${w.task}-${w.request}`;
-    const text = `Captain from the dashboard: work on this now [backlog ${w.task}] ${item.title}`
-      + ` | comment: ${w.note || '(none)'}`;
+    const verb = w.verb || 'start';
+    const onWait = WAIT_VERBS.includes(verb);
+    const target = onWait ? waitTarget(w.task) : backlogTarget(w.task, verb);
+    const key = recordKey(verb, target.id);
+    const open = readWork()[key];
+    if (onWait) target.check();
+    if (open && open.note_id && !noteHandled(open.note_id) && (open.verb || 'start') === verb) {
+      return { task: target.id, reused: true, ...open, verb };
+    }
+    if (!onWait) target.check();
+    const requestId = onWait ? `dash-work-${requestToken(key)}-${w.request}` : `dash-work-${w.task}-${w.request}`;
+    const text = `Captain from the dashboard: ${REQUEST_TEXT[verb]} [${target.ref}] ${target.title}`
+      + (onWait ? '' : ` | comment: ${w.note || '(none)'}`);
     const { receipt, status } = inbox(['note', '--request-id', requestId, '--json', '--', text]);
     const record = {
-      at: now().toISOString(), note: w.note || null, request_id: requestId, note_id: receipt.id,
+      verb, at: now().toISOString(), note: w.note || null, request_id: requestId, note_id: receipt.id,
       delivery: status === 3 ? 'saved' : 'announced', nudges: 0, nudged_at: null,
     };
-    writeWork(w.task, record);
-    return { task: w.task, text, reused: false, ...record };
+    writeWork(key, record);
+    return { task: target.id, text, reused: false, ...record };
   }
 
-  // POST /api/work/nudge {task}
-  // Reminds firstmate of a start request it has not acknowledged. A request
-  // that was saved but never alerted is announced; one already announced gets a
-  // short reminder note that names the same request, so the work still starts
-  // once. At most one nudge per NUDGE_GAP_MS.
-  function nudge(task) {
-    const rec = readWork()[task];
-    if (!rec || !rec.note_id) throw new HttpError(404, `there is no start request for ${task}`);
+  function backlogTarget(task, verb) {
+    const backlog = readBacklog(true);
+    if (!backlog.available) throw new HttpError(503, `the backlog cannot be read: ${backlog.error}`);
+    const item = backlog.items.find((i) => i.id === task);
+    if (!item) throw new HttpError(404, `${task} is not an open item in this backlog`);
+    const check = () => {
+      if (verb === 'start') {
+        if (item.state !== 'queued') throw new HttpError(409, `${task} is ${item.state.replace('_', ' ')}, not queued`);
+        return;
+      }
+      if (item.state !== 'held' || item.hold_kind !== 'captain') {
+        throw new HttpError(409, `${task} is not held for you, so there is no decision to make`);
+      }
+      const asked = listAsks(dirs.asks).find((r) => r.task === task && r.status !== 'closed');
+      if (asked) throw new HttpError(409, `${task} already has a question, ${asked.id}`);
+    };
+    return { id: task, ref: `backlog ${task}`, title: item.title, check };
+  }
+
+  function waitTarget(task) {
+    if (validId(task)) {
+      const rec = listAsks(dirs.asks).find((r) => r.id === task);
+      if (!rec) throw new HttpError(404, `${task} is not an ask`);
+      const check = () => {
+        if (rec.kind !== 'wait') throw new HttpError(409, `${task} is a question for you, not a wait`);
+        if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${task} is already ${rec.status}`);
+      };
+      return { id: task, ref: task, title: rec.title, check };
+    }
+    const hold = waitingHolds().find((h) => h.id === task || h.key === task);
+    if (!hold) throw new HttpError(404, `${task} is not a wait`);
+    return { id: hold.id, ref: `backlog ${hold.id}`, title: hold.title, check: () => {} };
+  }
+
+  // POST /api/work/nudge {task, verb?}
+  // Reminds firstmate of a request it has not acknowledged. A request that was
+  // saved but never alerted is announced; one already announced gets a short
+  // reminder note that names the same request, so it is still acted on once.
+  // At most one nudge per NUDGE_GAP_MS.
+  function nudge(task, verb = 'start') {
+    const key = recordKey(verb, task);
+    const rec = readWork()[key];
+    if (!rec || !rec.note_id || (rec.verb || 'start') !== verb) throw new HttpError(404, `there is no ${verb} request for ${task}`);
     if (noteHandled(rec.note_id)) throw new HttpError(409, `firstmate already has the request for ${task}`);
     const t = now();
     if (rec.nudged_at && t - new Date(rec.nudged_at) < NUDGE_GAP_MS) {
@@ -1051,13 +1151,14 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     let how = 'announced';
     if (announced.receipt.outcome !== 'created') {
       const n = (rec.nudges || 0) + 1;
-      const text = `Captain from the dashboard: reminder, still waiting on the start request for [backlog ${task}]`
+      const ref = WAIT_VERBS.includes(verb) ? task : `backlog ${task}`;
+      const text = `Captain from the dashboard: reminder, still waiting on the ${NUDGE_NAME[verb]} request for [${ref}]`
         + ` (inbox note ${rec.note_id}). It is the same request, not a new one.`;
-      const sent = inbox(['note', '--request-id', `dash-nudge-${task}-${rec.note_id}-${n}`, '--json', '--', text]);
+      const sent = inbox(['note', '--request-id', `dash-nudge-${requestToken(key)}-${rec.note_id}-${n}`, '--json', '--', text]);
       how = sent.status === 3 ? 'saved' : 'reminded';
     }
-    const record = { ...rec, nudges: (rec.nudges || 0) + 1, nudged_at: t.toISOString() };
-    writeWork(task, record);
+    const record = { ...rec, verb, nudges: (rec.nudges || 0) + 1, nudged_at: t.toISOString() };
+    writeWork(key, record);
     return { task, how, ...record };
   }
 
@@ -1188,9 +1289,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       } catch {
         throw new HttpError(400, 'the request body is not JSON');
       }
-      const task = String((body && body.task) || '');
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(task)) throw new HttpError(400, 'task must be a backlog task id');
-      const sent = nudge(task);
+      const verb = parseVerb(body && body.verb);
+      const sent = nudge(parseTask(body && body.task, verb), verb);
       refresh();
       return sendJson(res, 200, { ok: true, work: sent });
     }
