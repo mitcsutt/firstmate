@@ -11,7 +11,8 @@
 #              version, is moved to backups/ first), inserts the `firstmate` block at the end of
 #              --parent (default sidebar-lists) in layouts/<--layout>.json (default desk), and binds
 #              cmd-u to firstmate.toggle in keys.json unless that key is already bound to something
-#              else. --root sets the firstmate checkout the block reads (default: this repo).
+#              else. --root sets the firstmate checkout the block reads (default: this repo); an
+#              existing firstmate block keeps its other props and only has its root set to it.
 #   update     replaces the installed mod files with the repo's, keeping the layout and keys as is.
 #   uninstall  removes the block and the key, then moves mods/firstmate to backups/.
 # Every file changed is copied to backups/<date>-firstmate-sidebar-<time>/ first. Herdr itself is
@@ -89,7 +90,12 @@ case "$cmd" in
       [ -z "$bound" ] || [ "$bound" = firstmate.toggle ] || die "cmd-u is already bound to $bound in $KEYS; nothing changed"
     fi
     copy_mod
-    if ! has_block; then
+    if has_block; then
+      # shellcheck disable=SC2016
+      rewrite "$LAYOUT_FILE" "layout-$layout.json" --arg root "$root" \
+        'walk(if type == "object" and .id == "firstmate" and (.content | type) == "object" then .content.props.root = $root else . end)' \
+        && echo "set the firstmate block root in layouts/$layout.json (root: $root)"
+    else
       block="$(jq -c --arg root "$root" '.[0].insert | .content.props.root = $root' <<<"$(jq -c --arg l desk '.layouts[$l]' "$MOD_SRC/wiring.json")")"
       # shellcheck disable=SC2016
       rewrite "$LAYOUT_FILE" "layout-$layout.json" --arg p "$parent" --argjson b "$block" \

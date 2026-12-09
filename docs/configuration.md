@@ -235,6 +235,7 @@ The terminal stays a full answering channel alongside the page.
 | `config/dashboard-port` | The local port, default 4390; `FM_DASHBOARD_PORT` overrides it. |
 | `config/dashboard-alerts` | `off` silences the desktop alert for each new question. |
 | `config/dashboard-github` | `off` stops the Done tab reading your merged PRs from GitHub (`gh`); `FM_DASHBOARD_GITHUB` overrides it. |
+| `config/dashboard-internal-host` | One bare hostname, such as `tools.example.com`; the page labels links to that host "internal page". Absent or empty means no such label. |
 
 `bin/fm-dashboard.sh --help` owns the commands, and `bin/fm-dashboard.mjs` owns the page's HTTP surface.
 

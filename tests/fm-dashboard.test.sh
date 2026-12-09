@@ -1054,6 +1054,32 @@ test_surface_switch_starts_and_stops_the_server() {
   pass "the surface switch starts and stops the server"
 }
 
+test_internal_host_label_follows_the_private_config() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home internalhost)
+  ask "$home" add --title "Read the pages" --option Ship \
+    --context "See https://tools.example.com/page and https://other.example.org/page for details." >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  assert_equals "" "$(curl -s "${url}api/state" | jq -r '.sources.internal_host')" "unset means no internal host"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-inthost-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_eval "[...document.querySelectorAll('a[target=_blank]')].map((a) => a.textContent).join('|')")
+  assert_contains "$out" "tools.example.com" "unset: the host shows as itself"
+  assert_not_contains "$out" "internal page" "unset: no internal page label"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  printf 'Tools.Example.com\n' > "$home/config/dashboard-internal-host"
+  wait_for state_has "$url" '"internal_host":"tools.example.com"' || fail "the state carries the configured host"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page reopens"; }
+  sleep 1
+  out=$(page_eval "[...document.querySelectorAll('a[target=_blank]')].map((a) => a.textContent).join('|')")
+  assert_contains "$out" "internal page" "set: the matching host is labelled"
+  assert_contains "$out" "other.example.org" "set: a non-matching host keeps its name"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the internal page label follows config/dashboard-internal-host"
+}
+
 fm_test_run \
   test_lifecycle_start_status_url_stop \
   test_state_api_serves_records_holds_and_refuses_foreign_hosts \
@@ -1082,4 +1108,5 @@ fm_test_run \
   test_page_shows_plain_fields_close_and_no_project \
   test_done_feed_hides_tests_and_repeats_and_links_finished_items \
   test_files_the_page_shows_open_without_an_ask \
-  test_surface_switch_starts_and_stops_the_server
+  test_surface_switch_starts_and_stops_the_server \
+  test_internal_host_label_follows_the_private_config
