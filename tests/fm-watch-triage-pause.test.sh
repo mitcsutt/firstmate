@@ -1276,9 +1276,9 @@ test_afk_one_shot_never_hands_off_captain_held_under_away_record() {
 }
 
 # --- declared waits are condition-aware: `until <UTC ISO 8601>` --------------
-# A paused: line naming when the wait clears is rechecked at that time when it
-# falls within the flat cadence, but a distant or mistyped time cannot extend
-# the cadence, and a time that has passed is rechecked at once.
+# A paused: line naming when the wait clears is not rechecked before that time
+# while it lies inside the horizon, a distant or mistyped time keeps the
+# cadence, and a time that has passed is rechecked at once.
 paused_until_fixture() {  # <name> <until-epoch> <status-age-secs>
   local name=$1 until=$2 age=$3 dir state statusf window key back
   dir=$(make_case "$name"); state="$dir/state"
@@ -1325,6 +1325,38 @@ test_paused_until_near_future_is_quiet_before_the_cadence() {
     || fail "the absorb did not cite the declared time in the triage log"
   reap "$UNTIL_PID"
   pass "a declared wait naming a near-future until time stays quiet until that time"
+}
+
+test_paused_until_within_horizon_is_quiet_past_the_cadence() {
+  local dir state
+  dir=$(paused_until_fixture until-within-horizon "$(( $(date +%s) + 3600 ))" 300); state="$dir/state"
+  until_watch "$dir" 240
+  if ! wait_poll_cycle "$state" "$UNTIL_PID" || ! wait_poll_cycle "$state" "$UNTIL_PID"; then
+    reap "$UNTIL_PID"; fail "a declared wait with an until time inside the horizon was rechecked on the cadence: $(cat "$dir/watch.out")"
+  fi
+  [ ! -s "$state/.wake-queue" ] || fail "a declared wait with an until time inside the horizon was queued for a recheck"
+  grep -F 'declared time not reached' "$state/.watch-triage.log" >/dev/null \
+    || fail "the absorb did not cite the declared time in the triage log"
+  reap "$UNTIL_PID"
+  pass "a declared wait whose until time lies inside the horizon stays quiet past the recheck cadence"
+}
+
+test_paused_until_status_change_rearms_the_due_recheck() {
+  local dir state statusf
+  dir=$(paused_until_fixture until-rearm "$(( $(date +%s) - 30 ))" 60); state="$dir/state"
+  statusf="$state/until.status"
+  until_watch "$dir" 999
+  wait_for_exit "$UNTIL_PID" 100 || { reap "$UNTIL_PID"; fail "the first due recheck did not fire"; }
+  ack_stopped_cycle "$state" || fail "could not acknowledge the first due recheck"
+  printf 'paused: second reset, until %s\n' "$(iso_utc_at "$(( $(date +%s) - 10 ))")" >> "$statusf"
+  printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-until_status"
+  : > "$dir/watch.out"
+  until_watch "$dir" 999
+  wait_for_exit "$UNTIL_PID" 100 \
+    || { reap "$UNTIL_PID"; fail "a new paused declaration did not re-arm the due recheck: $(cat "$dir/watch.out")"; }
+  grep -F 'declared clearing time has passed' "$dir/watch.out" >/dev/null \
+    || fail "the re-armed recheck gave the wrong reason: $(cat "$dir/watch.out")"
+  pass "a status change re-arms the one due recheck of a declared wait"
 }
 
 test_paused_until_wrong_year_is_bounded_by_the_cadence() {
@@ -2100,6 +2132,8 @@ fm_test_run \
   test_afk_one_shot_never_hands_off_captain_held_under_away_record \
   test_captain_held_rechecked_under_a_quiet_record \
   test_paused_until_near_future_is_quiet_before_the_cadence \
+  test_paused_until_within_horizon_is_quiet_past_the_cadence \
+  test_paused_until_status_change_rearms_the_due_recheck \
   test_paused_until_wrong_year_is_bounded_by_the_cadence \
   test_paused_until_that_passed_is_rechecked_before_the_cadence \
   test_pause_ceiling_dated_overdue_pause_opens_one_decision \

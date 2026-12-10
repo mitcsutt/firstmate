@@ -115,13 +115,18 @@ FM_CLASSIFY_PAUSED_VERB_DEFAULT='paused'
 # default: a declared wait is by definition expected to clear on its own, so a
 # recheck is a backstop, not progress, and an hourly one only produced nagging
 # (the 2026-09-07 away-window audit). A worker that knows when its wait clears
-# names it with `until` (status_paused_until below) and is rechecked at that
-# time or this cadence bound, whichever comes first. Both consumers read
+# names it with `until` (status_paused_until below) and is not rechecked before
+# that time while it lies within FM_PAUSE_UNTIL_HORIZON_SECS; a time beyond that
+# horizon keeps this cadence as its backstop. Both consumers read
 # FM_PAUSE_RESURFACE_SECS with this default so
 # the cadence has one owner. An item held for the captain is not rechecked at all
 # while the away-posture record exists (bin/fm-watch.sh owns that rule).
 # shellcheck disable=SC2034 # Read by the watcher and daemon (fm-watch.sh, fm-supervise-daemon.sh), not this lib.
 FM_PAUSE_RESURFACE_SECS_DEFAULT=14400
+# How far ahead a declared `until` time is trusted to silence a pause's recheck
+# entirely (status_paused_until_holds). Seven days covers weekly quota resets; a
+# time further out, such as a wrong-year typo, keeps the cadence backstop.
+FM_PAUSE_UNTIL_HORIZON_SECS_DEFAULT=604800
 # Maximum age for an undated pause before stale handling asks for a decision.
 FM_PAUSE_UNDATED_MAX_SECS_DEFAULT=86400
 
@@ -490,6 +495,16 @@ status_paused_until() {  # <status-line> -> epoch on stdout
     | head -1)
   [ -n "$token" ] || return 1
   fm_utc_iso_to_epoch "$token"
+}
+
+# 0 when <status-line> is a pause whose declared until time is still ahead of
+# <now-epoch> and within FM_PAUSE_UNTIL_HORIZON_SECS: stale handling stays quiet
+# until that time whatever the recheck cadence, and a status append re-arms it.
+status_paused_until_holds() {  # <status-line> <now-epoch>
+  local until horizon=${FM_PAUSE_UNTIL_HORIZON_SECS:-$FM_PAUSE_UNTIL_HORIZON_SECS_DEFAULT}
+  case "$horizon" in ''|*[!0-9]*) horizon=$FM_PAUSE_UNTIL_HORIZON_SECS_DEFAULT ;; esac
+  until=$(status_paused_until "$1") || return 1
+  [ "$2" -lt "$until" ] && [ "$(( until - $2 ))" -le "$horizon" ]
 }
 
 # --- optional event emission time -------------------------------------------

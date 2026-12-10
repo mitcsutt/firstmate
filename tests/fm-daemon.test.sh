@@ -1768,7 +1768,7 @@ test_housekeeping_overdue_pause_preserves_prior_actionable_event() {
 }
 
 test_housekeeping_declared_time_controls_pause_recheck() {
-  local dir state fakebin task win pane key now future distant past escalations
+  local dir state fakebin task win pane key now future horizon distant past escalations
   dir=$(make_supercase pause-until-cadence)
   state="$dir/state"; fakebin="$dir/fakebin"
   task='held-until'; win="sess:fm-$task"; pane="$dir/pane.txt"
@@ -1778,10 +1778,12 @@ test_housekeeping_declared_time_controls_pause_recheck() {
   now=$(date +%s)
   if [ "$(uname)" = Darwin ]; then
     future=$(date -u -r "$((now + 120))" +%Y-%m-%dT%H:%M:%SZ)
+    horizon=$(date -u -r "$((now + 3600))" +%Y-%m-%dT%H:%M:%SZ)
     distant=$(date -u -r "$((now + 31536000))" +%Y-%m-%dT%H:%M:%SZ)
     past=$(date -u -r "$((now - 120))" +%Y-%m-%dT%H:%M:%SZ)
   else
     future=$(date -u -d "@$((now + 120))" +%Y-%m-%dT%H:%M:%SZ)
+    horizon=$(date -u -d "@$((now + 3600))" +%Y-%m-%dT%H:%M:%SZ)
     distant=$(date -u -d "@$((now + 31536000))" +%Y-%m-%dT%H:%M:%SZ)
     past=$(date -u -d "@$((now - 120))" +%Y-%m-%dT%H:%M:%SZ)
   fi
@@ -1791,6 +1793,13 @@ test_housekeeping_declared_time_controls_pause_recheck() {
     FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=240 housekeeping "$state"
   [ ! -s "$state/.subsuper-escalations" ] \
     || fail "a near-future declared time was rechecked before that time"
+
+  printf 'paused: waiting for release until %s\n' "$horizon" > "$state/$task.status"
+  echo $((now - 300)) > "$state/.subsuper-paused-$key"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$win" FM_FAKE_TMUX_CAPTURE="$pane" \
+    FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=240 housekeeping "$state"
+  [ ! -s "$state/.subsuper-escalations" ] \
+    || fail "a declared time inside the horizon was rechecked on the cadence before that time"
 
   printf 'paused: waiting for release until %s\n' "$distant" > "$state/$task.status"
   echo $((now - 300)) > "$state/.subsuper-paused-$key"
@@ -1813,7 +1822,7 @@ test_housekeeping_declared_time_controls_pause_recheck() {
     FM_STATE_OVERRIDE="$state" FM_PAUSE_RESURFACE_SECS=240 housekeeping "$state"
   escalations=$(wc -l < "$state/.subsuper-escalations" | tr -d ' ')
   [ "$escalations" -eq 2 ] || fail "a reached declared time bypassed the reset pause cadence"
-  pass "housekeeping bounds a distant declared time, defers to a near one, and rechecks a passed one at once"
+  pass "housekeeping bounds a distant declared time, defers to one inside the horizon, and rechecks a passed one at once"
 }
 
 # A pane still idle but whose status is no longer a pause (the crew changed state
