@@ -37,6 +37,10 @@
 # re-checks every condition after a short bounded wait instead of refusing;
 # once that bound is spent it reports mergeability still pending rather than
 # unmergeable, with the same nonzero exit as any other refusal.
+# The pull request base must also equal the repository's default branch, read
+# live from the forge; a stack or feature base, or a default that cannot be
+# read, refuses with both names and no flag waives it, because a merge into
+# a non-default base lands the work somewhere the captain did not ask for.
 # A required check that never reported is absent from the checks
 # list rather than red, so github_read_required_contexts (bin/fm-pr-lib.sh) reads the
 # required set from classic branch protection and active rulesets. Check-run
@@ -761,6 +765,7 @@ gitlab_verify_mergeable() {
   local total=0 named=0 refusals=''
   local state='' detail='' conflicts='' discussions=''
   local live_head='' pipeline_sha='' pipeline_status='' pipeline_absent='' async_configured=''
+  local base='' default_branch='' base_refusal=''
 
   # GITLAB_HOST is set to the same host the project URL already carries, so the
   # instance is taken from the parsed URL by both signals and never from the
@@ -784,7 +789,8 @@ gitlab_verify_mergeable() {
         "pipeline_sha=" + ((.head_pipeline.sha // "") | tostring),
         "pipeline_status=" + ((.head_pipeline.status // "") | tostring),
         "pipeline_absent=" + (if has("head_pipeline") and .head_pipeline == null then "true" else "false" end),
-        "async_configured=" + (if .merge_when_pipeline_succeeds == true or (.merge_after != null) then "true" else "false" end)
+        "async_configured=" + (if .merge_when_pipeline_succeeds == true or (.merge_after != null) then "true" else "false" end),
+        "base=" + ((.target_branch // "") | tostring)
       else
         error("merge request payload is not an object")
       end' 2>/dev/null); then
@@ -803,6 +809,7 @@ gitlab_verify_mergeable() {
       pipeline_status=*) pipeline_status=${line#pipeline_status=} ;;
       pipeline_absent=*) pipeline_absent=${line#pipeline_absent=} ;;
       async_configured=*) async_configured=${line#async_configured=} ;;
+      base=*) base=${line#base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
@@ -812,7 +819,7 @@ FIELDS
   # Every field named exactly once and no unnamed line: a value carrying a
   # newline would split into a line no name matches, so it is refused here
   # rather than silently truncated into a value a check could accept.
-  if [ "$named" -ne 9 ] || [ "$total" -ne 9 ]; then
+  if [ "$named" -ne 10 ] || [ "$total" -ne 10 ]; then
     echo "error: could not read the GitLab merge request state before merging" >&2
     return 1
   fi
@@ -854,6 +861,11 @@ FIELDS
 "
   fi
 
+  default_branch=$(gitlab_read_default_branch) || default_branch=
+  base_refusal=$(base_branch_refusal "$base" "$default_branch")
+  [ -z "$base_refusal" ] || refusals="$refusals$base_refusal
+"
+
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
     refusals="$refusals$FM_PR_EXPECTED_HEAD_REFUSAL
@@ -891,6 +903,7 @@ forgejo_verify_mergeable() {
   local pr_json status_json fields line
   local total=0 named=0 refusals=''
   local state='' mergeable='' draft='' live_head='' ci_state='' page_state='' page_count='' page=1
+  local base='' default_branch='' base_refusal=''
 
   if ! pr_json=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" \
       "/repos/{owner}/{repo}/pulls/$PR_NUMBER" 2>/dev/null) || [ -z "$pr_json" ]; then
@@ -902,7 +915,8 @@ forgejo_verify_mergeable() {
         "state=" + ((.state // "") | tostring),
         "mergeable=" + (.mergeable | tostring),
         "draft=" + (.draft | tostring),
-        "head=" + ((.head.sha // "") | tostring)
+        "head=" + ((.head.sha // "") | tostring),
+        "base=" + ((.base.ref // "") | tostring)
       else
         error("pull request payload is not an object")
       end' 2>/dev/null); then
@@ -916,13 +930,14 @@ forgejo_verify_mergeable() {
       mergeable=*) mergeable=${line#mergeable=} ;;
       draft=*) draft=${line#draft=} ;;
       head=*) live_head=${line#head=} ;;
+      base=*) base=${line#base=} ;;
       *) continue ;;
     esac
     named=$((named + 1))
   done <<FIELDS
 $fields
 FIELDS
-  if [ "$named" -ne 4 ] || [ "$total" -ne 4 ]; then
+  if [ "$named" -ne 5 ] || [ "$total" -ne 5 ]; then
     echo "error: could not read the Forgejo pull request state before merging" >&2
     return 1
   fi
@@ -995,6 +1010,10 @@ FIELDS
   [ "$ci_state" = success ] \
     || refusals="$refusals  - the combined commit status is \"$ci_state\", not success
 "
+  default_branch=$(forgejo_read_default_branch) || default_branch=
+  base_refusal=$(base_branch_refusal "$base" "$default_branch")
+  [ -z "$base_refusal" ] || refusals="$refusals$base_refusal
+"
 
   note_expected_head "$live_head"
   if [ -n "$FM_PR_EXPECTED_HEAD_REFUSAL" ]; then
@@ -1057,6 +1076,42 @@ forgejo_default_merge_style() {
   esac
 }
 
+# The pre-merge refusal line when a pull request base is not the repository's
+# default branch, shared by every forge. Prints nothing when they match. An
+# empty default means it could not be read, which refuses rather than passes.
+# Args: base default
+base_branch_refusal() {
+  if [ -z "$2" ]; then
+    printf '  - the repository default branch could not be read, so the base branch "%s" cannot be checked against it\n' "$1"
+  elif [ "$1" != "$2" ]; then
+    printf '  - base branch is "%s", not the repository default branch "%s"; retarget it to "%s" or merge it into its base outside this script\n' "$1" "$2" "$2"
+  fi
+}
+
+# The repository's default branch name, read live; fails when it cannot be read.
+github_read_default_branch() {
+  local name
+  name=$(gh api "repos/$PR_OWNER/$PR_REPO" --jq '.default_branch // empty' 2>/dev/null) || return 1
+  [ -n "$name" ] || return 1
+  printf '%s' "$name"
+}
+
+gitlab_read_default_branch() {
+  local name
+  name=$(GITLAB_HOST="$FM_PR_HOST" glab api "projects/$(github_urlencode_path_segment "$PR_PATH")" 2>/dev/null \
+    | jq -r '.default_branch // empty' 2>/dev/null) || return 1
+  [ -n "$name" ] || return 1
+  printf '%s' "$name"
+}
+
+forgejo_read_default_branch() {
+  local name
+  name=$(tea api --login "$FORGEJO_LOGIN" --repo "$PR_OWNER/$PR_REPO" "/repos/{owner}/{repo}" 2>/dev/null \
+    | jq -r '.default_branch // empty' 2>/dev/null) || return 1
+  [ -n "$name" ] || return 1
+  printf '%s' "$name"
+}
+
 # Pre-merge conditions from a live PR view, base requirements, and head producers.
 # Sets FM_PR_MERGE_HEAD to the verified head on success. Returns 3, rather than
 # the usual 1, when mergeable=UNKNOWN is the only failing condition, so the
@@ -1064,7 +1119,7 @@ forgejo_default_merge_style() {
 github_verify_mergeable() {
   local json fields line red failed name covered missing unreported producers pending
   local total=0 named=0 refusals='' mergeable_refusal=''
-  local state='' draft='' mergeable='' merge_state='' live_head='' base=''
+  local state='' draft='' mergeable='' merge_state='' live_head='' base='' default_branch='' base_refusal=''
   FM_PR_GITHUB_BEHIND=false
   FM_PR_GITHUB_CHECKS_PENDING=false
   FM_PR_GITHUB_CHECKS_FAILED=false
@@ -1159,6 +1214,14 @@ EOF
   if [ "$merge_state" = DIRTY ]; then
     FM_PR_GITHUB_OTHER_REFUSAL=true
     refusals="$refusals  - mergeStateStatus is DIRTY (conflicts)
+"
+  fi
+
+  default_branch=$(github_read_default_branch) || default_branch=
+  base_refusal=$(base_branch_refusal "$base" "$default_branch")
+  if [ -n "$base_refusal" ]; then
+    FM_PR_GITHUB_OTHER_REFUSAL=true
+    refusals="$refusals$base_refusal
 "
   fi
 

@@ -291,6 +291,13 @@ case "${1:-} ${2:-}" in
     exit 0
     ;;
   api\ *)
+    # The repository read that names its default branch.
+    if [[ "${2:-}" =~ ^repos/[^/]+/[^/]+$ ]]; then
+      view_dir=$(dirname "$FM_TEST_GH_VIEW_JSON")
+      [ ! -e "$view_dir/github-default-branch-fails" ] || exit 1
+      cat "$view_dir/github-default-branch" 2>/dev/null || printf 'main\n'
+      exit 0
+    fi
     # The required-check reads: the branch itself, and its rules read without
     # the merge-queue filter the queue reader below applies.
     case " $* " in
@@ -430,6 +437,11 @@ case "${1:-} ${2:-}" in
     fi
     exit 0
     ;;
+  "api projects"*|"api "*)
+    [ ! -e "$case_dir/glab-default-branch-fails" ] || exit 1
+    printf '{"default_branch":"%s"}\n' "$(cat "$case_dir/glab-default-branch" 2>/dev/null || echo main)"
+    exit 0
+    ;;
   "mr merge")
     if [ -f "$case_dir/glab-server-head" ]; then
       sha=
@@ -464,7 +476,7 @@ write_mr_json() {
   local file=$1 kv key value
   local state=opened detail=mergeable conflicts=false discussions=true
   local head=$MR_HEAD pipeline_sha=$MR_HEAD pipeline_status=success pipeline=present
-  local merge_when_pipeline_succeeds=false merge_after=null
+  local merge_when_pipeline_succeeds=false merge_after=null target=main
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -480,6 +492,7 @@ write_mr_json() {
       pipeline) pipeline=$value ;;
       merge_when_pipeline_succeeds) merge_when_pipeline_succeeds=$value ;;
       merge_after) merge_after=$value ;;
+      target_branch) target=$value ;;
       *) fail "write_mr_json: unknown field '$key'" ;;
     esac
   done
@@ -490,8 +503,8 @@ write_mr_json() {
     "$state" "$detail" "$conflicts" > "$file"
   printf '"blocking_discussions_resolved":%s,"sha":"%s","head_pipeline":%s,' \
     "$discussions" "$head" "$pipeline" >> "$file"
-  printf '"merge_when_pipeline_succeeds":%s,"merge_after":%s}\n' \
-    "$merge_when_pipeline_succeeds" "$merge_after" >> "$file"
+  printf '"merge_when_pipeline_succeeds":%s,"merge_after":%s,"target_branch":"%s"}\n' \
+    "$merge_when_pipeline_succeeds" "$merge_after" "$target" >> "$file"
 }
 
 # tea mock recording every invocation, so a test can prove the login and
@@ -558,11 +571,10 @@ case "$endpoint" in
     ;;
   "/repos/{owner}/{repo}")
     [ ! -e "$log_dir/tea-repo-fails" ] || exit 1
-    if [ -e "$log_dir/tea-repo.json" ]; then
-      cat "$log_dir/tea-repo.json"
-    else
-      printf '{"default_merge_style":"merge"}\n'
-    fi
+    repo_json='{"default_merge_style":"merge"}'
+    [ ! -e "$log_dir/tea-repo.json" ] || repo_json=$(cat "$log_dir/tea-repo.json")
+    printf '%s' "$repo_json" | jq -c --arg b "$(cat "$log_dir/tea-default-branch" 2>/dev/null || echo main)" \
+      '.default_branch //= $b'
     ;;
   */merge)
     if [ -e "$log_dir/tea-merge-fails" ]; then
@@ -608,7 +620,7 @@ SH
 # with named fields overridden so one case drives exactly one condition.
 write_forgejo_pr_json() {
   local file=$1 kv key value
-  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD
+  local state=open mergeable=true merged=false draft=false head=$FJ_HEAD base=main
   shift
   for kv in "$@"; do
     key=${kv%%=*}
@@ -619,11 +631,12 @@ write_forgejo_pr_json() {
       merged) merged=$value ;;
       draft) draft=$value ;;
       head) head=$value ;;
+      base) base=$value ;;
       *) fail "write_forgejo_pr_json: unknown field '$key'" ;;
     esac
   done
-  printf '{"state":"%s","mergeable":%s,"merged":%s,"draft":%s,"head":{"sha":"%s"}}\n' \
-    "$state" "$mergeable" "$merged" "$draft" "$head" > "$file"
+  printf '{"state":"%s","mergeable":%s,"merged":%s,"draft":%s,"head":{"sha":"%s"},"base":{"ref":"%s"}}\n' \
+    "$state" "$mergeable" "$merged" "$draft" "$head" "$base" > "$file"
 }
 
 # write_forgejo_status_json <file> [state=<value>] [total_count=<n>]
@@ -5791,3 +5804,83 @@ test_squash_summary_falls_back_to_repository_default
 test_squash_summary_caller_commit_text_wins
 test_squash_summary_leaves_gitlab_and_forgejo_untouched
 test_squash_summary_ignores_headings_inside_code_fences
+
+test_base_branch_must_be_default() {
+  local case_dir rc head=dededededededededededededededededededede
+
+  case_dir=$(make_case base-default-github)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/301 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "base-default-github: a base equal to the default branch should merge: $(cat "$case_dir/stderr")"
+  assert_logged_gh_merge "$case_dir" 301 example/repo --squash
+
+  case_dir=$(make_case base-stack-github)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  jq -c '.baseRefName = "stack-branch"' "$case_dir/github-view.json" > "$case_dir/github-view.tmp"
+  mv "$case_dir/github-view.tmp" "$case_dir/github-view.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/302 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "base-stack-github: a non-default base must refuse"
+  assert_grep 'base branch is "stack-branch", not the repository default branch "main"' "$case_dir/stderr" \
+    "base-stack-github: the refusal must name both branches"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "base-stack-github: gh pr merge ran on a non-default base"
+
+  case_dir=$(make_case base-stack-github-override)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  jq -c '.baseRefName = "stack-branch"' "$case_dir/github-view.json" > "$case_dir/github-view.tmp"
+  mv "$case_dir/github-view.tmp" "$case_dir/github-view.json"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/303 --attended-override \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "base-stack-github-override: --attended-override must not skip the base check"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "base-stack-github-override: gh pr merge ran on a non-default base"
+
+  case_dir=$(make_case base-default-unreadable-github)
+  mkdir -p "$case_dir/wt"
+  add_gh_mocks "$case_dir" "$head"
+  : > "$case_dir/github-default-branch-fails"
+  set +e
+  run_pr_merge "$case_dir" task-x1 https://github.com/example/repo/pull/304 \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "base-default-unreadable-github: an unreadable default branch must refuse"
+  assert_grep 'default branch could not be read' "$case_dir/stderr" \
+    "base-default-unreadable-github: the unreadable refusal was skipped"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "base-default-unreadable-github: gh pr merge ran"
+
+  case_dir=$(make_gitlab_case base-stack-gitlab target_branch=stack-branch)
+  set +e
+  run_pr_merge "$case_dir" task-x1 "$MR_URL" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "base-stack-gitlab: a non-default target branch must refuse"
+  assert_grep 'base branch is "stack-branch", not the repository default branch "main"' "$case_dir/stderr" \
+    "base-stack-gitlab: the refusal must name both branches"
+  [ -z "$(glab_merge_line "$case_dir/glab.log")" ] || fail "base-stack-gitlab: glab mr merge ran"
+
+  case_dir=$(make_forgejo_case base-stack-forgejo base=stack-branch)
+  set +e
+  run_pr_merge "$case_dir" task-x1 "https://$FJ_HOST/$FJ_OWNER/$FJ_REPO/pulls/7" \
+    > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "base-stack-forgejo: a non-default base must refuse"
+  assert_grep 'base branch is "stack-branch", not the repository default branch "main"' "$case_dir/stderr" \
+    "base-stack-forgejo: the refusal must name both branches"
+  pass "fm-pr-merge refuses a base that is not the repository default branch on GitHub, GitLab, and Forgejo, and merges when they match"
+}
+
+test_base_branch_must_be_default

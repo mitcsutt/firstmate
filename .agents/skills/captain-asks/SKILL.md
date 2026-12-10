@@ -78,7 +78,7 @@ What each button means:
 | Button | You do |
 | --- | --- |
 | `Make it live`, `Make all N live` | Mark each draft PR ready on GitHub in merge order, waiting for every earlier PR first, and let a PR that is failing checks go live once they pass. This never merges: with merge authority off, file a `prready` sign-off once it is green. |
-| `Merge it` | The captain's explicit word to merge that PR, so merge it through `bin/fm-pr-merge.sh`. |
+| `Merge it` | The captain's explicit word to merge that PR, so merge it through `bin/fm-pr-merge.sh`, which refuses a PR whose base is not the repository's default branch. |
 | `Approve: build it`, `Go with this design` | Release the held item and dispatch, or promote the scout, under the normal delivery mode. |
 | `Land it on main` | The captain's explicit word to land that local-only branch, so use `bin/fm-merge-local.sh`. Nothing is pushed. |
 | A hold button (`Looks good, keep in draft` and its kin) | Record the sign-off and change nothing. The ask sleeps with no wake time, and the page offers the go button from "On hold". |
