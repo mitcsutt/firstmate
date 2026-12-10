@@ -222,6 +222,13 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-supervisor-target-lib.sh"
 # shellcheck source=bin/fm-warm-compact-lib.sh
 . "$SCRIPT_DIR/fm-warm-compact-lib.sh"
+# shellcheck source=bin/fm-branch-dispatch-lib.sh
+. "$SCRIPT_DIR/fm-branch-dispatch-lib.sh"
+
+BRANCH_DISPATCH_ERR="$STATE/.supervision-host-dispatch-err"
+branch_dispatch() {  # <args...>, stdin passes through
+  (umask 077; fm_branch_dispatch "$SCRIPT_DIR/fm-branch-dispatch.mjs" "$BRANCH_DISPATCH_ERR" "$@")
+}
 
 FIRST_ARM_RESTART=0
 case "${1:-}" in
@@ -1087,8 +1094,8 @@ handle_wake() {  # <reason-lines>
   else
     set --
     case "$first" in heartbeat*) set -- --heartbeat ;; esac
-    if ! scope=$(node "$SCRIPT_DIR/fm-branch-dispatch.mjs" scope "$@" --afk 2>/dev/null); then
-      HANDLE_WHY="branch eligibility could not be computed"
+    if ! scope=$(branch_dispatch scope "$@" --afk </dev/null); then
+      HANDLE_WHY="branch eligibility could not be computed: $(fm_branch_dispatch_why "$BRANCH_DISPATCH_ERR")"
       return 1
     fi
   fi
@@ -1165,7 +1172,7 @@ handle_wake() {  # <reason-lines>
   rm -f "$WAKE_FILE"
   rc=0
   printf '%s\n' "$reason" \
-    | (umask 077; exec node "$SCRIPT_DIR/fm-branch-dispatch.mjs" wake-prompt "$@" > "$WAKE_FILE" 2>/dev/null) || rc=$?
+    | (umask 077; branch_dispatch wake-prompt "$@" > "$WAKE_FILE") || rc=$?
   if [ "$rc" -ne 0 ]; then
     [ -z "$readback" ] || rm -f "$readback"
     rm -f "$TURN_FILE" "$mirror"
@@ -1269,8 +1276,8 @@ attended_acceptor() {  # <first-reason-line>
     ATTENDED_WHY="the main session could not be identified"
   elif health_cooling; then
     ATTENDED_WHY="the supervision session is cooling down after engine errors"
-  elif ! offer=$(printf '%s\n' "$1" | node "$SCRIPT_DIR/fm-branch-dispatch.mjs" offer 2>/dev/null); then
-    ATTENDED_WHY="branch eligibility could not be computed"
+  elif ! offer=$(printf '%s\n' "$1" | branch_dispatch offer); then
+    ATTENDED_WHY="branch eligibility could not be computed: $(fm_branch_dispatch_why "$BRANCH_DISPATCH_ERR")"
   elif [ "$(printf '%s\n' "$offer" | sed -n 's/^eligible=//p')" != 1 ]; then
     ATTENDED_WHY="main-only"
   fi
