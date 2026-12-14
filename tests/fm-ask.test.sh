@@ -32,7 +32,7 @@ field() {  # <home> <id> <jq>
 test_add_writes_a_complete_record_with_stable_ids() {
   local home out
   home=$(make_home add)
-  out=$(ask "$home" add --title "Merge web 1234?" \
+  out=$(ask "$home" add --kind question --title "Merge web 1234?" \
     --link "web#1234=https://github.com/acme/web/pull/1234" --chip approved --chip "checks green" \
     --since "Alice approved at 09:40" --context $'Ready to merge.\n- one nit fixed' \
     --option "Merge now; firstmate watches the deploy" --detail "Squash-merges; the deploy starts" \
@@ -46,7 +46,7 @@ test_add_writes_a_complete_record_with_stable_ids() {
   assert_equals "web#1234" "$(field "$home" Q1 '.links[0].label')" "link label"
   assert_equals "Squash-merges; the deploy starts" "$(field "$home" Q1 '.options[0].detail')" "option detail"
   assert_equals "true false" "$(field "$home" Q1 '[.options[].recommended] | map(tostring) | join(" ")')" "recommended option"
-  out=$(ask "$home" add --title "Second") || fail "second add"
+  out=$(ask "$home" add --kind question --title "Second") || fail "second add"
   assert_equals Q2 "$out" "ids increase"
   pass "add writes a complete record with stable ids"
 }
@@ -58,12 +58,12 @@ test_refused_add_writes_nothing_and_keeps_numbering() {
   rc=$?
   expect_code 1 "$rc" "a wait without --waiting-on"
   assert_contains "$out" "waiting-on" "the refusal names the missing field"
-  out=$(ask "$home" add --title "Bad link" --link "javascript:alert(1)" 2>&1)
+  out=$(ask "$home" add --kind question --title "Bad link" --link "javascript:alert(1)" 2>&1)
   expect_code 1 "$?" "a non-http link"
-  out=$(ask "$home" add --title "Bad pick" --option a --recommend 3 2>&1)
+  out=$(ask "$home" add --kind question --title "Bad pick" --option a --recommend 3 2>&1)
   expect_code 1 "$?" "a recommend outside the options"
   assert_equals "" "$(find "$home/state/asks" -name 'Q*.json' 2>/dev/null)" "no record from a refused add"
-  out=$(ask "$home" add --title "First real") || fail "add after refusals"
+  out=$(ask "$home" add --kind question --title "First real") || fail "add after refusals"
   assert_equals Q1 "$out" "refusals do not consume ids"
   pass "a refused add writes nothing and keeps numbering"
 }
@@ -71,7 +71,7 @@ test_refused_add_writes_nothing_and_keeps_numbering() {
 test_update_replaces_given_fields_and_bumps_revision() {
   local home
   home=$(make_home update)
-  ask "$home" add --title "Old title" --chip a --chip b --option x --option y >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Old title" --chip a --chip b --option x --option y >/dev/null || fail "add"
   ask "$home" update Q1 --title "New title" --chip c >/dev/null || fail "update"
   assert_equals "New title" "$(field "$home" Q1 .title)" "title replaced"
   assert_equals c "$(field "$home" Q1 '.chips | join(",")')" "a list flag replaces the whole list"
@@ -83,7 +83,7 @@ test_update_replaces_given_fields_and_bumps_revision() {
 test_chat_answer_later_close_and_reopen() {
   local home out
   home=$(make_home lifecycle)
-  ask "$home" add --title "Post the reply?" --option "Post it" >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Post the reply?" --option "Post it" >/dev/null || fail "add"
   ask "$home" add --title "Run the audit" --kind command --command "bin/audit.sh" >/dev/null || fail "add command"
   ask "$home" add --title "Bob's review" --kind wait --waiting-on Bob >/dev/null || fail "add wait"
   ask "$home" answer Q1 --via chat --choice "Post it" >/dev/null || fail "chat answer"
@@ -117,7 +117,7 @@ test_next_id_raises_the_floor_only() {
   home=$(make_home floor)
   out=$(ask "$home" next-id 104) || fail "next-id"
   assert_equals Q104 "$out" "floor raised"
-  assert_equals Q104 "$(ask "$home" add --title one)" "numbering continues from the floor"
+  assert_equals Q104 "$(ask "$home" add --kind question --title one)" "numbering continues from the floor"
   assert_equals Q105 "$(ask "$home" next-id 50)" "a lower floor never lowers numbering"
   pass "next-id raises the floor only"
 }
@@ -126,7 +126,7 @@ test_concurrent_adds_get_unique_ids() {
   local home i ids
   home=$(make_home concurrent)
   for i in 1 2 3 4 5 6 7 8; do
-    ask "$home" add --title "parallel $i" >"$home/out.$i" 2>&1 &
+    ask "$home" add --kind question --title "parallel $i" >"$home/out.$i" 2>&1 &
   done
   wait
   ids=$(cat "$home"/out.* | sort -u | wc -l | tr -d ' ')
@@ -148,7 +148,7 @@ test_wait_next_and_checked_at_fields() {
   assert_equals null "$(field "$home" Q1 .next)" "an empty next clears it"
   out=$(ask "$home" update Q1 --checked-at yesterday 2>&1)
   expect_code 1 "$?" "an unreadable checked-at is refused"
-  ask "$home" add --title "Plain question" >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --title "Plain question" >/dev/null || fail "add Q2"
   assert_equals "null null" "$(field "$home" Q2 '[.next, .checked_at] | map(tostring) | join(" ")')" "new fields default to null"
   pass "waits record next and checked-at"
 }
@@ -156,14 +156,14 @@ test_wait_next_and_checked_at_fields() {
 test_option_who_is_recorded_and_validated() {
   local home out
   home=$(make_home who)
-  ask "$home" add --title "Pick a plan" \
+  ask "$home" add --kind question --title "Pick a plan" \
     --option "Small fixes only" --who firstmate --detail "opens draft PRs" \
     --option "Hold" --who nobody --option "I post it" --who captain --option "Unsaid" >/dev/null || fail "add"
   assert_equals "firstmate nobody captain null" "$(field "$home" Q1 '[.options[].who | tostring] | join(" ")')" "each option records who acts"
-  out=$(ask "$home" add --title "Bad" --who firstmate 2>&1)
+  out=$(ask "$home" add --kind question --title "Bad" --who firstmate 2>&1)
   expect_code 1 "$?" "--who before any --option is refused"
   assert_contains "$out" "--who must follow the --option" "the refusal names the rule"
-  out=$(ask "$home" add --title "Bad" --option X --who someone 2>&1)
+  out=$(ask "$home" add --kind question --title "Bad" --option X --who someone 2>&1)
   expect_code 1 "$?" "an unknown who is refused"
   assert_contains "$out" "firstmate, captain or nobody" "the refusal lists the allowed values"
   ask "$home" update Q1 --option "Only one" >/dev/null || fail "update"
@@ -197,7 +197,7 @@ test_signoff_records_carry_subject_items_and_default_actions() {
   out=$(ask "$home" add --kind signoff --title X --option Only --who firstmate 2>&1)
   expect_code 1 "$?" "your own options need a go verb"
   assert_contains "$out" "needs a go option" "the refusal says why"
-  assert_equals question "$(ask "$home" add --title Q --json | jq -r .kind)" "ordinary asks are unchanged"
+  assert_equals question "$(ask "$home" add --kind question --title Q --json | jq -r .kind)" "ordinary asks are unchanged"
   assert_equals null "$(ask "$home" show Q4 | jq -r '.items // null | tostring | if . == "null" then "null" else . end')" "an ordinary ask gets no signoff fields"
   pass "signoff records carry subject, items and default actions"
 }
@@ -231,7 +231,139 @@ test_signoff_hold_sleeps_without_a_wake_time() {
   pass "a held signoff sleeps with no wake time"
 }
 
+test_add_requires_a_kind_and_each_kind_maps_to_one_section() {
+  local home out
+  home=$(make_home kinds)
+  out=$(ask "$home" add --title "No kind" 2>&1)
+  expect_code 1 "$?" "add without --kind"
+  assert_contains "$out" "add needs --kind" "the refusal names the missing kind"
+  out=$(ask "$home" add --kind nonsense --title X 2>&1)
+  expect_code 1 "$?" "an unknown kind"
+  assert_contains "$out" "question, command, review, signoff, wait" "the refusal lists the kinds"
+  out=$(ask "$home" kinds) || fail "kinds"
+  assert_equals $'question\tNeeds your answer\ncommand\tNeeds your answer\nreview\tYour queue: To review\nsignoff\tYour queue: To sign off\nwait\tWaiting on others' "$out" "every kind maps to exactly one section"
+  assert_equals "" "$(find "$home/state/asks" -name 'Q*.json' 2>/dev/null)" "no record from a refused add"
+  pass "add requires a kind, and each kind maps to one section"
+}
+
+test_misfiled_asks_are_refused_and_name_the_right_kind() {
+  local home out
+  home=$(make_home misfile)
+  out=$(ask "$home" add --kind question --title "Review TRD ABC-123: sync mode" --option "Reviewed it" 2>&1)
+  expect_code 1 "$?" "a review filed as a question"
+  assert_contains "$out" "--kind review --requested-by" "the refusal names the review kind"
+  out=$(ask "$home" add --kind signoff --title "Look at ABC-124" --item "ABC-124" --option "Re-reviewed it" --verb go 2>&1)
+  expect_code 1 "$?" "a review filed as a signoff with subject other"
+  out=$(ask "$home" add --kind command --title "Re-review acme/web 12" --command "true" 2>&1)
+  expect_code 1 "$?" "a review filed as a command"
+  out=$(ask "$home" add --kind wait --title "Draft PRs" --waiting-on "you: review, take out of draft" 2>&1)
+  expect_code 1 "$?" "a wait on the captain"
+  assert_contains "$out" "names the captain" "the refusal says a wait is on someone else"
+  out=$(ask "$home" add --kind question --title "Merge it?" --waiting-on Bob 2>&1)
+  expect_code 1 "$?" "a wait field on a question"
+  assert_contains "$out" "--waiting-on belongs to a wait" "the refusal names the field's kind"
+  out=$(ask "$home" add --kind question --title "Merge it?" --requested-by Bob 2>&1)
+  expect_code 1 "$?" "a review field on a question"
+  out=$(ask "$home" add --kind question --title "Merge it?" --urgent "Bob is chasing" 2>&1)
+  expect_code 1 "$?" "urgent on a question"
+  out=$(ask "$home" add --kind review --title "Review TRD ABC-123" 2>&1)
+  expect_code 1 "$?" "a review without who asked"
+  assert_contains "$out" "--requested-by" "the refusal names the requester"
+  assert_equals "" "$(find "$home/state/asks" -name 'Q*.json' 2>/dev/null)" "no misfiled record was written"
+  assert_equals Q1 "$(ask "$home" add --kind question --title "Review-lenses: retest the inbox?" --option Yes)" "a name that starts with review- is not a review"
+  assert_equals Q2 "$(ask "$home" add --kind signoff --subject pr --title "Review the CSP draft" --item "acme/web 9")" "finished draft PRs are sign-offs whatever the title says"
+  assert_equals Q3 "$(ask "$home" add --kind question --title "Review rule names: keep them?" --not-a-review --option Keep)" "--not-a-review lets a title merely name a review"
+  ask "$home" add --kind wait --title "Carol's thread" --waiting-on Carol >/dev/null || fail "a wait on someone else"
+  out=$(ask "$home" update Q1 --kind review --requested-by Bob 2>&1)
+  expect_code 1 "$?" "update never changes the kind"
+  assert_contains "$out" "fm-ask.sh reclassify Q1 --kind review" "the refusal points at reclassify"
+  out=$(ask "$home" update Q4 --waiting-on "the captain" 2>&1)
+  expect_code 1 "$?" "an update cannot point a wait at the captain"
+  pass "misfiled asks are refused and the refusal names the right kind"
+}
+
+test_review_records_carry_requester_urgency_and_actions() {
+  local home out
+  home=$(make_home review)
+  out=$(ask "$home" add --kind review --title "Review TRD ABC-123" --requested-by Alice --requested-at 2026-12-14T09:00:00Z \
+    --urgent "Alice asked for it before Friday" --item "ABC-123 TRD" --item-url https://example.com/abc-123) || fail "add: $out"
+  assert_equals "review|Alice|2026-12-14T09:00:00.000Z|Alice asked for it before Friday" "$(field "$home" Q1 '[.kind, .requested_by, .requested_at, .urgent] | join("|")')" "who asked, when, and why it is urgent"
+  assert_equals "go:Done hold:Not yet drop:Not mine" "$(field "$home" Q1 '[.options[] | .verb + ":" + .label] | join(" ")')" "a review's three default actions"
+  assert_equals "null" "$(field "$home" Q1 '.subject // null | tostring')" "a review has no sign-off subject"
+  ask "$home" add --kind review --title "Re-review acme/web 6079" --requested-by Bob --item "acme/web 6079" >/dev/null || fail "add Q2"
+  [ "$(field "$home" Q2 .requested_at)" = "$(field "$home" Q2 .created_at)" ] || fail "requested-at defaults to when it was filed"
+  ask "$home" update Q1 --not-urgent >/dev/null || fail "clear urgent"
+  assert_equals null "$(field "$home" Q1 '.urgent | tostring')" "--not-urgent clears it"
+  out=$(ask "$home" answer Q1 --via chat --text "posted" 2>&1)
+  expect_code 1 "$?" "a review is answered with one of its actions"
+  ask "$home" answer Q2 --via chat --choice "Not yet" >/dev/null || fail "not yet"
+  assert_equals "sleeping null" "$(field "$home" Q2 '[.status, (.until | tostring)] | join(" ")')" "not yet parks it with no wake time"
+  ask "$home" answer Q1 --via chat --choice Done --text posted >/dev/null || fail "done"
+  assert_equals "answered go" "$(field "$home" Q1 '[.status, .items[0].answer.verb] | join(" ")')" "done settles it"
+  pass "review records carry who asked, urgency and their own actions"
+}
+
+test_legacy_records_without_a_kind_or_new_fields_still_read_and_update() {
+  local home out
+  home=$(make_home legacy)
+  mkdir -p "$home/state/asks"
+  ask "$home" add --kind question --title "Template" >/dev/null || fail "template"
+  jq 'del(.kind) | .id = "Q2" | .n = 2 | .title = "Old record with no kind"' "$home/state/asks/Q1.json" > "$home/state/asks/Q2.json"
+  jq '.id = "Q3" | .n = 3 | .kind = "signoff" | .subject = "other" | .title = "Review TRD ABC-9: old stopgap" | .items = [{"key":"t","label":"TRD","url":null,"path":null,"branch":null,"repo":null,"number":null,"commits":null,"answer":null}] | .options = [{"label":"Reviewed it","detail":null,"who":"captain","recommended":false,"verb":"go"}] | .source = "firstmate" | .source_ref = null' \
+    "$home/state/asks/Q1.json" > "$home/state/asks/Q3.json"
+  out=$(ask "$home" list) || fail "list"
+  assert_contains "$out" "Old record with no kind" "a record with no kind is listed"
+  assert_contains "$out" "Review TRD ABC-9" "a legacy stopgap review is listed"
+  ask "$home" update Q3 --chip "Jira: Open" >/dev/null || fail "an old record still takes routine updates"
+  ask "$home" update Q2 --chip seen >/dev/null || fail "a record with no kind still takes routine updates"
+  out=$(ask "$home" update Q3 --title "Review TRD ABC-9: retitled" 2>&1)
+  expect_code 1 "$?" "touching what decides the kind runs the misfiling check"
+  pass "legacy records without a kind or new fields still read and update"
+}
+
+test_reclassify_moves_open_records_and_refuses_as_a_whole() {
+  local home out before
+  home=$(make_home reclassify)
+  mkdir -p "$home/state/asks"
+  ask "$home" add --kind question --title "Template" >/dev/null || fail "template"
+  # Q2: a review filed as a signoff stopgap; Q3: a question with a link; Q4: a correct wait; Q5: closed.
+  jq '.id = "Q2" | .n = 2 | .kind = "signoff" | .subject = "other" | .title = "Review TRD ABC-123: sync" | .items = [{"key":"ABC-123-TRD","label":"ABC-123 TRD","url":"https://example.com/abc-123","path":null,"branch":null,"repo":null,"number":null,"commits":null,"answer":null}] | .options = [{"label":"Reviewed it","detail":"posted","who":"captain","recommended":false,"verb":"go"},{"label":"Not yet","detail":null,"who":"nobody","recommended":false,"verb":"hold"},{"label":"Not mine","detail":null,"who":"nobody","recommended":false,"verb":"drop"}] | .source = "firstmate" | .source_ref = null' \
+    "$home/state/asks/Q1.json" > "$home/state/asks/Q2.json"
+  ask "$home" add --kind question --title "Look at acme/web 12 for Bob?" --link "acme/web 12=https://github.com/acme/web/pull/12" --option "I'll look" >/dev/null || fail "Q3"
+  ask "$home" add --kind wait --title "Erin to publish" --waiting-on Erin >/dev/null || fail "Q4"
+  ask "$home" add --kind question --title "Closed one" >/dev/null || fail "Q5"
+  ask "$home" close Q5 >/dev/null || fail "close Q5"
+  before=$(cat "$home/state/asks/Q2.json")
+  out=$(ask "$home" reclassify Q2 Q5 --kind review --requested-by Alice 2>&1)
+  expect_code 1 "$?" "one settled id refuses the whole set"
+  assert_contains "$out" "Q5 is already closed" "the refusal names the id"
+  assert_equals "$before" "$(cat "$home/state/asks/Q2.json")" "nothing is written when any id is refused"
+  out=$(ask "$home" reclassify Q2 --kind review 2>&1)
+  expect_code 1 "$?" "a review needs who asked"
+  ask "$home" reclassify Q2 --kind review --requested-by Alice --urgent "Alice is chasing" >/dev/null || fail "reclassify Q2"
+  assert_equals "review|Alice|Alice is chasing|null" "$(field "$home" Q2 '[.kind, .requested_by, .urgent, (.subject // null | tostring)] | join("|")')" "the stopgap becomes a review"
+  assert_equals "Reviewed it Not yet Not mine|ABC-123 TRD" "$(field "$home" Q2 '([.options[].label] | join(" ")) + "|" + .items[0].label')" "its own actions and item are kept"
+  [ "$(field "$home" Q2 .requested_at)" = "$(field "$home" Q2 .created_at)" ] || fail "requested-at defaults to when it was filed"
+  assert_equals 2 "$(field "$home" Q2 .revision)" "reclassify bumps the revision"
+  ask "$home" reclassify Q3 --kind review --requested-by Bob >/dev/null || fail "reclassify Q3"
+  assert_equals "Done Not yet Not mine|acme/web 12|https://github.com/acme/web/pull/12" "$(field "$home" Q3 '([.options[].label] | join(" ")) + "|" + .items[0].label + "|" + .items[0].url')" "a question gets the review actions and an item from its first link"
+  out=$(ask "$home" reclassify Q4 --kind review --requested-by Erin) || fail "reclassify wait"
+  assert_equals "review null" "$(field "$home" Q4 '[.kind, (.waiting_on | tostring)] | join(" ")')" "a wait loses its waiting-on"
+  out=$(ask "$home" reclassify Q3 --kind wait 2>&1)
+  expect_code 1 "$?" "a wait needs who it waits on"
+  ask "$home" reclassify Q3 --kind wait --waiting-on Bob >/dev/null || fail "review back to wait"
+  assert_equals "wait Bob 0 null" "$(field "$home" Q3 '[.kind, .waiting_on, (.options | length), (.items // null | tostring)] | join(" ")')" "a wait carries no actions or items"
+  out=$(ask "$home" reclassify Q2 --kind review --title "Other" 2>&1)
+  expect_code 1 "$?" "reclassify changes only the kind"
+  pass "reclassify moves open records and refuses as a whole"
+}
+
 fm_test_run \
+  test_add_requires_a_kind_and_each_kind_maps_to_one_section \
+  test_misfiled_asks_are_refused_and_name_the_right_kind \
+  test_review_records_carry_requester_urgency_and_actions \
+  test_legacy_records_without_a_kind_or_new_fields_still_read_and_update \
+  test_reclassify_moves_open_records_and_refuses_as_a_whole \
   test_signoff_records_carry_subject_items_and_default_actions \
   test_signoff_answers_per_item_and_settles_when_every_item_has_one \
   test_signoff_hold_sleeps_without_a_wake_time \

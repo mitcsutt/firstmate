@@ -913,3 +913,17 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 @media (prefers-reduced-motion: reduce) { .fold__chev, .so__fold .ico, .panel__fold .ico { transition: none; } }
 .so__fold[aria-expanded="true"] .ico { transform: rotate(90deg); }
 .now__h .so__fold { align-self: center; }
+/* Your queue: To review and To sign off */
+.kind--review { background: oklch(80% 0.11 320 / 0.14); color: oklch(80% 0.11 320); }
+[data-theme="light"] .kind--review { background: oklch(48% 0.16 320 / 0.1); color: oklch(48% 0.16 320); }
+.urgent { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 650; background: var(--bad-soft); color: var(--bad); white-space: nowrap; }
+.urgent::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); }
+.so--urgent { border-color: var(--bad-soft); }
+.so__who { margin: 6px 0 0 26px; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.so__t { overflow-wrap: anywhere; min-width: 0; }
+.qgroup { margin-top: 16px; }
+.qgroup:first-of-type { margin-top: 4px; }
+.qgroup__h { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: 0 2px 8px; }
+.qgroup__t { margin: 0; font-size: 14.5px; font-weight: 650; color: var(--text); }
+.qgroup__sub { color: var(--text-3); font-size: 12.5px; }
+@container app (max-width: 640px) { .so__who { margin-left: 0; } }

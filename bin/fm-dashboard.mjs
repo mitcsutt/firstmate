@@ -15,10 +15,11 @@
 //   GET  /api/events         server-sent events; one `state` event per change
 //                            Either takes ?view=summary: no done feed or backlog items,
 //                            plus `counts` and `now` (ask ids that need the captain, in
-//                            the page's order, from bin/fm-dashboard-ui/order.cjs) and `signoff`
-//                            (ids of the finished work waiting on the captain's go-ahead, in order).
+//                            the page's order, from bin/fm-dashboard-ui/order.cjs), `review`
+//                            (ids of the reviews others asked the captain for, urgent first) and
+//                            `signoff` (ids of the finished work waiting on the captain's go-ahead).
 //   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer());
-//                            a sign-off is answered with one of its actions, for one item or all
+//                            a sign-off or review is answered with one of its actions, for one item or all
 //   POST /api/work           ask firstmate to start a queued item, turn a held one into a
 //                            question, or check or stop a wait (see work())
 //   POST /api/work/nudge     remind firstmate of a request it has not picked up (see nudge())
@@ -77,7 +78,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
   AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, validId,
-  wakeSignoff, withLock,
+  wakeSignoff, withLock, isItemized,
 } from './fm-ask.mjs';
 
 const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
@@ -989,7 +990,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // this server runs; records already present at start are not re-announced.
   function alerts(snap) {
     for (const rec of snap.asks) {
-      if (rec.kind === 'wait' || rec.kind === 'signoff') continue;
+      if (FmOrder.sectionOf(rec) !== 'answer') continue;
       const prev = lastStatus.get(rec.id);
       lastStatus.set(rec.id, rec.status);
       if (!primed) {
@@ -1014,6 +1015,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       backlog: { available: snap.backlog.available, error: snap.backlog.error, count: snap.backlog.items.length },
       counts: FmOrder.counts(snap.asks, snap.waiting_holds),
       now: FmOrder.nowOrder(snap.asks),
+      review: FmOrder.reviewOrder(snap.asks),
       signoff: FmOrder.signoffOrder(snap.asks),
     };
   }
@@ -1186,7 +1188,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         ...(rec.release && option.verb === 'go' ? ['--release'] : []),
         '--', rec.task, `${option.label} (${rec.id} ${what})${comment}`]
       : ['note', '--request-id', requestId, '--json', '--',
-        `Captain sign-off from the dashboard [${rec.key}] ${rec.id} ${what}: ${option.label}${comment}`];
+        `Captain ${rec.kind === 'review' ? 'review' : 'sign-off'} from the dashboard [${rec.key}] ${rec.id} ${what}: ${option.label}${comment}`];
     const { receipt, status } = inbox(args);
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
   }
@@ -1197,7 +1199,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   function itemRequest(a) {
     const rec = listAsks(dirs.asks).find((r) => r.id === a.id);
     if (!rec) throw new HttpError(404, `${a.id} is not an ask`);
-    if (rec.kind !== 'signoff') throw new HttpError(409, `${a.id} is not waiting for a sign-off`);
+    if (!isItemized(rec)) throw new HttpError(409, `${a.id} is not waiting for a sign-off or review`);
     if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
     if (!ITEM_REQUESTS[a.request]) throw new HttpError(400, 'request must be fix or comments');
     const it = (rec.items || []).find((i) => i.key === a.item);
@@ -1218,7 +1220,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       if (rec.revision !== a.revision) {
         throw new HttpError(409, `${rec.id} changed since the page showed it; read it again before answering`);
       }
-      if (rec.kind !== 'signoff') throw new HttpError(409, `${rec.id} is not waiting for a sign-off`);
+      if (!isItemized(rec)) throw new HttpError(409, `${rec.id} is not waiting for a sign-off or review`);
       if (a.action !== 'answer' || !a.choice) throw new HttpError(400, 'pick one of the sign-off actions');
       if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
       if (a.item && !ITEM_KEY_RE.test(a.item)) throw new HttpError(400, 'item must be an item key');
@@ -1236,7 +1238,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const t = now();
     if (a.action === 'wake') return wake(a, t);
     if (a.action === 'request') return itemRequest(a);
-    if (listAsks(dirs.asks).some((r) => r.id === a.id && r.kind === 'signoff')) {
+    if (listAsks(dirs.asks).some((r) => r.id === a.id && isItemized(r))) {
       try {
         return answerSignoff(a, t, via);
       } catch (err) {
@@ -1286,7 +1288,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           throw new HttpError(409, `${rec.id} changed since the page showed it; read it again first`);
         }
         if (rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is ${rec.status}, not snoozed`);
-        if (rec.kind === 'signoff') return wakeSignoff(rec);
+        if (isItemized(rec)) return wakeSignoff(rec);
         rec.status = 'open';
         rec.until = null;
         return rec;

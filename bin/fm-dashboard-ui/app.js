@@ -494,7 +494,7 @@ function syncAsks(snap, first) {
   }
   if (first) S.curId = hardAsks()[0]?.id || null;
   const local = S.snoozed.filter((s) => s.pending);
-  S.snoozed = [...local, ...snap.asks.filter((r) => r.status === 'sleeping' && !r.awake && r.kind !== 'wait' && r.kind !== 'signoff' && !local.some((s) => s.ask.id === r.id))
+  S.snoozed = [...local, ...snap.asks.filter((r) => r.status === 'sleeping' && !r.awake && FmOrder.sectionOf(r) === 'answer' && !local.some((s) => s.ask.id === r.id))
     .map((r) => ({ ask: askFrom(r), until: Date.parse(r.until), index: 0 }))];
 }
 // Firstmate changed a question that is on the page: keep the draft, mark what is new, never rebuild it silently.
@@ -687,7 +687,7 @@ function renderNowHead() {
   const hard = hardAsks(), n = hard.length, s = softAsks().length;
   const oldest = hard.reduce((m, a) => Math.min(m, a.created), Infinity);
   const onSoft = S.mode === 'focus' && cur()?.soft;
-  $('#nowTitle').textContent = onSoft ? 'Backlog calls' : n ? `${plural(n, 'question')} for you` : sessionCleared() ? 'All clear' : 'Nothing urgent';
+  $('#nowTitle').textContent = onSoft ? 'Backlog calls' : n ? `${n} need${n === 1 ? 's' : ''} your answer` : sessionCleared() ? 'All clear' : 'Nothing needs your answer';
   const sub = [];
   if (onSoft) sub.push(`${s} left · when you have time`);
   else if (n) sub.push(`oldest waiting ${dur(NOW() - oldest)}`);
@@ -741,6 +741,8 @@ function clearEl(fresh) {
   const calls = S.backlog.filter((it) => groupOf(it) === 'call').length;
   const oldestWait = S.waits.reduce((m, w) => Math.min(m, w.since), Infinity);
   const tiles = [];
+  const queued = qWaiting('review').length + qWaiting('signoff').length;
+  if (queued) tiles.push(tile('inbox', h('span', null, h('b', null, `${plural(queued, 'thing')} in your queue.`), ' Reviews and sign-offs for when you have time. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: () => { setFold('sec:signoff', true); renderSignoff(); $('#soSec')?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); } }, 'See them'))));
   if (soft.length) tiles.push(tile('layers', h('span', null, h('b', null, `${plural(soft.length, 'backlog call')} when you have time.`), ' Nothing is blocked on them. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: startSoft }, 'Go through them'))));
   if (calls) tiles.push(tile('decide', h('span', null, h('b', null, `${plural(calls, 'backlog item')} ${calls === 1 ? 'waits' : 'wait'} on your call.`), ' Nothing urgent. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: () => { setView('backlog'); later(() => $('#g-call')?.focus({ preventScroll: true }), 60); } }, 'See them'))));
   if (working) tiles.push(tile('send', h('span', null, h('b', null, `Firstmate is on ${plural(working, 'answer')}.`), ' Progress shows under Handed to Firstmate.')));
@@ -748,10 +750,10 @@ function clearEl(fresh) {
   if (dated) tiles.push(tile('clock', h('span', null, 'Next on a date: ', h('b', null, dated.title), '. It comes back by itself.')));
   return h('div', { class: 'q clear' + (fresh && !reduced() ? ' is-fresh' : ''), id: 'clearCard' },
     h('div', { class: 'clear__mark' }, checkMark()),
-    h('h2', { class: 'clear__t', tabindex: '-1', id: 'clearTitle' }, done ? 'All clear' : 'Nothing urgent'),
+    h('h2', { class: 'clear__t', tabindex: '-1', id: 'clearTitle' }, done ? 'All clear' : 'Nothing needs your answer'),
     h('p', { class: 'clear__s' }, done
       ? `You answered ${plural(handled, 'question')} in ${plural(mins, 'minute')}. Firstmate has what it needs from you.`
-      : 'When Firstmate needs a call from you, it shows here, one at a time.'),
+      : 'When Firstmate is blocked on a quick call or a command from you, it shows here, one at a time.'),
     tiles.length ? h('div', { class: 'clear__next' }, tiles) : null);
 }
 function tile(icon, body) { return h('div', { class: 'tile' }, ico(icon), body); }
@@ -2424,10 +2426,10 @@ function deepLink() {
   if (!m) return;
   setView('now', { silent: true });
   const so = S.recs.get(m[1]);
-  if (so && so.kind === 'signoff') {
+  if (so && FmOrder.isQueued(so)) {
     setFold('sec:signoff', true); setFold('card:' + so.id, true); renderSignoff();
     const card = document.getElementById(so.id);
-    if (card) card.scrollIntoView({ block: 'start' }); else toast(`${so.id} doesn’t need your sign-off now.`);
+    if (card) card.scrollIntoView({ block: 'start' }); else toast(`${so.id} isn’t in your queue now.`);
   } else if (S.asks.some((a) => a.id === m[1])) goTo(m[1]);
   else if (S.snoozed.some((x) => x.ask.id === m[1])) toast(`${m[1]} is snoozed.`, { label: 'Bring it back', fn: () => unsnooze(m[1]) });
   else toast(`${m[1]} doesn’t need you any more.`);
@@ -2445,15 +2447,22 @@ const SUBJ = {
   branch: { tag: 'Local branch', icon: 'branch', cls: 'kind--branch' },
   other: { tag: 'Sign-off', icon: 'check-c', cls: 'kind--branch' },
 };
-const subj = (r) => SUBJ[r.subject] || SUBJ.other;
+const REVIEW = { tag: 'Review', icon: 'user', cls: 'kind--review' };
+const isReview = (r) => r.kind === 'review';
+const subj = (r) => (isReview(r) ? REVIEW : SUBJ[r.subject] || SUBJ.other);
 const SO = { text: {}, notes: new Set(), menus: new Set(), compose: null, confirm: null, receipts: {}, focus: null, chain: null, busy: new Set() };
 const foldOf = (k, def = true) => { const v = store.get('fold', {})[k]; return v === undefined ? def : v; };
 function setFold(k, open) { const f = store.get('fold', {}); f[k] = open; store.set('fold', f); }
-const soWaiting = () => FmOrder.signoffOrder([...S.recs.values()]).map((id) => S.recs.get(id));
-const soHeld = () => [...S.recs.values()].filter(FmOrder.isSignoffHeld).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-const soShown = () => {
-  const open = soWaiting();
-  const sent = [...S.recs.values()].filter((r) => r.kind === 'signoff' && r.status === 'answered' && SO.receipts[r.id] && !open.includes(r));
+// Your queue has two groups, one per queued kind; each shows its waiting items, then any just answered here.
+const QGROUPS = {
+  review: { order: FmOrder.reviewOrder, held: FmOrder.isReviewHeld },
+  signoff: { order: FmOrder.signoffOrder, held: FmOrder.isSignoffHeld },
+};
+const qWaiting = (g) => QGROUPS[g].order([...S.recs.values()]).map((id) => S.recs.get(id));
+const qHeld = (g) => [...S.recs.values()].filter(QGROUPS[g].held).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+const qShown = (g) => {
+  const open = qWaiting(g);
+  const sent = [...S.recs.values()].filter((r) => FmOrder.sectionOf(r) === g && r.status === 'answered' && SO.receipts[r.id] && !open.includes(r));
   return [...open, ...sent];
 };
 const optOf = (r, verb) => (r.options || []).find((o) => o.verb === verb);
@@ -2462,6 +2471,12 @@ const itemName = (it) => (it.repo && it.number ? `${it.repo} ${it.number}` : it.
 const subst = (text, n) => String(text || '').replace('{n}', n);
 const isStack = (r) => r.subject === 'pr' || (r.items || []).length > 1;
 
+function rvSummary(rs) {
+  const urgent = rs.filter((r) => r.urgent).length;
+  const oldest = rs.reduce((m, r) => Math.min(m, Date.parse(r.requested_at || r.created_at)), Infinity);
+  const days = Math.floor((NOW() - oldest) / DAY);
+  return plural(rs.length, 'review') + (urgent ? ` · ${urgent} urgent` : '') + (days >= 1 ? ` · oldest asked ${plural(days, 'day')} ago` : '');
+}
 function soSummary(rs) {
   const by = {};
   let prs = 0;
@@ -2529,7 +2544,7 @@ async function soAct(r, verb, { item = null, note = '' } = {}) {
   if (ok) {
     SO.compose = SO.confirm = null; SO.menus.delete(item); delete SO.text[key];
     const after = S.recs.get(r.id);
-    if (after.status === 'sleeping') toast('Signed off. It moved to “On hold” below; start it from there any time.', { silent: false });
+    if (after.status === 'sleeping') toast(isReview(r) ? 'Parked. It moved to “Parked” under To review; put it back any time.' : 'Signed off. It moved to “On hold” below; start it from there any time.', { silent: false });
     else if (after.status === 'answered') SO.receipts[r.id] = { verb, all: !item && isStack(r), at: NOW() };
   }
   renderSignoff();
@@ -2549,11 +2564,16 @@ async function soResume(r) {
   try { res = await post('/api/answer', { id: r.id, revision: r.revision, action: 'wake' }); } catch { res = null; }
   if (!res || !res.ok) { toast(`Couldn’t bring it back: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' }); return; }
   S.recs.set(r.id, { ...r, ...res.body.ask });
-  await soAct(S.recs.get(r.id), 'go');
+  // A parked review only goes back on the list; a held sign-off goes ahead.
+  if (isReview(r)) renderSignoff(); else await soAct(S.recs.get(r.id), 'go');
 }
 function soItemLine(r, it, i) {
   const a = it.answer;
   const small = (t) => h('small', null, ' · ' + t);
+  if (isReview(r)) {
+    const [icon, label] = { go: ['check-c', 'Done'], hold: ['clock', 'Parked'], drop: ['x', 'Not yours'] }[a.verb] || ['check-c', a.verb];
+    return h('span', { class: 'signed' }, ico(icon, 'ico--sm'), label);
+  }
   if (a.verb === 'hold') return h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Signed off', small('kept in draft'));
   if (a.verb === 'changes') return h('span', { class: 'signed', style: 'color:var(--info)' }, ico('send', 'ico--sm'), 'Sent back', small('with your note'));
   if (a.verb === 'drop') return h('span', { class: 'signed', style: 'color:var(--text-3)' }, ico('x', 'ico--sm'), 'Closing');
@@ -2596,14 +2616,14 @@ function soThing(r) {
   const where = it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext())
     : it.path ? h('button', { type: 'button', class: 'inline-file', title: it.path, onclick: () => openFile(it.path) }, ico('file', 'ico--xs'), it.label) : h('span', null, it.label);
   const sub = it.path || it.branch || (it.url ? it.url.replace(/^https?:\/\//, '') : '');
-  return h('div', { class: 'thing' }, h('span', { class: 'thing__ico' }, ico(st.icon)),
+  return h('div', { class: 'thing' }, h('span', { class: 'thing__ico' }, ico(isReview(r) ? 'link' : st.icon)),
     h('div', { class: 'thing__main' }, h('div', { class: 'thing__t' }, where), sub ? h('div', { class: 'thing__p' }, sub) : null),
     h('div', { class: 'facts' }, [...(r.chips || []).map((c) => h('span', { class: 'fact fact--sm' }, c)), ...liveFacts(it)]));
 }
 function soReceipt(r) {
   const rc = SO.receipts[r.id];
   const go = optOf(r, 'go');
-  const text = { go: 'Sent. ' + (rc.all ? go.detail_all || go.detail : go.detail), changes: 'Sent back with your note. It returns here when fixed.', drop: 'Sent. ' + (optOf(r, 'drop')?.detail || '').replace(', after you confirm', ''), hold: 'Signed off and on hold.' }[rc.verb];
+  const text = { go: (isReview(r) ? 'Marked done. ' : 'Sent. ') + (rc.all ? go.detail_all || go.detail : go.detail), changes: 'Sent back with your note. It returns here when fixed.', drop: 'Sent. ' + (optOf(r, 'drop')?.detail || '').replace(', after you confirm', ''), hold: 'Signed off and on hold.' }[rc.verb];
   return h('div', { class: 'handed' }, ico('check-c', 'ico--sm'), h('span', null, text));
 }
 function soActions(r) {
@@ -2627,10 +2647,11 @@ function soActions(r) {
     const it = cf.item ? r.items.find((x) => x.key === cf.item) : null;
     const what = it ? itemName(it) : r.subject === 'pr' ? `all ${n} PRs` : r.subject === 'branch' ? `the branch ${(r.items[0] && r.items[0].branch) || ''}`.trim() : 'this item';
     const commits = r.items[0] && r.items[0].commits;
-    const ask = r.subject === 'pr' || r.subject === 'prready' ? `Close ${what} on GitHub? The branches stay; you can reopen them.`
+    const ask = isReview(r) ? `Take ${it ? what : 'this review'} off your list? Nobody else is told.`
+      : r.subject === 'pr' || r.subject === 'prready' ? `Close ${what} on GitHub? The branches stay; you can reopen them.`
       : r.subject === 'branch' ? `Delete ${what}? ${commits ? `Its ${plural(commits, 'commit')} are lost.` : 'Its commits are lost.'}` : `Close ${what} in your backlog?`;
     return h('div', { class: 'confirm' }, ico('alert', 'ico--sm'), h('span', null, ask), h('span', { class: 'grow' }),
-      h('button', { type: 'button', class: 'btn btn--sm btn--warn', onclick: () => soAct(r, 'drop', { item: cf.item, note: SO.text[key + '#note'] || '' }) }, r.subject === 'branch' ? 'Delete it' : 'Close it'),
+      h('button', { type: 'button', class: 'btn btn--sm btn--warn', onclick: () => soAct(r, 'drop', { item: cf.item, note: SO.text[key + '#note'] || '' }) }, isReview(r) ? 'Take it off' : r.subject === 'branch' ? 'Delete it' : 'Close it'),
       h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { SO.confirm = null; renderSignoff(); } }, 'Keep it'));
   }
   const stack = isStack(r) && (r.items || []).length > 1;
@@ -2654,18 +2675,24 @@ function soCard(r) {
   const st = subj(r);
   const open = foldOf('card:' + r.id);
   const n = (r.items || []).length, left = unanswered(r).length;
-  const created = Date.parse(r.created_at);
+  const rv = isReview(r);
+  const created = Date.parse((rv && r.requested_at) || r.created_at);
   const days = Math.floor((NOW() - created) / DAY);
   const ctx = soContext(r);
   const look = FmOrder.needsLook(r);
-  const el = h('article', { class: 'so', id: r.id, 'data-open': String(open) });
+  const el = h('article', { class: 'so' + (r.urgent ? ' so--urgent' : ''), id: r.id, 'data-open': String(open) });
+  const when = `${rv ? 'asked' : 'finished'} ${ago(created)}`;
   el.append(h('div', { class: 'so__head' },
     h('button', { type: 'button', class: 'so__fold', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Unfold ') + r.title, onclick: () => { setFold('card:' + r.id, !open); renderSignoff(); } }, ico('chev', 'ico--sm')),
     h('span', { class: 'kind ' + st.cls }, ico(st.icon, 'ico--sm'), r.subject === 'pr' && n > 1 ? `Draft PRs · ${n} in order` : st.tag),
     h('h3', { class: 'so__t' }, voice(r.title)),
+    r.urgent ? h('span', { class: 'urgent', title: r.urgent }, 'Urgent') : null,
     h('span', { class: 'grow', style: 'flex:1' }),
-    h('span', { class: 'so__meta' }, !open && n > 1 && left < n ? `${n - left} of ${n} signed off · ` : '', !open && look ? h('span', { class: 'stale-tag' }, 'needs a look · ') : '',
-      days >= 3 ? h('span', { class: 'stale-tag' }, `finished ${ago(created)}`) : `finished ${ago(created)}`, ' · ', h('span', { class: 'qid' }, r.id))));
+    h('span', { class: 'so__meta' }, !open && n > 1 && left < n ? `${n - left} of ${n} ${rv ? 'done' : 'signed off'} · ` : '', !open && look ? h('span', { class: 'stale-tag' }, 'needs a look · ') : '',
+      days >= 3 ? h('span', { class: 'stale-tag' }, when) : when, ' · ', h('span', { class: 'qid' }, r.id))));
+  if (rv || r.urgent) {
+    el.append(h('p', { class: 'so__who' }, rv ? `Asked by ${r.requested_by || 'someone'}` : null, rv && r.urgent ? ' · ' : null, r.urgent ? h('b', null, r.urgent) : null));
+  }
   if (ctx.sum) el.append(h('p', { class: 'so__sum' }, ctx.sum));
   const body = h('div', { class: 'so__body' });
   if (ctx.order && n > 1) body.append(h('div', { class: 'so__note' }, ico('info', 'ico--sm'), h('div', null, h('b', null, 'Merge order: '), ctx.order)));
@@ -2673,32 +2700,55 @@ function soCard(r) {
   else if (n) body.append(soThing(r));
   if (ctx.points.length) body.append(h('ul', { class: 'points' }, ctx.points.map((p) => h('li', null, p))));
   body.append(...[soActions(r)].flat());
-  const from = r.source === 'github-drafts' ? `From your GitHub drafts${r.checked_at ? `, checked ${ago(Date.parse(r.checked_at))}` : ''}` : 'Filed by Firstmate';
+  const from = rv ? `${r.requested_by || 'Someone'} asked you for this review; Firstmate is tracking it for you`
+    : r.source === 'github-drafts' ? `From your GitHub drafts${r.checked_at ? `, checked ${ago(Date.parse(r.checked_at))}` : ''}` : 'Filed by Firstmate';
   body.append(h('div', { class: 'so__foot' }, h('span', null, from)));
   el.append(body);
   return el;
 }
+// The words for each group of Your queue; which records belong to a group is order.cjs's call.
+const GROUP_TEXT = {
+  review: {
+    title: 'To review', sub: 'reviews other people asked you for', sum: rvSummary,
+    empty: 'Nobody is waiting on a review from you.',
+    heldTitle: (n) => `Parked (${n})`, back: () => 'Put it back',
+  },
+  signoff: {
+    title: 'To sign off', sub: 'finished Firstmate work waiting on your go-ahead', sum: soSummary,
+    empty: 'Nothing waiting on your sign-off. Nothing goes live, lands or starts before you say so.',
+    heldTitle: (n) => `On hold, signed off (${n})`, back: (r) => (optOf(r, 'go') || {}).label || 'Go ahead',
+  },
+};
+function queueGroup(g) {
+  const t = GROUP_TEXT[g], shown = qShown(g), held = qHeld(g), waiting = qWaiting(g);
+  return h('div', { class: 'qgroup', id: 'grp-' + g },
+    h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t', id: 'h-' + g }, t.title), h('span', { class: 'count' }, waiting.length), h('span', { class: 'qgroup__sub' }, t.sub)),
+    shown.length ? shown.map(soCard) : h('div', { class: 'empty-line' }, t.empty),
+    held.length ? h('details', { class: 'onhold', open: foldOf('onhold:' + g, false) || null, ontoggle: (e) => setFold('onhold:' + g, e.target.open) }, h('summary', null, t.heldTitle(held.length)),
+      h('ul', null, held.map((r) => h('li', { 'data-key': r.id }, h('span', { class: 'kind ' + subj(r).cls }, subj(r).tag), h('span', { class: 'grow' }, voice(r.title)),
+        h('button', { type: 'button', class: 'btn btn--sm', onclick: () => soResume(r) }, t.back(r)))))) : null);
+}
 function renderSignoff() {
   const host = $('#soSec');
   if (!host) return;
-  const shown = soShown(), held = soHeld(), waiting = soWaiting();
-  host.hidden = !shown.length && !held.length;
-  if (host.hidden) { host.replaceChildren(); return; }
+  const groups = Object.keys(QGROUPS);
+  const any = groups.some((g) => qShown(g).length || qHeld(g).length);
+  host.hidden = !any;
+  if (!any) { host.replaceChildren(); return; }
   const open = foldOf('sec:signoff');
   host.dataset.open = String(open);
-  const sum = waiting.length ? soSummary(waiting) : 'nothing waiting';
+  const waiting = groups.map((g) => [g, qWaiting(g)]);
+  const total = waiting.reduce((n, [, rs]) => n + rs.length, 0);
+  const sum = waiting.filter(([, rs]) => rs.length).map(([g, rs]) => GROUP_TEXT[g].sum(rs)).join(' · ') || 'nothing waiting';
   keepFocus(host, () => {
     host.replaceChildren(
       h('button', { type: 'button', class: 'fold__h', 'aria-expanded': String(open), 'aria-controls': 'soBody', onclick: () => { setFold('sec:signoff', !open); renderSignoff(); } },
-        ico('chev', 'ico--sm fold__chev'), h('h2', { class: 'fold__t', id: 'h-signoff' }, 'Ready for your sign-off'),
-        waiting.length ? h('span', { class: 'count' }, waiting.length) : null, h('span', { class: 'fold__sum' }, open ? '' : sum)),
+        ico('chev', 'ico--sm fold__chev'), h('h2', { class: 'fold__t', id: 'h-queue' }, 'Your queue'),
+        total ? h('span', { class: 'count' }, total) : null, h('span', { class: 'fold__sum' }, open ? '' : sum)),
       h('div', { class: 'fold__b', id: 'soBody' },
-        waiting.length ? h('p', { class: 'fold__d' }, 'Finished work Firstmate is holding for your go-ahead. Nothing goes live, lands or starts before you say so.') : null,
-        shown.length ? shown.map(soCard) : h('div', { class: 'empty-line' }, 'Nothing waiting on your sign-off. Finished work Firstmate holds for your go-ahead shows up here.'),
-        held.length ? h('details', { class: 'onhold', open: foldOf('onhold', false) || null, ontoggle: (e) => setFold('onhold', e.target.open) }, h('summary', null, `On hold, signed off (${held.length})`),
-          h('ul', null, held.map((r) => h('li', { 'data-key': r.id }, h('span', { class: 'kind ' + subj(r).cls }, subj(r).tag), h('span', { class: 'grow' }, voice(r.title)),
-            h('button', { type: 'button', class: 'btn btn--sm', onclick: () => soResume(r) }, (optOf(r, 'go') || {}).label || 'Go ahead'))))) : null,
-        h('div', { class: 'so__foot', style: 'margin-top:12px' }, h('span', null, S.draftsOn ? 'Shows work Firstmate filed for your sign-off, and your draft PRs on GitHub.' : 'Shows work Firstmate filed for your sign-off.'))));
+        h('p', { class: 'fold__d' }, 'Slower things that wait for you. Nothing here blocks Firstmate; urgent ones come first and are marked.'),
+        groups.map(queueGroup),
+        h('div', { class: 'so__foot', style: 'margin-top:12px' }, h('span', null, S.draftsOn ? 'Shows reviews and work Firstmate filed for you, and your draft PRs on GitHub.' : 'Shows reviews and work Firstmate filed for you.'))));
     if (!open) host.querySelector('.fold__b').hidden = true;
   });
   if (SO.focus) { const t = host.querySelector(`[data-f="${SO.focus}"]`); SO.focus = null; t?.focus(); }

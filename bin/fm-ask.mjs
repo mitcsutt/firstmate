@@ -11,9 +11,14 @@
 //   id           "Q<n>", stable and never reused
 //   n            the number in id
 //   key          short slug naming the question in answer text
-//   kind         "question", "command" (the captain runs something), "wait"
-//                (waiting on someone else; never asks the captain anything) or
-//                "signoff" (finished work held for the captain's go or no-go)
+//   kind         "question" (a quick call work is blocked on), "command" (the
+//                captain runs something), "review" (a review someone else asked
+//                the captain for), "signoff" (finished work held for the
+//                captain's go or no-go) or "wait" (waiting on someone else; never
+//                asks the captain anything). Each kind shows in exactly one page
+//                section: KIND_SECTION in bin/fm-dashboard-ui/order.cjs owns that
+//                map, and `fm-ask.sh kinds` prints it. A record without a kind
+//                reads as a question.
 //   title        one line
 //   links[]      {label, url}; url is http(s) only
 //   chips[]      short state facts ("approved", "checks green")
@@ -35,6 +40,10 @@
 //   answer       null, or {via, action, choice, note, until, at, request_id,
 //                note_id, delivery}; via is "dashboard" or "chat"
 //   outcome      one line set when firstmate closes the ask, or null
+//   requested_by review only: who asked the captain for the review
+//   requested_at review only: ISO time they asked (defaults to created_at)
+//   urgent       review or signoff only: one line saying who is chasing or why
+//                it is urgent, or null; urgent items sort first in their group
 //   subject      signoff only: "pr" (a draft PR or stack), "prready" (a ready PR
 //                waiting on the captain's merge word), "plan", "design", "branch"
 //                or "other"; it picks the default action words
@@ -46,6 +55,8 @@
 //                the snapshot as items[].live
 //   source       signoff only: "firstmate" (filed by firstmate) or "github-drafts"
 //   source_ref   signoff only: the id a source finds its own record again by, or null
+// A review carries items[] and verb-marked options[] the same way (default actions
+// Done, Not yet, Not mine), so a page press answers it like a sign-off.
 // A signoff ask's options[] are its four actions and carry a `verb` of go, hold,
 // changes or drop; go may also carry label_all and label_rest (with {n}), detail_all
 // and tick for a stack. Pressing one answers the named item, or every item without
@@ -60,9 +71,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+
+const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
 
 export const SCHEMA = 'fm-ask.v1';
-const KINDS = new Set(['question', 'command', 'wait', 'signoff']);
+export const { KIND_SECTION, SECTIONS } = FmOrder;
+const KINDS = new Set(Object.keys(KIND_SECTION));
+const KIND_LIST = Object.keys(KIND_SECTION).join(', ');
+const ITEMIZED = new Set(['review', 'signoff']);
+export const isItemized = (rec) => ITEMIZED.has(rec && rec.kind);
 const SUBJECTS = new Set(['pr', 'prready', 'plan', 'design', 'branch', 'other']);
 const SOURCES = new Set(['firstmate', 'github-drafts']);
 const VERBS = new Set(['go', 'hold', 'changes', 'drop']);
@@ -116,6 +134,12 @@ export const SIGNOFF_ACTIONS = {
     ITEM_DROP,
   ],
 };
+// A review's three actions. "Not yet" parks it (no wake time); the page can put it back.
+export const REVIEW_ACTIONS = [
+  act('go', 'Done', 'You posted the review; Firstmate updates the ticket and takes it off your list.', 'captain'),
+  act('hold', 'Not yet', 'Parked on your list; nothing is sent to anyone.', 'nobody'),
+  act('drop', 'Not mine', 'Firstmate takes it off your list, after you confirm.', 'firstmate'),
+];
 const LOCK_STALE_MS = 30000;
 const LOCK_WAIT_MS = 30000;
 
@@ -321,22 +345,66 @@ function cleanItem(it, i) {
   return out;
 }
 
-function isoTime(value, now) {
+function isoTime(value, now, field = 'checked-at') {
   const s = String(value).trim();
   if (s === 'now') return now.toISOString();
   const d = new Date(s);
   if (!/^\d{4}-\d{2}-\d{2}T/.test(s) || Number.isNaN(d.getTime())) {
-    throw new AskError(`checked-at must be an ISO time or "now": ${s}`);
+    throw new AskError(`${field} must be an ISO time or "now": ${s}`);
   }
   return d.toISOString();
 }
 
+// Misfiling guards. A review someone asked of the captain reads as one of these.
+const REVIEW_TITLE_RE = /^\s*(re-?review|review)\s/i;
+const REVIEWED_OPTION_RE = /^\s*(re-?)?reviewed\b/i;
+// A "wait" on the captain is the captain's own move, never a wait.
+const CAPTAIN_RE = /^\s*(you|me|myself|the captain|captain)\b/i;
+// Which kinds a field belongs to; giving it for any other kind is refused.
+const FIELD_KINDS = {
+  waiting_on: [['wait'], '--waiting-on'],
+  command: [['command'], '--command'],
+  requested_by: [['review'], '--requested-by'],
+  requested_at: [['review'], '--requested-at'],
+  subject: [['signoff'], '--subject'],
+  source: [['signoff'], '--source'],
+  urgent: [['review', 'signoff'], '--urgent'],
+  items: [['review', 'signoff'], '--item'],
+};
+const USE_REVIEW = 'a review someone asked of the captain is --kind review --requested-by <who>';
+
+// Refuses a record whose kind does not fit what it says. Only the fields the
+// caller supplied are checked for belonging, so an old record still updates;
+// the content checks run whenever the caller touches what decides the kind.
+function checkKindFit(rec, f, flags) {
+  for (const [field, [kinds, flag]] of Object.entries(FIELD_KINDS)) {
+    const v = f[field];
+    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) continue;
+    if (!kinds.includes(rec.kind)) throw new AskError(`${flag} belongs to a ${kinds.join(' or ')} ask, not a ${rec.kind}`);
+  }
+  if (!['kind', 'title', 'options', 'waiting_on', 'subject'].some((k) => f[k] !== undefined)) return;
+  const reviewish = rec.kind === 'question' || rec.kind === 'command' || (rec.kind === 'signoff' && (rec.subject ?? 'other') === 'other');
+  if (reviewish && !flags.notAReview) {
+    const opt = (rec.options || []).find((o) => REVIEWED_OPTION_RE.test(o.label));
+    if (REVIEW_TITLE_RE.test(rec.title) || opt) {
+      throw new AskError(`"${opt ? opt.label : rec.title}" reads as a review someone asked of the captain, not a ${rec.kind}: ${USE_REVIEW} (--not-a-review only when the title merely names something called review)`);
+    }
+  }
+  if (rec.kind === 'wait' && rec.waiting_on && CAPTAIN_RE.test(rec.waiting_on)) {
+    throw new AskError(`a wait is on someone else, but --waiting-on "${rec.waiting_on}" names the captain: ${USE_REVIEW}, finished firstmate work is --kind signoff, and a quick call is --kind question`);
+  }
+}
+
 // Applies the fields a caller supplied onto a record; absent fields are kept.
-export function applyFields(rec, f, now = new Date()) {
+// flags: creating and reclassify allow a kind change; notAReview skips the review-wording guard.
+export function applyFields(rec, f, now = new Date(), flags = {}) {
   if (f.title !== undefined) rec.title = oneLine(f.title, 'title');
   if (f.key !== undefined) rec.key = slug(f.key);
   if (f.kind !== undefined) {
-    if (!KINDS.has(f.kind)) throw new AskError(`kind must be question, command, wait or signoff: ${f.kind}`);
+    if (!KINDS.has(f.kind)) throw new AskError(`kind must be one of ${KIND_LIST}: ${f.kind} (fm-ask.sh kinds says which section each shows in)`);
+    if (rec.kind && rec.kind !== f.kind && !flags.creating && !flags.reclassify) {
+      throw new AskError(`${rec.id} is a ${rec.kind}; change its kind with fm-ask.sh reclassify ${rec.id} --kind ${f.kind}`);
+    }
     rec.kind = f.kind;
   }
   if (f.links !== undefined) rec.links = f.links.map(cleanLink);
@@ -386,7 +454,23 @@ export function applyFields(rec, f, now = new Date()) {
     rec.source = f.source;
   }
   if (f.source_ref !== undefined) rec.source_ref = f.source_ref === null ? null : oneLine(f.source_ref, 'source ref');
+  if (f.requested_by !== undefined) rec.requested_by = f.requested_by === null ? null : oneLine(f.requested_by, 'requested by');
+  if (f.requested_at !== undefined) rec.requested_at = f.requested_at === null ? null : isoTime(f.requested_at, now, 'requested-at');
+  if (f.urgent !== undefined) rec.urgent = f.urgent === null || f.urgent === '' ? null : oneLine(f.urgent, 'urgent');
+  checkKindFit(rec, f, flags);
+  if (rec.kind === 'review') {
+    rec.items ??= [];
+    rec.urgent ??= null;
+    rec.requested_at ??= rec.created_at || now.toISOString();
+    if (!rec.requested_by) throw new AskError('a review needs --requested-by <who asked the captain for it>');
+    if (!(rec.options || []).length) {
+      rec.options = REVIEW_ACTIONS.map((o) => ({ ...o, recommended: false }));
+    } else if (!rec.options.some((o) => o.verb === 'go')) {
+      throw new AskError('a review needs a go option (--verb go on one --option)');
+    }
+  }
   if (rec.kind === 'signoff') {
+    rec.urgent ??= null;
     rec.subject ??= 'other';
     rec.items ??= [];
     rec.source ??= 'firstmate';
@@ -403,8 +487,9 @@ export function applyFields(rec, f, now = new Date()) {
   return rec;
 }
 
-export function addAsk(asksDir, fields, now = new Date()) {
+export function addAsk(asksDir, fields, now = new Date(), flags = {}) {
   if (fields.title === undefined) throw new AskError('add needs --title');
+  if (fields.kind === undefined) throw new AskError(`add needs --kind (${KIND_LIST}); fm-ask.sh kinds says which section each shows in`);
   return withLock(asksDir, () => {
     const n = nextNumber(asksDir);
     const at = now.toISOString();
@@ -435,7 +520,7 @@ export function addAsk(asksDir, fields, now = new Date()) {
       revision: 1,
       answer: null,
       outcome: null,
-    }, { ...fields, key: undefined }, now);
+    }, { ...fields, key: undefined }, now, { ...flags, creating: true });
     writeJsonAtomic(recordPath(asksDir, rec.id), rec);
     fs.writeFileSync(path.join(asksDir, '.next-id'), `${n + 1}\n`);
     return rec;
@@ -455,8 +540,57 @@ export function mutateAsk(asksDir, id, change, now = new Date()) {
   });
 }
 
-export function updateAsk(asksDir, id, fields, now = new Date()) {
-  return mutateAsk(asksDir, id, (rec) => applyFields(rec, fields, now), now);
+export function updateAsk(asksDir, id, fields, now = new Date(), flags = {}) {
+  return mutateAsk(asksDir, id, (rec) => applyFields(rec, fields, now, flags), now);
+}
+
+// Moves open or sleeping asks to another kind, rewriting what the new kind needs
+// (actions, items) and dropping what it cannot carry. Every id is converted and
+// checked before any record is written, so one bad id changes nothing.
+export function reclassifyAsks(asksDir, ids, target, extra = {}, now = new Date(), flags = {}) {
+  if (!ids.length) throw new AskError('reclassify needs at least one ask id');
+  if (!KINDS.has(target)) throw new AskError(`kind must be one of ${KIND_LIST}: ${target}`);
+  return withLock(asksDir, () => {
+    const out = ids.map((id) => {
+      const rec = readAsk(asksDir, id);
+      if (rec.status !== 'open' && rec.status !== 'sleeping') throw new AskError(`${id} is already ${rec.status}; only an open or sleeping ask is reclassified`);
+      return convertKind(rec, target, extra, now, flags);
+    });
+    for (const rec of out) writeJsonAtomic(recordPath(asksDir, rec.id), rec);
+    return out;
+  });
+}
+
+function convertKind(old, target, extra, now, flags) {
+  const rec = structuredClone(old);
+  const from = rec.kind || 'question';
+  rec.kind = target;
+  if (target !== 'wait') rec.waiting_on = null;
+  if (target !== 'command') rec.command = null;
+  if (target !== 'review') { delete rec.requested_by; delete rec.requested_at; }
+  if (target !== 'signoff') { delete rec.subject; delete rec.source; delete rec.source_ref; }
+  if (!ITEMIZED.has(target)) {
+    delete rec.items; delete rec.urgent;
+    rec.options = target === 'wait' ? [] : (rec.options || []).map(({ verb, label_all, label_rest, detail_all, tick, ...o }) => o);
+  } else {
+    if (!(rec.items || []).length) {
+      const link = (rec.links || [])[0];
+      rec.items = [cleanItem(link ? { label: link.label, url: link.url } : { label: rec.title }, 0)];
+    }
+    if (!(ITEMIZED.has(from) && (rec.options || []).some((o) => o.verb === 'go'))) {
+      rec.options = [];
+      for (const it of rec.items) it.answer = null;
+      rec.answer = null;
+      rec.status = 'open';
+      rec.until = null;
+    }
+  }
+  const fields = { kind: target };
+  for (const k of ['waiting_on', 'command', 'requested_by', 'requested_at', 'urgent', 'subject']) if (extra[k] !== undefined) fields[k] = extra[k];
+  applyFields(rec, fields, now, { ...flags, reclassify: true });
+  rec.revision = old.revision + 1;
+  rec.updated_at = now.toISOString();
+  return rec;
 }
 
 export function reopenAsk(asksDir, id, now) {
@@ -473,7 +607,7 @@ export function reopenAsk(asksDir, id, now) {
 
 export function recordAnswer(rec, answer, now = new Date()) {
   if (rec.kind === 'wait') throw new AskError(`${rec.id} is a wait on ${rec.waiting_on}; there is nothing to answer`);
-  if (rec.kind === 'signoff') throw new AskError(`${rec.id} is a signoff; answer it with one of its actions`);
+  if (isItemized(rec)) throw new AskError(`${rec.id} is a ${rec.kind}; answer it with one of its actions`);
   if (rec.status === 'closed') throw new AskError(`${rec.id} is already closed`);
   rec.answer = { at: now.toISOString(), ...answer };
   if (answer.action === 'later') {
@@ -491,7 +625,7 @@ export function recordAnswer(rec, answer, now = new Date()) {
 // left unanswered, and only then does the record itself become answered (or, when
 // every answer was hold, sleep with no wake time: "on hold").
 export function recordSignoffAnswer(rec, a, now = new Date()) {
-  if (rec.kind !== 'signoff') throw new AskError(`${rec.id} is not a signoff`);
+  if (!isItemized(rec)) throw new AskError(`${rec.id} is not a signoff or review`);
   if (rec.status !== 'open' && rec.status !== 'sleeping') throw new AskError(`${rec.id} is already ${rec.status}`);
   const option = (rec.options || []).find((o) => o.label === a.choice && o.verb);
   if (!option) throw new AskError(`"${a.choice}" is not one of ${rec.id}'s sign-off actions`);
@@ -533,7 +667,7 @@ export function wakeSignoff(rec) {
 }
 
 export function answerFromChat(asksDir, id, { text, choice, item }, now = new Date()) {
-  return mutateAsk(asksDir, id, (rec) => rec.kind === 'signoff'
+  return mutateAsk(asksDir, id, (rec) => isItemized(rec)
     ? recordSignoffAnswer(rec, { via: 'chat', choice, note: text, item, delivery: 'chat' }, now).rec
     : recordAnswer(rec, {
     via: 'chat',
@@ -663,6 +797,11 @@ function parseFieldArgs(args) {
       case '--task': f.task = take(i, a); i += 1; break;
       case '--task-home': f.task_home = take(i, a); i += 1; break;
       case '--release': f.release = true; break;
+      case '--requested-by': f.requested_by = take(i, a); i += 1; break;
+      case '--requested-at': f.requested_at = take(i, a); i += 1; break;
+      case '--urgent': f.urgent = take(i, a); i += 1; break;
+      case '--not-urgent': f.urgent = null; break;
+      case '--not-a-review': flags.notAReview = true; break;
       case '--json': flags.json = true; break;
       default: throw new AskError(`unknown argument: ${a}\n${USAGE}`);
     }
@@ -687,20 +826,36 @@ export function main(argv, env = process.env) {
   switch (cmd) {
     case 'add': {
       const { f, flags } = parseFieldArgs(rest);
-      emit(addAsk(asks, f), flags.json);
+      emit(addAsk(asks, f, new Date(), flags), flags.json);
       return 0;
     }
     case 'update': {
       const [id, ...more] = rest;
       const { f, flags } = parseFieldArgs(more);
-      emit(updateAsk(asks, id, f), flags.json);
+      emit(updateAsk(asks, id, f, new Date(), flags), flags.json);
       return 0;
     }
     case 'reopen': {
       const [id, ...more] = rest;
       const { f, flags } = parseFieldArgs(more);
       reopenAsk(asks, id);
-      emit(Object.keys(f).length ? updateAsk(asks, id, f) : readAsk(asks, id), flags.json);
+      emit(Object.keys(f).length ? updateAsk(asks, id, f, new Date(), flags) : readAsk(asks, id), flags.json);
+      return 0;
+    }
+    case 'reclassify': {
+      const ids = [];
+      let i = 0;
+      while (i < rest.length && !rest[i].startsWith('--')) ids.push(rest[i++]);
+      const { f, flags } = parseFieldArgs(rest.slice(i));
+      const { kind, ...extra } = f;
+      if (!kind) throw new AskError('reclassify needs --kind <kind>');
+      const other = Object.keys(extra).filter((k) => !['waiting_on', 'command', 'requested_by', 'requested_at', 'urgent', 'subject'].includes(k));
+      if (other.length) throw new AskError(`reclassify changes only the kind and what it needs; use update for ${other.join(', ')}`);
+      for (const rec of reclassifyAsks(asks, ids, kind, extra, new Date(), flags)) emit(rec, flags.json);
+      return 0;
+    }
+    case 'kinds': {
+      for (const [kind, section] of Object.entries(KIND_SECTION)) process.stdout.write(`${kind}\t${SECTIONS[section]}\n`);
       return 0;
     }
     case 'answer': {

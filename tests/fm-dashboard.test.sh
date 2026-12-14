@@ -117,8 +117,8 @@ test_lifecycle_start_status_url_stop() {
 test_state_api_serves_records_holds_and_refuses_foreign_hosts() {
   local home url body code headers
   home=$(dash_home api)
-  ask "$home" add --title "Merge web 1234?" --option "Merge" --option "Wait" --recommend 1 >/dev/null || fail "add Q1"
-  ask "$home" add --title "Settled already" >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --title "Merge web 1234?" --option "Merge" --option "Wait" --recommend 1 >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "Settled already" >/dev/null || fail "add Q2"
   ask "$home" close Q2 --outcome "Merged" >/dev/null || fail "close Q2"
   cat > "$home/state/captain-view.json" <<'EOF'
 {"schema":"fm-captain-view.v1","cards":[
@@ -150,7 +150,7 @@ test_events_push_a_new_ask_live() {
   curl -sN --max-time 15 "${url}api/events" > "$out" 2>/dev/null &
   pid=$!
   wait_for file_has "$out" "event: state" || { kill "$pid" 2>/dev/null; fail "the stream opens with a state event"; }
-  ask "$home" add --title "Fresh question for the stream" >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Fresh question for the stream" >/dev/null || fail "add"
   wait_for file_has "$out" "Fresh question for the stream" || { kill "$pid" 2>/dev/null; fail "a new ask reaches the open stream"; }
   kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
@@ -160,16 +160,16 @@ test_events_push_a_new_ask_live() {
 test_alerts_fire_for_new_questions_only() {
   local home url
   home=$(dash_home alerts)
-  ask "$home" add --title "Already here at start" >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "Already here at start" >/dev/null || fail "add Q1"
   url=$(start "$home") || fail "start: $url"
-  ask "$home" add --title "Brand new question" >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --title "Brand new question" >/dev/null || fail "add Q2"
   ask "$home" add --title "Just a wait" --kind wait --waiting-on Carol >/dev/null || fail "add Q3"
   wait_for file_has "$home/notified" "Brand new question" || fail "a new question raises an alert"
   assert_contains "$(cat "$home/notified")" "Firstmate: Q2 needs you|Brand new question|${url}#Q2" "the alert names the ask and links its card"
   assert_not_contains "$(cat "$home/notified")" "Already here at start" "asks present at start are not re-announced"
   assert_not_contains "$(cat "$home/notified")" "Just a wait" "waits never alert"
   printf 'off\n' > "$home/config/dashboard-alerts"
-  ask "$home" add --title "Silenced question" >/dev/null || fail "add Q4"
+  ask "$home" add --kind question --title "Silenced question" >/dev/null || fail "add Q4"
   wait_for state_has "$url" "Silenced question" || fail "Q4 reaches the state"
   sleep 0.5
   assert_not_contains "$(cat "$home/notified")" "Silenced question" "dashboard-alerts off silences alerts"
@@ -195,7 +195,7 @@ note_of() {  # <home> <id>; the note body delivered for that ask
 test_page_answer_reaches_firstmate_and_is_recorded() {
   local home url code
   home=$(dash_home answer)
-  ask "$home" add --title "Merge web 1234?" --option "Merge now" --option "Wait for Bob" >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Merge web 1234?" --option "Merge now" --option "Wait for Bob" >/dev/null || fail "add"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Merge now","note":"ship it\nthen tell Alice"}')
   assert_equals 200 "$code" "the answer is accepted: $(cat "$POST_OUT")"
@@ -218,7 +218,7 @@ test_page_answer_reaches_firstmate_and_is_recorded() {
 test_answers_are_refused_when_unsafe_or_stale() {
   local home url code
   home=$(dash_home refuse)
-  ask "$home" add --title "Pick one" --option A --option B >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "Pick one" --option A --option B >/dev/null || fail "add Q1"
   ask "$home" add --title "Carol reviews" --kind wait --waiting-on Carol >/dev/null || fail "add Q2"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"A"}' "")
@@ -245,12 +245,12 @@ test_answers_are_refused_when_unsafe_or_stale() {
 test_summary_view_drops_bulk_and_adds_counts_and_order() {
   local home url full sum code out pid page_order
   home=$(dash_home summary)
-  ask "$home" add --title "First" --option A --option B >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "First" --option A --option B >/dev/null || fail "add Q1"
   ask "$home" add --title "Carol reviews" --kind wait --waiting-on Carol >/dev/null || fail "add Q2"
-  ask "$home" add --title "Third" --option A >/dev/null || fail "add Q3"
-  ask "$home" add --title "Later one" --option A >/dev/null || fail "add Q4"
-  ask "$home" add --title "Answered one" --option A >/dev/null || fail "add Q5"
-  ask "$home" add --title "Settled" >/dev/null || fail "add Q6"
+  ask "$home" add --kind question --title "Third" --option A >/dev/null || fail "add Q3"
+  ask "$home" add --kind question --title "Later one" --option A >/dev/null || fail "add Q4"
+  ask "$home" add --kind question --title "Answered one" --option A >/dev/null || fail "add Q5"
+  ask "$home" add --kind question --title "Settled" >/dev/null || fail "add Q6"
   ask "$home" close Q6 --outcome "Merged" >/dev/null || fail "close Q6"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q4","revision":1,"action":"later","until":"+2h"}')
@@ -265,7 +265,7 @@ test_summary_view_drops_bulk_and_adds_counts_and_order() {
   assert_equals null "$(jq -c '.view' <<<"$full")" "the default response has no view field"
   assert_equals null "$(jq -c '.counts' <<<"$full")" "the default response has no counts"
   assert_equals null "$(jq -c '.now' <<<"$full")" "the default response has no order"
-  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1,"signoff":0}' "$(jq -c .counts <<<"$sum")" "server-computed counts"
+  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1,"review":0,"signoff":0}' "$(jq -c .counts <<<"$sum")" "server-computed counts"
   assert_equals '["Q1","Q3"]' "$(jq -c .now <<<"$sum")" "ids that need the captain, in order"
   page_order=$(jq -c '.asks' <<<"$full" | node -e 'const o=require(process.argv[1]);let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(o.nowOrder(JSON.parse(s)))))' "$ROOT/bin/fm-dashboard-ui/order.cjs")
   assert_equals "$(jq -c .now <<<"$sum")" "$page_order" "the page's ordering module gives the same order"
@@ -275,7 +275,7 @@ test_summary_view_drops_bulk_and_adds_counts_and_order() {
   curl -sN --max-time 15 "${url}api/events?view=summary" > "$out" 2>/dev/null &
   pid=$!
   wait_for file_has "$out" '"view":"summary"' || { kill "$pid" 2>/dev/null; fail "the summary stream opens with a summary state"; }
-  ask "$home" add --title "Pushed into the summary stream" >/dev/null || fail "add Q7"
+  ask "$home" add --kind question --title "Pushed into the summary stream" >/dev/null || fail "add Q7"
   wait_for file_has "$out" "Pushed into the summary stream" || { kill "$pid" 2>/dev/null; fail "a new ask reaches the summary stream"; }
   kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
@@ -294,9 +294,9 @@ hpost() {  # <url> <json> <origin|-> [client-header]; status code, body in $POST
 test_herdr_header_answers_are_recorded_via_herdr() {
   local home url code
   home=$(dash_home herdr)
-  ask "$home" add --title "Pick one" --option A --option B >/dev/null || fail "add Q1"
-  ask "$home" add --title "Pick two" --option A --option B >/dev/null || fail "add Q2"
-  ask "$home" add --title "Pick three" --option A --option B >/dev/null || fail "add Q3"
+  ask "$home" add --kind question --title "Pick one" --option A --option B >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "Pick two" --option A --option B >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --title "Pick three" --option A --option B >/dev/null || fail "add Q3"
   url=$(start "$home") || fail "start: $url"
   code=$(hpost "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"A"}' - herdr)
   assert_equals 200 "$code" "header auth with no Origin is accepted: $(cat "$POST_OUT")"
@@ -325,8 +325,8 @@ test_herdr_header_answers_are_recorded_via_herdr() {
 test_later_defers_and_drop_answers() {
   local home url code until
   home=$(dash_home later)
-  ask "$home" add --title "Cache cost follow-up" >/dev/null || fail "add Q1"
-  ask "$home" add --title "Rename the bucket" >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --title "Cache cost follow-up" >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "Rename the bucket" >/dev/null || fail "add Q2"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"later","until":"+2h","note":"after lunch"}')
   assert_equals 200 "$code" "later is accepted: $(cat "$POST_OUT")"
@@ -353,7 +353,7 @@ test_held_ask_answers_through_the_hold_intake() {
   run_captain "$home" hold pick-colour --title "Pick a colour" --reason "Which colour ships?" --repo sample >/dev/null \
     || fail "hold"
   [ "$(jq -r .counts.total "$home/state/captain-view.json")" = 1 ] || fail "the hold is open"
-  ask "$home" add --title "Pick a colour" --option Red --option Blue --task pick-colour >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Pick a colour" --option Red --option Blue --task pick-colour >/dev/null || fail "add"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Red","note":"the bright one"}')
   assert_equals 200 "$code" "the held answer is accepted: $(cat "$POST_OUT")"
@@ -385,10 +385,10 @@ test_local_paths_in_an_ask_open_in_their_default_app() {
 printf '%s\n' "\$1" >> "$home/opened"
 EOF
   chmod +x "$home/opener"
-  ask "$home" add --title "Install 0.8.0?" \
+  ask "$home" add --kind question --title "Install 0.8.0?" \
     --context "Rollback commands are in the script: $script. Nothing is deleted." \
     --option "Done" >/dev/null || fail "add"
-  ask "$home" add --title "Other" --context "See $other" >/dev/null || fail "add other"
+  ask "$home" add --kind question --title "Other" --context "See $other" >/dev/null || fail "add other"
   url=$(FM_DASHBOARD_OPENER="$home/opener" start "$home") || fail "start: $url"
   code=$(post_open "$url" "{\"id\":\"Q1\",\"path\":\"$script\"}" "http://evil.example")
   assert_equals 403 "$code" "another origin cannot open files"
@@ -420,7 +420,7 @@ test_file_chips_in_an_ask_open_when_clicked_in_the_page() {
   # shellcheck disable=SC2016
   printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/opened.log"\n' "$home" > "$home/opener.sh"
   chmod +x "$home/opener.sh"
-  ask "$home" add --title "Look at the report" --context "Read $home/files/report.md first." --option Ship >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Look at the report" --context "Read $home/files/report.md first." --option Ship >/dev/null || fail "add"
   url=$(FM_DASHBOARD_OPENER="$home/opener.sh" start "$home") || fail "start: $url"
   log="$home/opened.log"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-chips-$$"
@@ -445,7 +445,7 @@ test_done_feed_and_wait_links() {
     printf 'done [at=%s]: far too old\n' "$old"
     printf 'done: no stamp at all\n'
   } > "$home/state/mate-a.status"
-  ask "$home" add --title "Settled" >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Settled" >/dev/null || fail "add"
   ask "$home" close Q1 --outcome "Merged it" >/dev/null || fail "close"
   cat > "$home/state/captain-view.json" <<'EOF'
 {"schema":"fm-captain-view.v1","cards":[
@@ -521,7 +521,7 @@ EOF
 test_wake_brings_a_snoozed_ask_back_without_sending() {
   local home url code notes
   home=$(dash_home wake)
-  ask "$home" add --title "Cache cost follow-up" --option "Run it" >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "Cache cost follow-up" --option "Run it" >/dev/null || fail "add Q1"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"wake"}')
   assert_equals 409 "$code" "an open ask has nothing to bring back"
@@ -592,7 +592,7 @@ test_one_start_request_per_task_and_nudge() {
 test_state_passes_option_who_through() {
   local home url body
   home=$(dash_home who)
-  ask "$home" add --title "Pick a plan" --option "Small fixes" --who firstmate --detail "opens draft PRs" --option "Not now" >/dev/null || fail "add"
+  ask "$home" add --kind question --title "Pick a plan" --option "Small fixes" --who firstmate --detail "opens draft PRs" --option "Not now" >/dev/null || fail "add"
   url=$(start "$home") || fail "start: $url"
   body=$(curl -sf "${url}api/state") || fail "GET /api/state"
   assert_equals "firstmate|null" "$(jq -r '.asks[0].options | map(.who | tostring) | join("|")' <<<"$body")" "state carries each option's who unchanged"
@@ -603,7 +603,7 @@ test_check_and_stop_requests_on_waits() {
   local home url body code nid
   home=$(dash_home waitreq)
   ask "$home" add --title "Sam reviews example-repo 12" --kind wait --waiting-on Sam >/dev/null || fail "add wait Q1"
-  ask "$home" add --title "A question" --option Yes >/dev/null || fail "add question Q2"
+  ask "$home" add --kind question --title "A question" --option Yes >/dev/null || fail "add question Q2"
   cat > "$home/state/captain-view.json" <<'JSON'
 {"schema":"fm-captain-view.v1","cards":[
  {"key":"(main)/vendor-review","state":"waiting-on","waiting_on":"Alex","title":"Vendor review PROJ-123","reason":"approved"}]}
@@ -702,7 +702,7 @@ JSON
   assert_equals start "$(curl -sf "${url}api/state" | jq -r '.backlog.items[] | select(.id == "queued-one") | .work.verb')" "an item with no verb is a start"
   mkdir -p "$home/state/inbox/handled"
   mv "$home/state/inbox/$nid.note" "$home/state/inbox/handled/"
-  ask "$home" add --title "Pick a colour" --task pick-colour --option Red --who captain >/dev/null || fail "add the question"
+  ask "$home" add --kind question --title "Pick a colour" --task pick-colour --option Red --who captain >/dev/null || fail "add the question"
   code=$(post_work "$url" '{"task":"pick-colour","request":"jkl012","verb":"decide"}')
   assert_equals 409 "$code" "an item that already has a question is refused"
   assert_contains "$(cat "$POST_OUT")" "already has a question, Q1" "the refusal names the question"
@@ -727,7 +727,7 @@ test_page_shows_who_and_sends_wait_and_decide_requests() {
  {"key":"example-mate/pick-colour","state":"needs-you","waiting_on":null,"title":"Pick a colour","reason":"red or blue",
   "options":[{"label":"Red","recommended":true},{"label":"Blue","recommended":false}]}]}
 JSON
-  ask "$home" add --title "Pick a plan" --option "Small fixes" --who firstmate --detail "opens draft PRs" --option "Not now" >/dev/null || fail "add question"
+  ask "$home" add --kind question --title "Pick a plan" --option "Small fixes" --who firstmate --detail "opens draft PRs" --option "Not now" >/dev/null || fail "add question"
   ask "$home" add --title "Sam reviews example-repo 12" --kind wait --waiting-on Sam >/dev/null || fail "add wait"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-v3req-$$"
@@ -972,13 +972,13 @@ test_done_feed_hides_tests_and_repeats_and_links_finished_items() {
   printf 'report\n' > "$home/data/r.md"
   tasks_in "$home" add ship-it "Ship the lint rule" >/dev/null || fail "add"
   tasks_in "$home" "done" ship-it --pr https://github.com/o/r/pull/5 >/dev/null || fail "done"
-  ask "$home" add --title "[TEST] seeded ask" >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "[TEST] seeded ask" >/dev/null || fail "add Q1"
   ask "$home" close Q1 --outcome "test" >/dev/null || fail "close Q1"
-  ask "$home" add --title "Merge web 1234?" --option "Merge it" >/dev/null || fail "add Q2"
-  ask "$home" add --title "Merge web 1234?" --option "Merge it" >/dev/null || fail "add Q3"
+  ask "$home" add --kind question --title "Merge web 1234?" --option "Merge it" >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --title "Merge web 1234?" --option "Merge it" >/dev/null || fail "add Q3"
   tasks_in "$home" add pick-colour "Pick a colour" >/dev/null || fail "add held"
   tasks_in "$home" hold pick-colour --reason "which colour" --kind captain >/dev/null || fail "hold"
-  ask "$home" add --title "Which colour?" --task pick-colour >/dev/null || fail "add Q4"
+  ask "$home" add --kind question --title "Which colour?" --task pick-colour >/dev/null || fail "add Q4"
   tasks_in "$home" "done" pick-colour >/dev/null || fail "settle the hold"
   url=$(start "$home") || fail "start: $url"
   [ "$(post "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"Merge it","note":"go"}')" = 200 ] || fail "answer Q3"
@@ -1058,7 +1058,7 @@ test_internal_host_label_follows_the_private_config() {
   local home url out
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
   home=$(dash_home internalhost)
-  ask "$home" add --title "Read the pages" --option Ship \
+  ask "$home" add --kind question --title "Read the pages" --option Ship \
     --context "See https://tools.example.com/page and https://other.example.org/page for details." >/dev/null || fail "add"
   url=$(start "$home") || fail "start: $url"
   assert_equals "" "$(curl -s "${url}api/state" | jq -r '.sources.internal_host')" "unset means no internal host"
@@ -1155,7 +1155,7 @@ test_signoff_on_a_held_task_uses_the_hold_intake_once() {
 test_signoffs_have_their_own_count_order_and_never_alert() {
   local home url sum
   home=$(dash_home signoff-order)
-  ask "$home" add --title "A question" --option A >/dev/null || fail "add question"
+  ask "$home" add --kind question --title "A question" --option A >/dev/null || fail "add question"
   add_stack "$home" || fail "add stack"
   ask "$home" add --kind signoff --subject branch --title "Token rule" --item "fm/token-rule" --item-branch fm/token-rule >/dev/null || fail "add branch"
   ask "$home" add --kind signoff --subject design --title "Held design" --item "Mockup" --item-path "$home/m.html" >/dev/null || fail "add design"
@@ -1165,7 +1165,7 @@ test_signoffs_have_their_own_count_order_and_never_alert() {
   sum=$(curl -sf "${url}api/state?view=summary") || fail "GET summary"
   assert_equals '["Q2","Q3"]' "$(jq -c .signoff <<<"$sum")" "open sign-offs, oldest first"
   assert_equals '["Q1"]' "$(jq -c .now <<<"$sum")" "sign-offs are not questions"
-  assert_equals '{"needs_you":1,"waiting":0,"snoozed":0,"handed_over":0,"signoff":2}' "$(jq -c .counts <<<"$sum")" "their own count, and a held one is not snoozed"
+  assert_equals '{"needs_you":1,"waiting":0,"snoozed":0,"handed_over":0,"review":0,"signoff":2}' "$(jq -c .counts <<<"$sum")" "their own count, and a held one is not snoozed"
   sleep 0.5
   assert_not_contains "$(cat "$home/notified" 2>/dev/null)" "Page uploads" "a sign-off never raises a desktop alert"
   pass "sign-offs have their own count and order and never alert"
@@ -1175,7 +1175,7 @@ test_signoff_row_requests_reach_firstmate_without_answering() {
   local home url code first second
   home=$(dash_home signoff-request)
   add_stack "$home" || fail "add"
-  ask "$home" add --title "A question" --option A >/dev/null || fail "add question"
+  ask "$home" add --kind question --title "A question" --option A >/dev/null || fail "add question"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"fix"}')
   assert_equals 200 "$code" "fix request: $(cat "$POST_OUT")"
@@ -1314,7 +1314,7 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   local home url out
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
   home=$(dash_home signoff-page)
-  ask "$home" add --title "Keep the export on?" --option Yes --option No >/dev/null || fail "add question"
+  ask "$home" add --kind question --title "Keep the export on?" --option Yes --option No >/dev/null || fail "add question"
   add_stack "$home" || fail "add stack"
   ask "$home" add --kind signoff --subject branch --title "One token rule" --context "Every command reads the same token." \
     --chip "tests pass" --item "fm/token-rule" --item-branch fm/token-rule --item-commits 3 >/dev/null || fail "add branch"
@@ -1322,9 +1322,9 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-signoff-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1
-  out=$(page_eval "document.querySelector('#h-signoff')?.textContent || ''")
-  assert_contains "$out" "Ready for your sign-off" "the section is named for the act"
-  out=$(page_eval "document.querySelector('#soSec .count')?.textContent || ''")
+  out=$(page_eval "[document.querySelector('#h-queue')?.textContent, document.querySelector('#h-signoff')?.textContent].join(' / ')")
+  assert_contains "$out" "Your queue / To sign off" "the queue section and its sign-off group are named for the act"
+  out=$(page_eval "document.querySelector('#soSec .fold__h .count')?.textContent || ''")
   assert_contains "$out" "2" "the header counts what waits"
   out=$(page_eval "[...document.querySelectorAll('#Q2 .acts .abtn')].map((b) => b.textContent.replace(/\\s+/g, ' ').trim()).join(' || ')")
   assert_contains "$out" "Make all 3 live" "a stack's go button says how many go live"
@@ -1332,8 +1332,8 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   assert_contains "$out" "Looks good, keep in draft" "the hold button"
   out=$(page_eval "[...document.querySelectorAll('#Q3 .acts .abtn')].map((b) => b.firstChild.textContent).join(' | ')")
   assert_contains "$out" "Land it on main | Looks good, hold | Needs changes… | Throw it away…" "a branch has its own words"
-  out=$(page_eval "document.querySelector('#nowMain').innerText + ' ' + document.querySelector('#soSec').innerText")
-  assert_not_contains "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" "review" "the word review is not used"
+  out=$(page_eval "document.querySelector('#grp-signoff').innerText")
+  assert_not_contains "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" "review" "the sign-off group never calls finished work a review"
   page_eval "document.querySelector('#Q2 .so__items .it:nth-child(2) .tick').click()" >/dev/null
   sleep 1
   assert_equals "open 2" "$(field "$home" Q2 '[.status, .revision] | join(" ")')" "ticking one PR answers only that item"
@@ -1354,7 +1354,73 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   pass "the page shows the sign-off section, folds it, and signs off one item"
 }
 
+add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 sign-off, Q5 wait, Q6 legacy record with no kind
+  ask "$1" add --kind question --title "Keep the export on?" --option Yes >/dev/null &&
+    ask "$1" add --kind review --title "Re-review acme/web 6079" --key web-6079 --requested-by Bob --requested-at 2026-12-01T09:00:00Z \
+      --item "acme/web 6079" --item-repo acme/web --item-number 6079 --item-url https://github.com/acme/web/pull/6079 >/dev/null &&
+    ask "$1" add --kind review --title "Review TRD ABC-123" --requested-by Alice --urgent "Alice asked for it before Friday" \
+      --item "ABC-123 TRD" --item-url https://example.com/abc-123 >/dev/null &&
+    ask "$1" add --kind signoff --subject branch --title "One token rule" --item fm/token-rule --item-branch fm/token-rule >/dev/null &&
+    ask "$1" add --kind wait --title "Carol reviews" --waiting-on Carol >/dev/null || return 1
+  jq 'del(.kind) | .id = "Q6" | .n = 6 | .key = "legacy" | .title = "Legacy ask with no kind"' "$1/state/asks/Q1.json" > "$1/state/asks/Q6.json"
+}
+
+test_reviews_have_their_own_order_count_and_press_wording() {
+  local home url sum code
+  home=$(dash_home review-order)
+  add_reviews "$home" || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "GET summary"
+  assert_equals '["Q3","Q2"]' "$(jq -c .review <<<"$sum")" "reviews: urgent first, then longest asked"
+  assert_equals '["Q4"]' "$(jq -c .signoff <<<"$sum")" "a review is not a sign-off"
+  assert_equals '["Q1","Q6"]' "$(jq -c .now <<<"$sum")" "a review is not a question, and a record with no kind still needs an answer"
+  assert_equals '{"needs_you":2,"waiting":1,"snoozed":0,"handed_over":0,"review":2,"signoff":1}' "$(jq -c .counts <<<"$sum")" "each section has its own count"
+  code=$(post "$url" '{"id":"Q2","revision":1,"action":"answer","choice":"Not yet"}')
+  assert_equals 200 "$code" "not yet: $(cat "$POST_OUT")"
+  assert_equals "sleeping null" "$(field "$home" Q2 '[.status, (.until | tostring)] | join(" ")')" "not yet parks the review with no wake time"
+  assert_contains "$(note_text "$home" "$(field "$home" Q2 .answer.note_id)")" \
+    "Captain review from the dashboard [web-6079] Q2 acme/web 6079: Not yet" "firstmate reads a review press as a review"
+  code=$(post "$url" '{"id":"Q2","revision":2,"action":"wake"}')
+  assert_equals "200 open" "$code $(field "$home" Q2 .status)" "a parked review goes back on the list"
+  code=$(post "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"Done","note":"posted"}')
+  assert_equals 200 "$code" "done: $(cat "$POST_OUT")"
+  assert_equals "answered go" "$(field "$home" Q3 '[.status, .items[0].answer.verb] | join(" ")')" "done settles the review"
+  sleep 0.5
+  assert_not_contains "$(cat "$home/notified" 2>/dev/null)" "ABC-123" "a review never raises a desktop alert"
+  pass "reviews have their own order and count, and a press reaches firstmate as a review"
+}
+
+test_page_shows_your_queue_with_reviews_first_and_urgent_marked() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home review-page)
+  add_reviews "$home" || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-review-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_eval "document.querySelector('#nowTitle').textContent")
+  assert_contains "$out" "2 need your answer" "the answer section counts questions and the record with no kind"
+  out=$(page_eval "[...document.querySelectorAll('#soSec .qgroup__t')].map((e) => e.textContent).join(' | ') + ' / ' + [...document.querySelectorAll('#grp-review article.so')].map((e) => e.id).join(',') + ' / ' + [...document.querySelectorAll('#grp-signoff article.so')].map((e) => e.id).join(',')")
+  assert_contains "$out" "To review | To sign off / Q3,Q2 / Q4" "your queue holds reviews then sign-offs, urgent first"
+  out=$(page_eval "document.querySelector('#Q3 .urgent')?.textContent + ' / ' + document.querySelector('#Q3 .so__who')?.textContent")
+  assert_contains "$out" "Urgent / Asked by Alice · Alice asked for it before Friday" "an urgent review says who asked and why it is urgent"
+  out=$(page_eval "[...document.querySelectorAll('#Q2 .acts .abtn')].map((b) => b.firstChild.textContent).join(' | ')")
+  assert_contains "$out" "Done | Not yet | Not mine" "a review offers done, not yet and not mine"
+  out=$(page_eval "document.querySelector('#Q2 .thing a')?.target + ' ' + document.querySelector('#Q2 .thing a')?.rel")
+  assert_contains "$out" "_blank noopener" "the review link opens in a new tab"
+  out=$(page_eval "document.querySelector('#waits').innerText")
+  assert_contains "$out" "Carol" "a wait stays under waiting on others"
+  page_eval "[...document.querySelectorAll('#Q3 .acts .abtn')][0].click()" >/dev/null
+  sleep 1
+  assert_equals "answered go" "$(field "$home" Q3 '[.status, .items[0].answer.verb] | join(" ")')" "pressing done on the page settles the review"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the page shows your queue with reviews first and urgent ones marked"
+}
+
 fm_test_run \
+  test_reviews_have_their_own_order_count_and_press_wording \
+  test_page_shows_your_queue_with_reviews_first_and_urgent_marked \
   test_signoff_press_goes_to_firstmate_per_item_and_settles \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
   test_signoffs_have_their_own_count_order_and_never_alert \

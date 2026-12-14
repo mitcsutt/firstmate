@@ -3,7 +3,7 @@ name: captain-asks
 description: >-
   Keep one live page of everything waiting on the captain, so asks stop scattering across chat messages: a Lavish page, or the firstmate dashboard when the captain surface is `dashboard`.
   Use when the captain invokes /captain-asks or asks for a live page, list, or board of the asks waiting on them.
-  Also use when adding or removing an ask, on a procevent lavish wake whose source id is the asks page's, and on an inbox note that starts with `Captain answer from the dashboard` or `Captain sign-off from the dashboard`, or names the dashboard as its source.
+  Also use when adding or removing an ask, on a procevent lavish wake whose source id is the asks page's, and on an inbox note that starts with `Captain answer from the dashboard`, `Captain sign-off from the dashboard` or `Captain review from the dashboard`, or names the dashboard as its source.
 user-invocable: true
 metadata:
   internal: true
@@ -29,8 +29,19 @@ The page is at `bin/fm-dashboard.sh url`, and session start keeps its server run
 If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; if that fails, tell the captain in one line and ask in chat as before.
 `bin/fm-ask.sh --help` owns the record fields and commands.
 
-- Open each ask with `bin/fm-ask.sh add` the moment it opens, with its options, every PR as a `--link`, and the full context.
-  A command for the captain to run is `--kind command`; a wait on someone else is `--kind wait --waiting-on <who>`, never a question.
+- Open each ask with `bin/fm-ask.sh add --kind <kind>` the moment it opens, with its options, every PR as a `--link`, and the full context.
+  Pick the kind by what the ask needs from the captain; each kind shows in exactly one page section (`bin/fm-ask.sh kinds`):
+
+  | The ask | Kind | Section |
+  | --- | --- | --- |
+  | A quick call firstmate is blocked on, including a yes on a drafted reply, post or ticket change | `question` | Needs your answer |
+  | An exact command the captain must run | `command` | Needs your answer |
+  | A review a teammate asked the captain for (their TRD, PR or doc) | `review --requested-by <who>`, plus `--urgent <why>` when someone is chasing | Your queue: To review |
+  | Finished firstmate work waiting on a go-ahead (report, design, branch, draft PR, a retest) | `signoff` (see "Sign-offs") | Your queue: To sign off |
+  | Waiting on anyone other than the captain | `wait --waiting-on <who>` | Waiting on others |
+
+  `bin/fm-ask.sh` refuses an ask that reads as another kind, such as a review filed as a question or a wait on the captain; file it under the kind the refusal names rather than rewording it to get past the check.
+  Move an open record to its right kind with `bin/fm-ask.sh reclassify <id>... --kind <kind>`, never by closing and re-adding it.
   Give a wait every PR and ticket as a `--link`, `--next` for what happens once it clears, and `--checked-at now` whenever you re-read its live state; the page's detail drawer shows them.
   Pass `--who firstmate|captain|nobody` after every `--option`, and write its `--detail` as the verb phrase that follows that actor; the page shows who acts from `--who` and never guesses it.
   When a captain hold backs the ask, pass `--task` (plus `--task-home` for a secondmate's hold, and `--release` when the answer should resume held work) so a page answer goes through the keyed-answer intake.
@@ -68,7 +79,7 @@ That covers a scout report that recommends building, a design round, a local-onl
 File it at the point you would otherwise tell the captain in chat that it is ready, with `bin/fm-ask.sh add --kind signoff --subject pr|prready|plan|design|branch --title <title> --item <label> ...`.
 `bin/fm-ask.sh --help` owns the item fields, and the subject fills in the four buttons and what each says happens next.
 Give each item its link, path or branch, put the key points as `--context` bullets and any cross-repo order as a `Merge order:` line, and pass `--task <held task> --release` when a captain hold backs it.
-A sign-off sits under "Ready for your sign-off" on the page, with its own count, and never counts as a question.
+A sign-off sits under "Your queue", "To sign off" on the page, with its own count, and never counts as a question.
 Nothing a button says happens until you do it, so act on each note under the ordinary authority rules and then close the ask with `bin/fm-ask.sh close`.
 
 A press arrives as `Captain sign-off from the dashboard [<key>] Q<n> <item names>: <button> | comment: <text>`, once per item when the captain ticks items one at a time.
@@ -88,6 +99,19 @@ What each button means:
 `Have Firstmate fix it` and `Have Firstmate answer them` arrive as `Captain sign-off from the dashboard [<key>] Q<n> <item name>: <that text>`.
 They answer nothing: dispatch a fix for that one item, or reply to its comments and fix what they ask, and leave its sign-off as it stands.
 A source can also file sign-offs for you; `docs/configuration.md` "Dashboard settings" lists the opt-in ones.
+
+### Reviews
+
+A review a teammate asked the captain for is never a question or a sign-off: it is not firstmate's work, it is slow, and its urgency comes from whoever asked.
+File it with `bin/fm-ask.sh add --kind review --requested-by <who> --title <title> --item <label> --item-url <url>`, adding `--urgent "<who is chasing>"` when they chase and `--requested-at` when they asked earlier than now.
+It sits under "Your queue", "To review", urgent first and then longest-asked first.
+A press arrives as `Captain review from the dashboard [<key>] Q<n> <item name>: <button> | comment: <text>`:
+
+| Button | You do |
+| --- | --- |
+| `Done` | The captain posted the review. Update the ticket the way its tracker expects, under the ordinary authority rules, then close the ask. |
+| `Not yet` | Nothing. The review is parked on the list, and the page offers "Put it back". |
+| `Not mine` | The captain has confirmed. Close the ask; tell no one unless the captain's comment asks for it. |
 
 ### Switching surfaces
 
