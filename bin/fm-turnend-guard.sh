@@ -210,6 +210,72 @@ if [ "$CLAUDE_MODE" -eq 1 ]; then
   . "$SCRIPT_DIR/fm-session-lock-lib.sh"
 fi
 
+# --- dashboard ask-record bounce (--claude only) ------------------------------
+# docs/turnend-guard.md "Dashboard ask-record bounce" owns the contract. Every
+# early return lets the supervision checks below decide the stop unchanged.
+ASK_BOUNCE_FILE="$STATE/.turnend-ask-bounce"
+ASK_PR_RE='https://[^[:space:]]+/(pull|merge_requests)/[0-9]+'
+ASK_PHRASE_RE='want me to|(shall|should) i([^a-z]|$)|do you want|would you like|awaiting your|your call|your go-ahead|your go ahead|your approval|ok(ay)? to merge|please confirm'
+ASK_CMD_RE='fm-ask\.(sh|mjs)["'"'"']?\s+(add|update|close|reopen)(\s|$)'
+ask_record_bounce() {
+  local surface text transcript sid prompt_id now prior_sid='' prior_prompt='' prior_at=0 ran trigger tmp
+  [ "$CLAUDE_MODE" -eq 1 ] || return 0
+  [ -n "${FM_CAPTAIN_SURFACE:-}" ] || [ -f "$CONFIG/captain-surface" ] || return 0
+  surface=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-dashboard.sh" surface 2>/dev/null) || return 0
+  [ "$surface" = dashboard ] || return 0
+  transcript=$(printf '%s' "$PAYLOAD" | jq -r '.transcript_path // empty | strings' 2>/dev/null) || return 0
+  [ -n "$transcript" ] && [ -r "$transcript" ] || return 0
+  text=$(printf '%s' "$PAYLOAD" | jq -r '.last_assistant_message // empty | strings' 2>/dev/null) || return 0
+  if [ -z "$text" ]; then
+    text=$(tail -c 2000000 "$transcript" | jq -R -r -s '
+      [split("\n")[] | fromjson? | select(type == "object" and .type == "assistant")
+       | [.message.content[]? | select(.type == "text") | .text] | select(length > 0) | join("\n")]
+      | last // empty' 2>/dev/null) || return 0
+  fi
+  if printf '%s' "$text" | grep -Eq "$ASK_PR_RE"; then
+    trigger='names a PR'
+  elif printf '%s' "$text" | grep -Eiq "$ASK_PHRASE_RE"; then
+    trigger='asks the captain for something'
+  else
+    return 0
+  fi
+  sid=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // "unknown" | tostring' 2>/dev/null || printf 'unknown')
+  prompt_id=$(printf '%s' "$PAYLOAD" | jq -r '.prompt_id // empty | tostring' 2>/dev/null || true)
+  now=$(date +%s)
+  if [ -f "$ASK_BOUNCE_FILE" ]; then
+    prior_sid=$(sed -n 's/^session=//p' "$ASK_BOUNCE_FILE" 2>/dev/null || true)
+    prior_prompt=$(sed -n 's/^prompt=//p' "$ASK_BOUNCE_FILE" 2>/dev/null || true)
+    prior_at=$(sed -n 's/^at=//p' "$ASK_BOUNCE_FILE" 2>/dev/null || true)
+    case "$prior_at" in ''|*[!0-9]*) prior_at=0 ;; esac
+  fi
+  if [ "$prior_sid" = "$sid" ]; then
+    [ -n "$prompt_id" ] && [ "$prior_prompt" = "$prompt_id" ] && return 0
+    [ "$STOP_HOOK_ACTIVE" = true ] && [ $((now - prior_at)) -lt 600 ] && return 0
+  fi
+  ran=$(tail -c 2000000 "$transcript" | jq -R -r -s --arg re "$ASK_CMD_RE" '
+    [split("\n")[] | fromjson? | select(type == "object")] as $e
+    | ([range(0; $e | length) | select(
+        $e[.].type == "user" and ($e[.].isMeta != true)
+        and ((($e[.].message.content | type) == "string")
+          or ([$e[.].message.content[]? | select(.type == "tool_result")] | length) == 0))]
+       | last // -1) as $start
+    | [$e[($start + 1):][] | select(.type == "assistant") | .message.content[]?
+       | select(.type == "tool_use") | (.input.command // empty) | strings | select(test($re))]
+    | length > 0' 2>/dev/null) || return 0
+  [ "$ran" = false ] || return 0
+  fm_session_lock_foreign_owner_live "$STATE" && return 0
+  tmp="$ASK_BOUNCE_FILE.tmp.$$"
+  if ! printf 'session=%s\nprompt=%s\nat=%s\n' "$sid" "$prompt_id" "$now" > "$tmp" 2>/dev/null \
+    || ! mv -f "$tmp" "$ASK_BOUNCE_FILE" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  printf '●  DASHBOARD ASK RECORD FIRST: this reply %s, but no bin/fm-ask.sh add, update, close or reopen ran this turn.\n' "$trigger" >&2
+  printf '●  File or update the dashboard record with bin/fm-ask.sh first, then give the reply again. This bounce happens once per turn.\n' >&2
+  exit 2
+}
+ask_record_bounce
+
 BUDGET_FILE="$STATE/.turnend-claude-blocks"
 BUDGET_LOCK="$STATE/.turnend-claude-blocks.lock"
 OWNER_LOCK="$STATE/.claude-autoarm.lock"

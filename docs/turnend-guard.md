@@ -23,6 +23,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | How long a beacon stays fresh | [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) |
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
+| Why a Claude reply naming a PR or asking the captain bounced | [Dashboard ask-record bounce](#dashboard-ask-record-bounce) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
 | Antigravity's parked hook and opt-in background supervision | [Antigravity park](#antigravity-park) |
 | Known gaps | [Compatibility limits](#compatibility-limits) |
@@ -469,6 +470,16 @@ The alarm cannot repeat during that failure episode, and a later unhealthy stop 
 Every suppressed continuation in the episode emits one reason line instead of an empty rewake body, stating why no operator notice repeats and whether a Stop-owned retry stays scheduled.
 A Claude failure notice describes the automatic mechanism as broken and does not direct a routine manual background arm.
 
+### Dashboard ask-record bounce
+
+In `--claude` mode only, and only when `bin/fm-dashboard.sh surface` reports `dashboard` (see [captain surface](configuration.md#captain-surface-configcaptain-surface)), the guard checks the reply before its supervision checks.
+It bounces the Stop once with exit status 2 when the payload's `last_assistant_message` (or, without that field, the transcript's last assistant text) names a GitHub `/pull/<n>` or GitLab `/merge_requests/<n>` `https://` URL or contains one of a short list of explicit ask phrases.
+The bounce tells Firstmate to file or update the dashboard record with `bin/fm-ask.sh` first, then give the reply again.
+A Bash tool call running `fm-ask.sh` `add`, `update`, `close` or `reopen` after the turn's last prompt entry in the transcript suppresses it.
+It bounces at most once per turn: a later Stop with the same `prompt_id`, or a `stop_hook_active` Stop within ten minutes of the bounce, goes through, recorded in `state/.turnend-ask-bounce`.
+Every uncertain case lets the Stop through to the supervision checks unchanged: another surface, no readable transcript, no trigger, a live foreign session-lock owner, or an unwritable bounce record.
+The phrase list is deliberately conservative, so a missed ask is preferred over nagging; `tests/fm-turnend-ask-guard.test.sh` holds the phrase table.
+
 ### Passive adapters
 
 OpenCode, Pi, and pi-signed expose passive callbacks for this purpose.
@@ -627,6 +638,8 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Typed field precedence.
 - Malformed input.
 - Exactly-one-path safety.
+
+`tests/fm-turnend-ask-guard.test.sh` covers the dashboard ask-record bounce: surface gating, PR and MR URLs, the ask phrase table, suppression by an `fm-ask.sh` record write in the same turn only, the once-per-turn bound, and the unreadable-transcript pass-through.
 
 `tests/fm-turnend-foreign-owner-arm-fix.test.sh` runs the extracted isolated executable reproduction against real auto-arm and turn-end guard scripts.
 It proves that a live foreign owner still prevents arming while repeated non-owner Stops receive a diagnostic and exit safely.

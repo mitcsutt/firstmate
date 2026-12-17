@@ -227,6 +227,7 @@ To switch off, write `lavish` to the file or delete it, then run `bin/fm-dashboa
 Every full locked session start runs `bin/fm-dashboard.sh ensure` in the background, so the server follows the file without another step.
 The captain-asks skill carries the open asks across at its next ask, in either direction.
 The terminal stays a full answering channel alongside the page.
+With `dashboard` selected, a Claude primary's turn-end guard bounces once a reply that names a PR or asks the captain when no ask record was written that turn ([dashboard ask-record bounce](turnend-guard.md#dashboard-ask-record-bounce)).
 
 ### Dashboard settings
 
