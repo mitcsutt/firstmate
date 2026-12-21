@@ -48,7 +48,7 @@
 //                waiting on the captain's merge word), "plan", "design", "branch"
 //                or "other"; it picks the default action words
 //   items[]      signoff only: what is signed off, in order. Each is {key, label,
-//                url, path, branch, repo, number, commits, answer}; url is http(s) only and
+//                url, path, branch, repo, number, commits, head, answer}; url is http(s) only and
 //                answer is null or {verb, note, at, note_id}. A plan or branch is
 //                one item; a PR stack is one item per PR in merge order. Live facts
 //                (checks, comments) are never stored here: a source overlays them on
@@ -317,6 +317,7 @@ function cleanItem(it, i) {
     repo: null,
     number: null,
     commits: null,
+    head: null,
     answer: null,
   };
   if (it.url) {
@@ -341,6 +342,7 @@ function cleanItem(it, i) {
     if (!Number.isInteger(n) || n < 0) throw new AskError(`an item commits count must be a whole number: ${it.commits}`);
     out.commits = n;
   }
+  if (it.head) out.head = oneLine(it.head, 'item head');
   if (it.answer) out.answer = it.answer;
   return out;
 }

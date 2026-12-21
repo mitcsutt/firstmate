@@ -1210,10 +1210,10 @@ EOF
   chmod +x "$home/fakebin/gh"
 }
 
-draft_node() {  # <number> <repo> <base> <head> <draft>
-  jq -nc --argjson n "$1" --arg repo "$2" --arg base "$3" --arg head "$4" --argjson d "$5" '
+draft_node() {  # <number> <repo> <base> <head> <draft> [head-oid]
+  jq -nc --argjson n "$1" --arg repo "$2" --arg base "$3" --arg head "$4" --argjson d "$5" --arg oid "${6:-aaaaaaaaaaaaaaaa}" '
     {number:$n,title:("Change "+($n|tostring)),url:("https://github.com/"+$repo+"/pull/"+($n|tostring)),state:"OPEN",isDraft:$d,
-     createdAt:"2026-11-20T00:00:00Z",updatedAt:"2026-11-30T00:00:00Z",headRefOid:"aaaaaaaaaaaaaaaa",baseRefName:$base,headRefName:$head,
+     createdAt:"2026-11-20T00:00:00Z",updatedAt:"2026-11-30T00:00:00Z",headRefOid:$oid,baseRefName:$base,headRefName:$head,
      mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",reviewDecision:null,repository:{nameWithOwner:$repo},author:{login:"alice"},
      assignees:{nodes:[]},baseRef:null,reviewRequests:{nodes:[]},timelineItems:{nodes:[]},reviews:{nodes:[]},
      reviewThreads:{nodes:[{isResolved:false,comments:{nodes:[{author:{login:"bob"}}]}}]},
@@ -1291,6 +1291,31 @@ test_a_stack_firstmate_filed_is_not_duplicated_and_closed_drafts_close() {
   assert_equals closed "$(field "$home" Q2 .status)" "out of draft closes the record"
   assert_equals open "$(field "$home" Q1 .status)" "the filed ask is untouched"
   pass "a stack firstmate filed is not duplicated and closed drafts close"
+}
+
+test_an_answered_draft_is_not_filed_again_until_its_head_changes() {
+  local home url
+  home=$(dash_home drafts-refile)
+  printf 'on\n' > "$home/config/dashboard-draft-prs"
+  fake_gh_drafts "$home" "$(jq -sc . <(draft_node 20 acme/acme-cli main solo true))"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  curl -sf "${url}api/state" >/dev/null || fail "GET state"
+  wait_for draft_asks_exist "$home" || fail "no draft record appeared"
+  ask "$home" answer Q1 --via chat --choice "Make it live" >/dev/null || fail "answer Q1"
+  ask "$home" close Q1 --outcome "Answered" >/dev/null || fail "close Q1"
+  dash "$home" stop >/dev/null
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "restart: $url"
+  curl -sf "${url}api/state" >/dev/null
+  sleep 1.5
+  assert_equals "" "$(draft_asks "$home")" "an answered then closed draft is not filed again at the same head"
+  [ ! -e "$home/state/asks/Q2.json" ] || fail "a second record was written"
+  fake_gh_drafts "$home" "$(jq -sc . <(draft_node 20 acme/acme-cli main solo true bbbbbbbbbbbbbbbb))"
+  dash "$home" stop >/dev/null
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "restart 2: $url"
+  curl -sf "${url}api/state" >/dev/null
+  wait_for draft_asks_exist "$home" || fail "a new head was not filed again"
+  assert_equals "Q2 acme/acme-cli#20 20" "$(draft_asks "$home")" "a new head files a fresh record"
+  pass "an answered draft is not filed again until its head changes"
 }
 
 test_signoff_plan_path_opens_from_its_card() {
@@ -1549,6 +1574,7 @@ fm_test_run \
   test_draft_prs_are_off_until_configured \
   test_draft_prs_become_sign_offs_by_stack_on_the_cache \
   test_a_stack_firstmate_filed_is_not_duplicated_and_closed_drafts_close \
+  test_an_answered_draft_is_not_filed_again_until_its_head_changes \
   test_signoff_plan_path_opens_from_its_card \
   test_page_shows_the_signoff_section_folds_and_signs_off_one_item \
   test_lifecycle_start_status_url_stop \

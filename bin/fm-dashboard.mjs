@@ -852,18 +852,29 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     return roots.sort((a, b) => a.number - b.number).map((r) => walk(r, new Set()));
   }
 
-  const draftItem = (p) => ({ label: p.title, url: p.url, repo: p.repo, number: p.number });
+  const draftItem = (p) => ({ label: p.title, url: p.url, repo: p.repo, number: p.number, head: p.head });
 
   // Upserts one sign-off ask per stack of drafts and closes the ones whose PRs are no longer drafts.
   function syncDraftRecords(open) {
     const ignore = draftsIgnored();
     const wanted = open.filter((p) => p.draft && !ignore.has(p.repo.toLowerCase()));
-    const recs = listAsks(dirs.asks).filter((r) => r.kind === 'signoff' && r.status !== 'closed');
+    const signoffs = listAsks(dirs.asks).filter((r) => r.kind === 'signoff');
+    const recs = signoffs.filter((r) => r.status !== 'closed');
+    // A closed sign-off still covers its PR at the head it was filed for, so closing an answered
+    // one does not file it again; a github-drafts record covers only the items it had answered.
+    const covered = new Map();
+    for (const r of signoffs.filter((x) => x.status === 'closed')) {
+      for (const i of r.items || []) {
+        if (r.source === 'github-drafts' && !i.answer) continue;
+        covered.set(i.url, [...(covered.get(i.url) || []), i.head || null]);
+      }
+    }
+    const isCovered = (p) => (covered.get(p.url) || []).some((h) => !h || h === p.head);
     const filed = new Set(recs.filter((r) => r.source !== 'github-drafts').flatMap((r) => (r.items || []).map((i) => i.url)));
     const mine = recs.filter((r) => r.source === 'github-drafts');
     const used = new Set();
     const t = now();
-    for (const stack of draftStacks(wanted.filter((p) => !filed.has(p.url)))) {
+    for (const stack of draftStacks(wanted.filter((p) => !filed.has(p.url) && !isCovered(p)))) {
       const urls = new Set(stack.map((p) => p.url));
       const ref = `${stack[0].repo}#${stack[0].number}`;
       const rec = mine.find((r) => !used.has(r.id) && r.source_ref === ref)
@@ -879,7 +890,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         continue;
       }
       used.add(rec.id);
-      const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, f.items.map((i) => [i.label, i.url])]);
+      const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, f.items.map((i) => [i.label, i.url, i.head || null])]);
       if (sig(fields) === sig({ ...rec, context: rec.context })) continue;
       mutateAsk(dirs.asks, rec.id, (cur) => {
         const answers = new Map((cur.items || []).map((i) => [i.url, i.answer]));
@@ -945,7 +956,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         if (code !== 0) throw new Error(err.trim().split('\n').slice(-1)[0] || `fm-prs exit ${code}`);
         const doc = JSON.parse(out);
         finish('ok', doc.prs.map((p) => ({
-          repo: p.repo, number: p.number, title: p.title, url: p.url, draft: Boolean(p.draft), base: p.base, head_ref: p.head_ref,
+          repo: p.repo, number: p.number, title: p.title, url: p.url, draft: Boolean(p.draft), base: p.base, head_ref: p.head_ref, head: p.head || null,
           checks: p.checks, failing_checks: p.failing_checks || [], sync: p.sync, review: p.review,
           comments: p.reply_needed || 0, commenters: p.commenters || [],
         })), null);
