@@ -819,6 +819,33 @@ ok - secondmate busy contract live guard checked every installed harness
 Pi's real parked pane classified `unknown launch-prompt`.
 That is the launch-prompt backstop: the same spawn's record classified `busy fm-spawn` for a non-prompt mid-turn tail, which is what the active-turn gate reads while a turn is in progress.
 
+## Claude permission-prompt signature
+
+Verified 2026-12-21 on this host with Claude Code 2.1.353, in a scratch tmux session launched with a `--settings` file holding a logging `PermissionRequest` hook, asked to run `rm -rf` on a nonexistent path under `/tmp`.
+The machine's enterprise managed settings carry the ask rule `Bash(rm -rf *)`, so the dialog opened even under auto mode, and the prompt was left unanswered.
+`PermissionRequest` fired for that ask rule with `tool_name` `Bash` and `tool_input.command` set to the full command, so the hook source covers enterprise ask rules.
+The rendered dialog put the tool description on the line under `Bash command` and the command itself inside a box of dashed rules, and no statusLine rendered below the footer:
+
+```text
+ Bash command
+ Remove a nonexistent probe path under /tmp
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ rm -rf /tmp/fm-probe-nonexistent-91x2
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Rule Bash(rm -rf *) from enterprise managed settings says to ask.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
+```
+
+`fm_busy_claude_permission_prompt_tail` in `bin/fm-busy-lib.sh` matched that capture, and `fm_busy_claude_prompt_command_tail` named the boxed command rather than the description.
+The portable regressions carrying this layout are `tests/fm-busy-state.test.sh`, `tests/fm-crew-state.test.sh`, and `tests/fm-watch-triage-busy.test.sh`; no live guard re-runs this probe, so repeat it by hand after a Claude Code upgrade.
+
 ## Codex hook trust
 
 Verified 2026-09-16 on codex-cli 0.151.0, macOS arm64, in a fresh linked worktree of this repository.

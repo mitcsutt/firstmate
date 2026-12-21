@@ -1195,14 +1195,18 @@ fm_busy_prompt_hook_read() {  # <state-dir> <id> <harness>
 }
 
 # fm_busy_claude_permission_prompt_tail: Claude's tool-permission dialog,
-# as rendered for an enterprise-managed ask rule on Claude Code 2.1.x:
-#   Bash command
-#     <command>
-#     <description>
-#   ...
+# as rendered for an enterprise-managed ask rule on Claude Code 2.1.x, where
+# 2.1.353 puts the description first and boxes the command in dashed rules:
+#   Bash command                          Bash command
+#     <command>                           <description>
+#     <description>                       ╌╌╌╌╌╌╌╌╌╌
+#   ...                                   <command>
+#                                         ╌╌╌╌╌╌╌╌╌╌
+#   Rule Bash(rm -rf *) from enterprise managed settings says to ask.
 #   Do you want to proceed?
 #   ❯ 1. Yes
 #     2. No
+#   tab to amend · ctrl+x r to report unwanted prompt · esc to cancel
 # The question, a "1. Yes" option, and a numbered "No" option are all
 # required, in that order, among the last 12 non-blank lines, and the last
 # "No" option must sit within the last 3 non-blank lines: a live dialog
@@ -1232,11 +1236,17 @@ fm_busy_permission_prompt_tail() {  # <harness>
 }
 
 # fm_busy_claude_prompt_command_tail: the command line Claude renders under its
-# "Bash command" heading, or nothing.
+# "Bash command" heading, or nothing. The dashed box wins when present, since
+# the first line under the heading is then the description.
 fm_busy_claude_prompt_command_tail() {
-  awk '
-    /^[[:space:]]*Bash command[[:space:]]*$/ { take = 1; next }
-    take && NF { print; exit }
+  LC_ALL=C awk '
+    /^[[:space:]]*Bash command[[:space:]]*$/ { take = 1; first = ""; boxed = ""; inbox = 0; next }
+    !take { next }
+    /╌╌╌/ { if (inbox) take = 0; else inbox = 1; next }
+    inbox && NF { boxed = boxed " " $0; next }
+    /Do you want to proceed\?/ { take = 0; next }
+    NF && first == "" { first = $0 }
+    END { if (boxed != "") print boxed; else if (first != "") print first }
   ' | fm_busy_prompt_sanitize
 }
 

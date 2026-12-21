@@ -1631,18 +1631,28 @@ if ! pane_readable "$BACKEND_TARGET"; then
   esac
 fi
 
+emit_if_permission_prompt() {
+  [ "$BUSY_VERDICT" = "unknown permission-prompt" ] || return 0
+  PROMPT_DETAIL=$(fm_busy_permission_prompt "$STATE" "$ID" "$HARNESS" "$CREW_TAIL40") || PROMPT_DETAIL='pane 0 (command not shown)'
+  PROMPT_DETAIL=${PROMPT_DETAIL#* }
+  emit blocked pane "waiting on a permission prompt in $BACKEND_TARGET: ${PROMPT_DETAIL#* }${SEP}a captain decision; never answer it automatically"
+}
+
 # Secondmates idle on their own watcher (idle pane = healthy), so the busy
-# state is not meaningful for them; read their state from the status log only.
-# Only an exact busy verdict reports working here, and only an exact idle
+# state is not meaningful for them; read their state from the status log only,
+# except that a mate mid-turn on a permission dialog reads blocked like any
+# worker. Only an exact busy verdict reports working here, and only an exact idle
 # verdict permits the status-log fallback below. Missing, malformed, stale, or
 # unverified semantic state remains unknown.
-if [ "$KIND" != secondmate ]; then
-  crew_busy_verdict "$BACKEND_TARGET"
-  if [ "$BUSY_VERDICT" = "unknown permission-prompt" ]; then
-    PROMPT_DETAIL=$(fm_busy_permission_prompt "$STATE" "$ID" "$HARNESS" "$CREW_TAIL40") || PROMPT_DETAIL='pane 0 (command not shown)'
-    PROMPT_DETAIL=${PROMPT_DETAIL#* }
-    emit blocked pane "waiting on a permission prompt in $BACKEND_TARGET: ${PROMPT_DETAIL#* }${SEP}a captain decision; never answer it automatically"
+if [ "$KIND" = secondmate ]; then
+  MATE_REC=$(fm_busy_record_read "$STATE" "$ID" 2>/dev/null) || MATE_REC=
+  if [ "${MATE_REC%% *}" = busy ]; then
+    crew_busy_verdict "$BACKEND_TARGET"
+    emit_if_permission_prompt
   fi
+else
+  crew_busy_verdict "$BACKEND_TARGET"
+  emit_if_permission_prompt
   case "${BUSY_VERDICT%% *}" in
     busy) emit working pane "harness busy (${BUSY_VERDICT#* })" ;;
     idle) ;;

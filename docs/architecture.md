@@ -296,6 +296,7 @@ A record any real hook event has advanced is never reclassified this way however
 The per-harness signature table lives in `bin/fm-busy-lib.sh`'s header, and [runtime backend verification](verification/runtime-backends.md#launch-prompt-backstop-signatures) owns the live evidence.
 The other is a tool-permission prompt mid-turn, which fires no turn-closing hook and so leaves the record busy: a busy record whose worker is waiting on a permission dialog reports `unknown permission-prompt`, proven by the harness's own permission hook (Claude's `PermissionRequest`) or, as a fallback, by that harness's own rendered dialog.
 `bin/fm-crew-state.sh` reads that verdict as blocked, and `bin/fm-watch.sh` surfaces it at once as a captain decision naming the window, task, and command; nothing answers or dismisses the prompt automatically.
+Both apply to a secondmate as well as to a ship or scout worker: an idle mate stays exempt from the stale path, but a mate whose record is busy is checked for a prompt on every poll.
 
 Missing, malformed, stale, untrusted, or unverified semantic state is unknown, never idle, and unknown is never promoted to busy either.
 Consumers deciding whether work resumed act only on an exact busy verdict, so an unreadable worker surfaces for a closer look instead of being absorbed as still-working or written off as finished.

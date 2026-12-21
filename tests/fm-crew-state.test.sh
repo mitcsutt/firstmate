@@ -3029,6 +3029,64 @@ test_no_run_permission_prompt_reads_blocked() {
   pass "a worker waiting on a permission prompt reads blocked with its window and command"
 }
 
+# Claude Code 2.1.353's dialog for an enterprise-managed ask rule, as captured
+# live: the description comes first and the command sits in a dashed box.
+ENTERPRISE_ASK_DIALOG=' Bash command
+ Remove a scratch directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ rm -rf /tmp/mate-a-scratch
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Rule Bash(rm -rf *) from enterprise managed settings says to ask.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel'
+
+test_enterprise_ask_prompt_reads_blocked_for_worker_and_secondmate() {
+  reset_fakes
+  local d gen out kind id
+  d=$(new_case enterprise-ask)
+  make_repo_on_branch "$d/wt" fm/feat-ea
+  make_fakebin "$d" >/dev/null
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_BUSY=1
+  for kind in ship secondmate; do
+    id="ea-$kind"
+    fm_write_meta "$d/state/$id.meta" "window=fm:fm-$id" "worktree=$d/wt" "kind=$kind" "harness=claude"
+    printf 'working: on it\n' > "$d/state/$id.status"
+    gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" "$id")
+    "$ROOT/bin/fm-busy-event.sh" apply "$d/state" "$id" busy --gen "$gen" --source claude-hook --event user-prompt-submit
+    FM_FAKE_BUSY_TEXT=$ENTERPRISE_ASK_DIALOG
+    export FM_FAKE_BUSY_TEXT
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" "state: blocked" "$kind: the rendered enterprise ask dialog reads blocked"
+    assert_contains "$out" "fm:fm-$id" "$kind: the blocked line names the window"
+    assert_contains "$out" "rm -rf /tmp/mate-a-scratch" "$kind: the pane read names the boxed command, not the description"
+    assert_not_contains "$out" "Remove a scratch directory" "$kind: the description is not reported as the command"
+    FM_FAKE_BUSY_TEXT='⏺ Working on it'
+    export FM_FAKE_BUSY_TEXT
+    printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/mate-a-hook"}}' \
+      | "$ROOT/bin/fm-busy-event.sh" prompt "$d/state" "$id" --gen "$gen"
+    out=$(run_crew_state "$d" "$id")
+    assert_contains "$out" "state: blocked" "$kind: a hook-recorded prompt reads blocked"
+    assert_contains "$out" "rm -rf /tmp/mate-a-hook" "$kind: the hook read names the command"
+    "$ROOT/bin/fm-busy-event.sh" prompt-clear "$d/state" "$id" --gen "$gen"
+    out=$(run_crew_state "$d" "$id")
+    assert_not_contains "$out" "state: blocked" "$kind: a busy pane with no prompt is not flagged"
+  done
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" ea-secondmate idle --gen "$gen" --source claude-hook --event stop
+  FM_FAKE_BUSY_TEXT=$ENTERPRISE_ASK_DIALOG
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" ea-secondmate)
+  assert_not_contains "$out" "state: blocked" "an idle secondmate record is never read as a prompt"
+  pass "the enterprise ask dialog reads blocked on a worker and on a secondmate, naming window and command"
+}
+
 # A converted adapter must NOT read working from rendered footer text: the
 # redesign removed that dependency, so a pane painting "esc to interrupt" with
 # no semantic record is unknown, never working and never silently idle.
@@ -7123,6 +7181,7 @@ test_no_run_busy_pane
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working
 test_no_run_permission_prompt_reads_blocked
+test_enterprise_ask_prompt_reads_blocked_for_worker_and_secondmate
 test_no_run_footer_text_alone_is_not_working
 test_no_run_grok_uses_isolated_fallback
 test_no_run_herdr_unknown_uses_backend_capture

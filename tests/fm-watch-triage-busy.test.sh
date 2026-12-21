@@ -1853,10 +1853,10 @@ test_exit_picker_stale_names_the_dialog() {
   pass "a pane on the exit picker is a named stale, from the one capture the poll already takes"
 }
 
-prime_permission_prompt_window() {  # <state> <id> <window> <capture>
-  local state=$1 id=$2 window=$3 capture=$4 statusf gen
+prime_permission_prompt_window() {  # <state> <id> <window> <capture> [kind]
+  local state=$1 id=$2 window=$3 capture=$4 kind=${5:-ship} statusf gen
   statusf="$state/$id.status"
-  printf 'window=%s\nkind=ship\nbackend=tmux\nharness=claude\n' "$window" > "$state/$id.meta"
+  printf 'window=%s\nkind=%s\nbackend=tmux\nharness=claude\n' "$window" "$kind" > "$state/$id.meta"
   printf 'working: implementing\n' > "$statusf"
   printf '%s' "$(seen_sig "$statusf")" > "$state/.seen-${id}_status"
   gen=$("$ROOT/bin/fm-busy-event.sh" arm "$state" "$id")
@@ -1934,6 +1934,79 @@ test_permission_prompt_ordinary_busy_absorbed() {
   grep -F 'permission prompt' "$out" >/dev/null && fail "an ordinary busy worker was named as a prompt: $(cat "$out")"
   unset FM_FAKE_CREW_STATE
   pass "an ordinary busy worker is not surfaced as a permission prompt"
+}
+
+# Claude Code 2.1.353's dialog for an enterprise-managed ask rule, as captured
+# live: the description comes first and the command sits in a dashed box.
+write_enterprise_ask_dialog() {  # <file>
+  printf '%s\n' ' Bash command' ' Remove a scratch directory' '' \
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌' \
+    ' rm -rf /tmp/mate-a-scratch' \
+    '╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌' '' \
+    ' Rule Bash(rm -rf *) from enterprise managed settings says to ask.' '' \
+    ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' '' \
+    ' tab to amend · ctrl+x r to report unwanted prompt · esc to cancel' > "$1"
+}
+
+test_permission_prompt_enterprise_ask_wakes_worker_and_secondmate() {
+  local dir state fakebin out capture_file window pid kind id
+  for kind in ship secondmate; do
+    id="ea-$kind"
+    dir=$(make_case "permission-prompt-enterprise-$kind"); state="$dir/state"; fakebin="$dir/fakebin"
+    out="$dir/watch.out"; capture_file="$dir/pane.txt"
+    window="test:fm-$id"
+    write_enterprise_ask_dialog "$capture_file"
+    prime_permission_prompt_window "$state" "$id" "$window" "$capture_file" "$kind" >/dev/null
+    export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
+    watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+      FM_STALE_ESCALATE_SECS=999
+    pid=$!
+    wait_for_exit "$pid" 100 || fail "$kind: watcher did not wake on the enterprise ask dialog: $(cat "$out")"
+    grep -F "stale: $window (permission prompt: $window task=$id command: rm -rf /tmp/mate-a-scratch - a captain decision" "$out" >/dev/null \
+      || fail "$kind: the wake did not name the window and the boxed command: $(cat "$out")"
+    grep -F 'permission prompt' "$state/.wake-queue" >/dev/null || fail "$kind: the wake was not queued durably"
+    unset FM_FAKE_CREW_STATE
+  done
+  pass "the enterprise ask dialog wakes at once on a worker and on a secondmate, naming window and command"
+}
+
+test_permission_prompt_hook_wakes_for_secondmate() {
+  local dir state fakebin out capture_file window gen pid
+  dir=$(make_case permission-prompt-secondmate-hook); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-mate-a"
+  printf '%s\n' '⏺ Tidying the home' '✻ Thinking… (esc to interrupt)' > "$capture_file"
+  gen=$(prime_permission_prompt_window "$state" mate-a "$window" "$capture_file" secondmate)
+  printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/mate-a-hook"}}' \
+    | "$ROOT/bin/fm-busy-event.sh" prompt "$state" mate-a --gen "$gen"
+  export FM_FAKE_CREW_STATE='state: working · source: status-log · working: implementing'
+  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STALE_ESCALATE_SECS=999
+  pid=$!
+  wait_for_exit "$pid" 100 || fail "watcher did not wake on a secondmate's recorded prompt: $(cat "$out")"
+  grep -F "stale: $window (permission prompt: $window task=mate-a command: rm -rf /tmp/mate-a-hook" "$out" >/dev/null \
+    || fail "the secondmate wake did not name the window and command: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "a hook-recorded prompt on a secondmate wakes at once, naming the window and command"
+}
+
+test_permission_prompt_busy_secondmate_without_prompt_quiet() {
+  local dir state fakebin out capture_file window pid
+  dir=$(make_case permission-prompt-secondmate-none); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-mate-b"
+  printf '%s\n' '⏺ Tidying the home' '✻ Thinking… (esc to interrupt)' > "$capture_file"
+  prime_permission_prompt_window "$state" mate-b "$window" "$capture_file" secondmate >/dev/null
+  export FM_FAKE_CREW_STATE='state: working · source: status-log · working: implementing'
+  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_STALE_ESCALATE_SECS=999
+  pid=$!
+  wait_poll_cycle "$state" "$pid" || fail "a busy secondmate with no prompt woke the supervisor: $(cat "$out")"
+  wait_poll_cycle "$state" "$pid" || fail "a busy secondmate with no prompt woke the supervisor: $(cat "$out")"
+  reap "$pid"
+  grep -F 'permission prompt' "$out" >/dev/null && fail "a busy secondmate with no prompt was named as a prompt: $(cat "$out")"
+  unset FM_FAKE_CREW_STATE
+  pass "a busy secondmate with no prompt is not surfaced"
 }
 
 test_exit_picker_wedge_keeps_climbing() {
@@ -2098,4 +2171,7 @@ fm_test_run \
   test_closed_exit_picker_drops_saved_dialog_name \
   test_permission_prompt_hook_wakes_with_command \
   test_permission_prompt_rendered_dialog_wakes \
-  test_permission_prompt_ordinary_busy_absorbed
+  test_permission_prompt_ordinary_busy_absorbed \
+  test_permission_prompt_enterprise_ask_wakes_worker_and_secondmate \
+  test_permission_prompt_hook_wakes_for_secondmate \
+  test_permission_prompt_busy_secondmate_without_prompt_quiet

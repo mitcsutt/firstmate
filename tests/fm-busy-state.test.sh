@@ -925,6 +925,35 @@ test_permission_prompt_rendered_claude_dialog_mid_turn() {
   pass "Claude's rendered permission dialog classifies unknown permission-prompt mid-turn"
 }
 
+# Claude Code 2.1.353's dialog for an enterprise-managed ask rule, as captured
+# live: the description comes first and the command sits in a dashed box.
+CLAUDE_ENTERPRISE_ASK_DIALOG=' Bash command
+ Remove a scratch directory
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ rm -rf /tmp/mate-a-scratch
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Rule Bash(rm -rf *) from enterprise managed settings says to ask.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ tab to amend · ctrl+x r to report unwanted prompt · esc to cancel'
+
+test_permission_prompt_enterprise_ask_dialog_names_boxed_command() {
+  local state gen out
+  state=$(new_state_dir prompt-enterprise)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$CLAUDE_ENTERPRISE_ASK_DIALOG")
+  [ "$out" = "unknown permission-prompt" ] || fail "the enterprise ask dialog must classify unknown permission-prompt, got '$out'"
+  out=$(fm_busy_permission_prompt "$state" t1 claude "$CLAUDE_ENTERPRISE_ASK_DIALOG")
+  [ "$out" = 'pane 0 rm -rf /tmp/mate-a-scratch' ] || fail "the pane read must name the boxed command, not the description, got '$out'"
+  pass "the enterprise ask dialog classifies as a prompt and names its boxed command"
+}
+
 test_permission_prompt_ordinary_output_unaffected() {
   local state gen out quoted
   state=$(new_state_dir prompt-quoted)
@@ -963,6 +992,7 @@ test_permission_prompt_hook_records_and_classifies
 test_permission_prompt_clears_on_tool_run_and_lifecycle
 test_permission_prompt_is_generation_bound
 test_permission_prompt_rendered_claude_dialog_mid_turn
+test_permission_prompt_enterprise_ask_dialog_names_boxed_command
 test_permission_prompt_ordinary_output_unaffected
 test_permission_prompt_other_harnesses_unaffected
 

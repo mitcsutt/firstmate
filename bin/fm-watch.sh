@@ -125,7 +125,7 @@
 #                          while its latest turn boundary is under
 #                          BUSY_TURN_MAX_SECS old (wedge_defer_t3code_running).
 #   stale: <window> (permission prompt: <window> task=<id> command: <cmd> - ...)
-#                          a worker waiting on a tool-permission prompt
+#                          a worker or secondmate waiting on a tool-permission prompt
 #                          (permission_prompt_check): surfaced at once, once per
 #                          prompt, as a captain decision, and kept off the stale
 #                          and wedge paths while it waits; never answered here
@@ -5408,7 +5408,17 @@ EOF
     # in the backlog while the mate still says `working:` or `done:` is outside
     # this guard: reaching it would require backlog reads for windows this gate
     # deliberately skips, putting that read on the ordinary poll hot path.
+    # A mate mid-turn on a permission dialog is not idle, though: it surfaces
+    # like any worker's prompt, and only a busy record costs the capture.
     if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
+      mate_rec=
+      [ -z "$task" ] || mate_rec=$(fm_busy_record_read "$STATE" "$task" 2>/dev/null) || mate_rec=
+      if [ "${mate_rec%% *}" = busy ]; then
+        watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || WATCHER_CAPTURE=
+        permission_prompt_check "$w" "$task" "$key" "$WATCHER_CAPTURE" || true
+      else
+        [ ! -e "$STATE/.permission-prompt-$key" ] || rm -f "$STATE/.permission-prompt-$key"
+      fi
       continue
     fi
     watcher_capture "$(window_backend "$w")" "$w" 40 "$(window_label "$w")" || continue
