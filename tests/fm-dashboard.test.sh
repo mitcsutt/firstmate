@@ -1172,7 +1172,7 @@ test_signoffs_have_their_own_count_order_and_never_alert() {
 }
 
 test_signoff_row_requests_reach_firstmate_without_answering() {
-  local home url code first second
+  local home url code first second third
   home=$(dash_home signoff-request)
   add_stack "$home" || fail "add"
   ask "$home" add --kind question --title "A question" --option A >/dev/null || fail "add question"
@@ -1181,10 +1181,27 @@ test_signoff_row_requests_reach_firstmate_without_answering() {
   assert_equals 200 "$code" "fix request: $(cat "$POST_OUT")"
   first=$(jq -r .ask.request.note_id "$POST_OUT")
   assert_contains "$(note_text "$home" "$first")" "[page-uploads] Q1 acme/web 54: Have Firstmate fix it" "firstmate gets the request"
-  assert_equals "open 1" "$(field "$home" Q1 '[.status, .revision] | join(" ")')" "a request changes nothing in the record"
+  assert_equals "open" "$(field "$home" Q1 .status)" "a request does not answer the ask"
+  assert_equals "false" "$(jq -r .ask.request.repeat "$POST_OUT")" "a first press is not a repeat"
+  assert_equals "pending" "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id == "Q1") | .items[] | select(.key == "acme/web#54") | .requests.fix.state')" \
+    "the server record says the request is waiting"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"fix"}')
   second=$(jq -r .ask.request.note_id "$POST_OUT")
-  assert_equals "$first" "$second" "pressing again replays the same request"
+  assert_equals "$first" "$second" "pressing again while it is pending replays the same request"
+  assert_equals "false" "$(jq -r .ask.request.repeat "$POST_OUT")" "a press while pending is not a repeat"
+  assert_equals 1 "$(grep -rlF "acme/web 54: Have Firstmate fix it" "$home/state/inbox" | wc -l | tr -d ' ')" "a pending press files no second note"
+  mkdir -p "$home/state/inbox/handled"
+  mv "$home/state/inbox/$first.note" "$home/state/inbox/handled/"
+  assert_equals "handled" "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id == "Q1") | .items[] | select(.key == "acme/web#54") | .requests.fix.state')" \
+    "the record shows the request handled after a reload"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"fix"}')
+  assert_equals 200 "$code" "press after handled: $(cat "$POST_OUT")"
+  third=$(jq -r .ask.request.note_id "$POST_OUT")
+  [ "$third" != "$first" ] || fail "a press after it was handled files a new note"
+  assert_equals "true" "$(jq -r .ask.request.repeat "$POST_OUT")" "that press is reported as a repeat"
+  assert_contains "$(note_text "$home" "$third")" "asked again" "firstmate is told it is a repeat"
+  assert_equals "pending" "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id == "Q1") | .items[] | select(.key == "acme/web#54") | .requests.fix.state')" \
+    "the new request is waiting"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"request","item":"acme/web#54","request":"comments"}')
   assert_equals 200 "$code" "comments request"
   assert_contains "$(note_text "$home" "$(jq -r .ask.request.note_id "$POST_OUT")")" "Have Firstmate answer them" "the comments request has its own words"

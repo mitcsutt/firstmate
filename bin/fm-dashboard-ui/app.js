@@ -2557,8 +2557,21 @@ async function soRequest(r, it, request) {
   let res = null;
   try { res = await post('/api/answer', { id: r.id, revision: r.revision, action: 'request', item: it.key, request }); } catch { res = null; }
   SO.busy.delete(key);
-  if (res && res.ok) { SO.receipts[key] = true; if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true }); } else toast(`Couldn’t send that: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' });
+  if (res && res.ok) {
+    S.recs.set(r.id, { ...(S.recs.get(r.id) || r), ...res.body.ask });
+    if (res.body.ask.request.repeat) toast('Asked again. The earlier request was handled and the problem is still showing.', { tone: 'warn' });
+    if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
+  } else toast(`Couldn’t send that: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' });
   renderSignoff();
+}
+// The server's record of one row request: waiting, or handled with what firstmate said.
+function soAsked(it, request, press, label, detail) {
+  const q = (it.requests || {})[request];
+  const again = q && q.state === 'handled';
+  if (q && !again) return h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Asked, waiting', h('small', null, ' · ' + ago(Date.parse(q.at))));
+  return [
+    again ? h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Handled', h('small', null, ' · ' + (q.reply || 'asked ' + ago(Date.parse(q.at))) + ', but it is still showing')) : null,
+    h('button', { type: 'button', class: 'abtn abtn--sm', onclick: press }, again ? 'Ask again' : label, h('small', null, again ? 'files a new request' : detail))];
 }
 async function soResume(r) {
   let res = null;
@@ -2602,11 +2615,11 @@ function soItemRow(r, it, i) {
   const l = it.live;
   if (l && l.checks === 'fail' && !a) {
     li.append(h('div', { class: 'it__alert it__alert--bad' }, ico('alert', 'ico--sm'), h('span', null, h('b', null, 'Not ready yet: '), `${(l.failing || []).join(', ') || 'a check'} failing. You can still sign it off; it goes live once they pass.`), h('span', { class: 'grow' }),
-      SO.receipts[r.id + it.key + 'fix'] ? h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Asked') : h('button', { type: 'button', class: 'abtn abtn--sm', onclick: () => soRequest(r, it, 'fix') }, 'Have Firstmate fix it', h('small', null, 'a worker fixes the check; it stays here'))));
+      soAsked(it, 'fix', () => soRequest(r, it, 'fix'), 'Have Firstmate fix it', 'a worker fixes the check; it stays here')));
   }
   if (l && l.comments && !a) {
     li.append(h('div', { class: 'it__alert it__alert--warn' }, ico('info', 'ico--sm'), h('span', null, h('b', null, `${l.commenter || 'Someone'} left ${plural(l.comments, 'comment')}`), l.comments_at ? ` ${ago(Date.parse(l.comments_at))}, after Firstmate finished this.` : ' after Firstmate finished this.'), h('span', { class: 'grow' }),
-      SO.receipts[r.id + it.key + 'comments'] ? h('span', { class: 'signed' }, ico('check-c', 'ico--sm'), 'Asked') : h('button', { type: 'button', class: 'abtn abtn--sm', onclick: () => soRequest(r, it, 'comments') }, 'Have Firstmate answer them', h('small', null, 'it replies or fixes, then tells you here'))));
+      soAsked(it, 'comments', () => soRequest(r, it, 'comments'), 'Have Firstmate answer them', 'it replies or fixes, then tells you here')));
   }
   return li;
 }

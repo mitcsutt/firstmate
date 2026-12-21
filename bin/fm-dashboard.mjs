@@ -1099,7 +1099,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           acknowledged: acknowledged(r),
           ...(r.kind === 'wait' ? { request: waitRequest(work, r.id, r.created_at, r.checked_at) } : {}),
         };
-        return r.kind === 'signoff' ? liveOverlay(row) : row;
+        return r.kind === 'signoff' ? liveOverlay(withRequestState(row)) : row;
       });
     const backlog = readBacklog();
     const items = backlog.items.map((i) => {
@@ -1356,23 +1356,55 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
   }
 
+  // The row requests of a record with where firstmate has got to with each: pending
+  // until its inbox note is acknowledged, then handled, with the reply when it left one.
+  function withRequestState(rec) {
+    if (!(rec.items || []).some((i) => i.requests)) return rec;
+    const items = rec.items.map((i) => {
+      if (!i.requests) return i;
+      const requests = {};
+      for (const [kind, q] of Object.entries(i.requests)) {
+        const handled = noteHandled(q.note_id);
+        requests[kind] = { ...q, state: handled ? 'handled' : 'pending', reply: handled ? noteReply(q.note_id) : null };
+      }
+      return { ...i, requests };
+    });
+    return { ...rec, items };
+  }
+
   // {action: request, item, request: fix|comments} asks firstmate to deal with one row of a
-  // sign-off (a failing check, new comments) without answering it: a plain note, replayed
-  // rather than resent when pressed again. Nothing in the record changes.
+  // sign-off (a failing check, new comments) without answering it: a plain note, recorded on
+  // the item. A press while the earlier note is unacknowledged replays it (no new note); a
+  // press once it was handled files a new note under a new id and says it was a repeat.
   function itemRequest(a) {
-    const rec = listAsks(dirs.asks).find((r) => r.id === a.id);
-    if (!rec) throw new HttpError(404, `${a.id} is not an ask`);
-    if (!isItemized(rec)) throw new HttpError(409, `${a.id} is not waiting for a sign-off or review`);
-    if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
-    if (!ITEM_REQUESTS[a.request]) throw new HttpError(400, 'request must be fix or comments');
-    const it = (rec.items || []).find((i) => i.key === a.item);
-    if (!it) throw new HttpError(404, `${rec.id} has no item ${a.item}`);
-    if (it.answer) throw new HttpError(409, `${a.item} already has an answer`);
-    const tag = createHash('sha1').update(`${it.key}|${a.request}`).digest('hex').slice(0, 8);
-    const name = it.repo && it.number ? `${it.repo} ${it.number}` : it.label;
-    const { receipt, status } = inbox(['note', '--request-id', `dash-${rec.id}-${a.request}-${tag}`, '--json', '--',
-      `Captain sign-off from the dashboard [${rec.key}] ${rec.id} ${name}: ${ITEM_REQUESTS[a.request]}`]);
-    return { ...rec, request: { item: it.key, kind: a.request, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' } };
+    const t = now();
+    let sent = null;
+    let saved;
+    try {
+      saved = mutateAsk(dirs.asks, a.id, (rec) => {
+        if (!isItemized(rec)) throw new HttpError(409, `${a.id} is not waiting for a sign-off or review`);
+        if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
+        if (!ITEM_REQUESTS[a.request]) throw new HttpError(400, 'request must be fix or comments');
+        const it = (rec.items || []).find((i) => i.key === a.item);
+        if (!it) throw new HttpError(404, `${rec.id} has no item ${a.item}`);
+        if (it.answer) throw new HttpError(409, `${a.item} already has an answer`);
+        const prior = (it.requests || {})[a.request];
+        const repeat = Boolean(prior) && noteHandled(prior.note_id);
+        const n = prior ? prior.n + (repeat ? 1 : 0) : 1;
+        const tag = createHash('sha1').update(`${it.key}|${a.request}`).digest('hex').slice(0, 8);
+        const requestId = prior && !repeat ? prior.id : `dash-${rec.id}-${a.request}-${tag}-${n}`;
+        const name = it.repo && it.number ? `${it.repo} ${it.number}` : it.label;
+        const { receipt, status } = inbox(['note', '--request-id', requestId, '--json', '--',
+          `Captain sign-off from the dashboard [${rec.key}] ${rec.id} ${name}: ${ITEM_REQUESTS[a.request]}${repeat ? ' (asked again: the earlier request was handled and the problem is back)' : ''}`]);
+        sent = { item: it.key, kind: a.request, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced', repeat };
+        if (!prior || repeat) it.requests = { ...(it.requests || {}), [a.request]: { id: requestId, at: t.toISOString(), note_id: receipt.id, n } };
+        return rec;
+      }, t);
+    } catch (err) {
+      if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
+      throw err;
+    }
+    return { ...withRequestState(saved), request: sent };
   }
 
   // Answers one press on a sign-off for the item named, or every item without an

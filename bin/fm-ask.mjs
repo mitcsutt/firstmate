@@ -49,7 +49,9 @@
 //                or "other"; it picks the default action words
 //   items[]      signoff only: what is signed off, in order. Each is {key, label,
 //                url, path, branch, repo, number, commits, head, answer}; url is http(s) only and
-//                answer is null or {verb, note, at, note_id}. A plan or branch is
+//                answer is null or {verb, note, at, note_id}; requests is
+//                absent or {fix|comments: {id, at, note_id, n}}, the dashboard's latest ask of
+//                firstmate for that row (n counts the presses that filed a note). A plan or branch is
 //                one item; a PR stack is one item per PR in merge order. Live facts
 //                (checks, comments) are never stored here: a source overlays them on
 //                the snapshot as items[].live
@@ -344,6 +346,7 @@ function cleanItem(it, i) {
   }
   if (it.head) out.head = oneLine(it.head, 'item head');
   if (it.answer) out.answer = it.answer;
+  if (it.requests) out.requests = it.requests;
   return out;
 }
 
