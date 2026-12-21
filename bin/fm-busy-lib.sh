@@ -71,7 +71,7 @@
 #   endpoint-gone, herdr-native, rex-native, t3code-native, tern-native, grok-regex, rovo-regex, agy-regex, muse-session-log,
 #   cursor-transcript, missing, malformed, gen-mismatch, source-mismatch,
 #   kimi-unverified, codex-unverified, capture-failed, no-target,
-#   launch-prompt, launch-auth
+#   launch-prompt, launch-auth, permission-prompt
 #
 # Classification (fm_busy_classify): busy | idle | unknown | dead, always
 # with the producing source as the second token. Precedence:
@@ -92,6 +92,9 @@
 #      before agent_start likewise reads unknown launch-auth. Neither rule
 #      changes a real hook verdict: a record that has advanced past fm-spawn
 #      is never reclassified this way, however its rendered tail looks.
+#      Any other busy record waiting on a tool-permission dialog, proven by
+#      its hook sidecar or its harness's rendered dialog (the permission
+#      prompts section below), classifies unknown permission-prompt.
 #   5. no record at all: a native busy verdict from herdr, rex, or tern is trusted as busy
 #      (generation state is sufficient for busy, not for idle), then the
 #      muse session-log and cursor transcript pull sources, then the
@@ -1138,6 +1141,123 @@ fm_busy_launch_prompt_parked() {  # <harness>
   esac
 }
 
+# --- permission prompts (fm_busy_permission_prompt) ------------------------
+#
+# A worker stopped mid-turn on a tool-permission dialog fires no turn-closing
+# hook while the dialog waits, so its record stays busy and would read as
+# provably working for BUSY_TURN_MAX_SECS. Two sources expose the wait, either
+# of which carries the verdict on its own:
+#   hook  the harness's own permission hook wrote state/<id>.permission-prompt
+#         through fm-busy-event.sh prompt (Claude: PermissionRequest, which
+#         fires the moment the dialog opens and carries tool_input). Any later
+#         lifecycle event, PostToolUse, or PostToolUseFailure removes it, and
+#         it binds to the armed gen like the record does. An Escape on the
+#         dialog fires no hook, so it stays until the next lifecycle event.
+#   pane  the harness's own rendered dialog on the captured tail, scoped per
+#         harness like the launch-prompt table and consulted mid-turn as well.
+# Sidecar format, two lines:
+#   v1 gen=<token> ts=<epoch> tool=<token>
+#   <command text, one sanitized line>
+
+fm_busy_prompt_path() {  # <state-dir> <id>
+  printf '%s/%s.permission-prompt' "$1" "$2"
+}
+
+# fm_busy_prompt_sanitize: one printable line, whitespace collapsed, at most
+# 200 characters, so the text is safe inside a one-line wake reason.
+fm_busy_prompt_sanitize() {
+  LC_ALL=C tr -c '[:print:]' ' ' | tr -s ' ' | sed 's/^ //; s/ $//' | cut -c1-200
+}
+
+# fm_busy_prompt_hook_read: "<ts> <command>" from a sidecar bound to the armed
+# gen; fails when it is absent, malformed, or from another incarnation. Only
+# claude-hook writes it, so only a claude task trusts it.
+fm_busy_prompt_hook_read() {  # <state-dir> <id> <harness>
+  local file head cmd gen ts f r_gen='' r_ts=''
+  case "${3:-}" in claude*) ;; *) return 1 ;; esac
+  file=$(fm_busy_prompt_path "$1" "$2")
+  [ -f "$file" ] || return 1
+  gen=$(fm_busy_current_gen "$1" "$2") || return 1
+  { IFS= read -r head && IFS= read -r cmd; } < "$file" 2>/dev/null || return 1
+  local -a fields
+  IFS=' ' read -r -a fields <<< "$head"
+  [ "${fields[0]:-}" = "$FM_BUSY_LIB_VERSION" ] || return 1
+  for f in "${fields[@]:1}"; do
+    case "$f" in
+      gen=*) r_gen=${f#gen=} ;;
+      ts=*) r_ts=${f#ts=} ;;
+    esac
+  done
+  [ "$r_gen" = "$gen" ] || return 1
+  case "$r_ts" in ''|*[!0-9]*) return 1 ;; esac
+  ts=$r_ts
+  printf '%s %s' "$ts" "${cmd:-(command not shown)}"
+}
+
+# fm_busy_claude_permission_prompt_tail: Claude's tool-permission dialog,
+# as rendered for an enterprise-managed ask rule on Claude Code 2.1.x:
+#   Bash command
+#     <command>
+#     <description>
+#   ...
+#   Do you want to proceed?
+#   ❯ 1. Yes
+#     2. No
+# The question, a "1. Yes" option, and a numbered "No" option are all
+# required, in that order, among the last 12 non-blank lines, and the last
+# "No" option must sit within the last 3 non-blank lines: a live dialog
+# replaces the composer, while the same words quoted in a worker's own output
+# are followed by the composer box and its footer.
+fm_busy_claude_permission_prompt_tail() {
+  grep -v '^[[:space:]]*$' | tail -12 | LC_ALL=C awk '
+    { line[NR] = $0 }
+    END {
+      q = 0; y = 0; n = 0
+      for (i = 1; i <= NR; i++) {
+        if (line[i] ~ /Do you want to proceed\?/) { q = i; y = 0; n = 0 }
+        else if (q && line[i] ~ /^[^[:alnum:]]*1\. Yes/) y = i
+        else if (q && y && line[i] ~ /^[^[:alnum:]]*[0-9]\. No/) n = i
+      }
+      exit !(q && y && n && NR - n < 3)
+    }'
+}
+
+# fm_busy_permission_prompt_tail: dispatch to the rendered signature for
+# <harness>; fails for a harness with no verified permission-dialog text.
+fm_busy_permission_prompt_tail() {  # <harness>
+  case "${1:-}" in
+    claude*) fm_busy_claude_permission_prompt_tail ;;
+    *) return 1 ;;
+  esac
+}
+
+# fm_busy_claude_prompt_command_tail: the command line Claude renders under its
+# "Bash command" heading, or nothing.
+fm_busy_claude_prompt_command_tail() {
+  awk '
+    /^[[:space:]]*Bash command[[:space:]]*$/ { take = 1; next }
+    take && NF { print; exit }
+  ' | fm_busy_prompt_sanitize
+}
+
+# fm_busy_permission_prompt: 0 when <id> is waiting on a permission prompt,
+# printing "<origin> <ts> <command>" (origin hook or pane; a pane read has ts
+# 0). Only a busy record qualifies, since only a turn in flight can be waiting
+# on a tool-permission dialog.
+fm_busy_permission_prompt() {  # <state-dir> <id> <harness> [tail40]
+  local state=$1 id=$2 harness=$3 tail40=${4-} rec out cmd
+  rec=$(fm_busy_record_read "$state" "$id") || return 1
+  [ "${rec%% *}" = busy ] || return 1
+  if out=$(fm_busy_prompt_hook_read "$state" "$id" "$harness"); then
+    printf 'hook %s' "$out"
+    return 0
+  fi
+  [ -n "$tail40" ] || return 1
+  printf '%s\n' "$tail40" | fm_busy_permission_prompt_tail "$harness" || return 1
+  cmd=$(printf '%s\n' "$tail40" | fm_busy_claude_prompt_command_tail)
+  printf 'pane 0 %s' "${cmd:-(command not shown)}"
+}
+
 # fm_busy_classify: semantic classification for a task whose endpoint the
 # caller has already established as present. Prints "<verdict> <source>":
 # busy|idle|unknown plus the producing source (see header). Never probes
@@ -1207,6 +1327,8 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40] [
       elif [ "$r_state" = busy ] && [ "$r_source" = fm-spawn ] && [ -n "$tail40" ] \
         && case "$harness" in pi|pi-signed) fm_busy_pi_launch_auth_tail "$tail40" ;; *) false ;; esac; then
         printf 'unknown launch-auth'
+      elif [ "$r_state" = busy ] && fm_busy_permission_prompt "$state" "$id" "$harness" "$tail40" >/dev/null; then
+        printf 'unknown permission-prompt'
       else
         printf '%s %s' "$r_state" "$r_source"
       fi

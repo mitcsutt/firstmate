@@ -838,6 +838,134 @@ SH
   pass "failed close invalidates observation before persistence and denies late replay"
 }
 
+# --- permission prompts (a busy record waiting on a tool-permission dialog
+# must classify unknown permission-prompt rather than busy) ----------------
+
+# shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
+CLAUDE_PERMISSION_DIALOG=' Bash command
+
+   R=/tmp/example-wt; rm -rf "$R/build"
+   Remove build output
+
+ A variable in this command can'"'"'t be checked before it runs
+ Rule Bash(rm -rf *) from enterprise managed settings says to ask.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No'
+
+test_permission_prompt_hook_records_and_classifies() {
+  local state gen out
+  state=$(new_state_dir prompt-hook)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  # shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
+  out=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"R=/tmp/x; rm -rf \"$R/out\"\nsecond line","description":"d"}}' \
+    | "$EV" prompt "$state" t1 --gen "$gen")
+  [ -z "$out" ] || fail "the prompt writer must print nothing so the hook makes no permission decision, got '$out'"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state")
+  [ "$out" = "unknown permission-prompt" ] || fail "a hook-recorded prompt must classify unknown permission-prompt, got '$out'"
+  out=$(fm_busy_permission_prompt "$state" t1 claude)
+  # shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
+  case "$out" in
+    'hook '[0-9]*' R=/tmp/x; rm -rf "$R/out" second line') ;;
+    *) fail "the prompt detail must carry the sanitized one-line command, got '$out'" ;;
+  esac
+  if fm_busy_is_busy tmux w1 claude t1 "$state"; then fail "a prompt-blocked worker must not read busy"; fi
+  pass "a PermissionRequest payload records a prompt that classifies unknown permission-prompt with its command"
+}
+
+test_permission_prompt_clears_on_tool_run_and_lifecycle() {
+  local state gen out
+  state=$(new_state_dir prompt-clear)
+  gen=$("$EV" arm "$state" t1)
+  printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/a"}}' | "$EV" prompt "$state" t1 --gen "$gen"
+  "$EV" prompt-clear "$state" t1 --gen "$gen" || fail "prompt-clear failed"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state")
+  [ "$out" = "busy fm-spawn" ] || fail "an approved tool run must return the worker to busy, got '$out'"
+  "$EV" prompt-clear "$state" t1 --gen "$gen" || fail "prompt-clear with no prompt must be a no-op"
+  printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/a"}}' | "$EV" prompt "$state" t1 --gen "$gen"
+  "$EV" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop
+  [ ! -e "$state/t1.permission-prompt" ] || fail "a lifecycle event must remove the prompt record"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state")
+  [ "$out" = "idle claude-hook" ] || fail "a denied prompt that ended the turn must read idle, got '$out'"
+  pass "a tool run or any lifecycle event clears the recorded prompt"
+}
+
+test_permission_prompt_is_generation_bound() {
+  local state gen old out
+  state=$(new_state_dir prompt-gen)
+  old=$("$EV" arm "$state" t1)
+  gen=$("$EV" arm "$state" t1)
+  if printf '{"tool_name":"Bash","tool_input":{"command":"x"}}' | "$EV" prompt "$state" t1 --gen "$old" 2>/dev/null; then
+    fail "a prompt from a replaced incarnation must be refused"
+  fi
+  printf 'v1 gen=%s ts=1 tool=Bash\nx\n' "$old" > "$state/t1.permission-prompt"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state")
+  [ "$out" = "busy fm-spawn" ] || fail "a prompt record from another gen must be ignored, got '$out'"
+  printf '{"tool_name":"Bash","tool_input":{"command":"x"}}' | "$EV" prompt "$state" t1 --gen "$gen"
+  "$EV" arm "$state" t1 >/dev/null
+  [ ! -e "$state/t1.permission-prompt" ] || fail "re-arming must drop the previous incarnation's prompt"
+  pass "a prompt record binds to its incarnation's gen"
+}
+
+test_permission_prompt_rendered_claude_dialog_mid_turn() {
+  local state gen out
+  state=$(new_state_dir prompt-pane)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$CLAUDE_PERMISSION_DIALOG")
+  [ "$out" = "unknown permission-prompt" ] || fail "Claude's rendered permission dialog mid-turn must classify unknown permission-prompt, got '$out'"
+  out=$(fm_busy_permission_prompt "$state" t1 claude "$CLAUDE_PERMISSION_DIALOG")
+  # shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
+  [ "$out" = 'pane 0 R=/tmp/example-wt; rm -rf "$R/build"' ] || fail "the pane read must name the rendered command, got '$out'"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$CLAUDE_PERMISSION_DIALOG
+ Esc to cancel · Tab to amend")
+  [ "$out" = "unknown permission-prompt" ] || fail "a footer under the options must not defeat the match, got '$out'"
+  pass "Claude's rendered permission dialog classifies unknown permission-prompt mid-turn"
+}
+
+test_permission_prompt_ordinary_output_unaffected() {
+  local state gen out quoted
+  state=$(new_state_dir prompt-quoted)
+  gen=$("$EV" arm "$state" t1)
+  "$EV" apply "$state" t1 busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" '⏺ Running the test suite
+  ⎿  ok 12 tests
+✻ Thinking… (esc to interrupt)')
+  [ "$out" = "busy claude-hook" ] || fail "ordinary busy output must stay busy, got '$out'"
+  quoted="$CLAUDE_PERMISSION_DIALOG
+────────────────────────────────
+❯
+────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)"
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$quoted")
+  [ "$out" = "busy claude-hook" ] || fail "dialog text quoted above a live composer must stay busy, got '$out'"
+  "$EV" apply "$state" t1 idle --gen "$gen" --source claude-hook --event stop
+  out=$(fm_busy_classify tmux w1 claude t1 "$state" "$CLAUDE_PERMISSION_DIALOG")
+  [ "$out" = "idle claude-hook" ] || fail "an idle record is never reclassified as a prompt, got '$out'"
+  pass "ordinary busy output and quoted dialog text keep their verdicts"
+}
+
+test_permission_prompt_other_harnesses_unaffected() {
+  local state gen out h
+  for h in pi gemini opencode; do
+    state=$(new_state_dir "prompt-$h")
+    gen=$("$EV" arm "$state" t1)
+    printf '{"tool_name":"Bash","tool_input":{"command":"x"}}' | "$EV" prompt "$state" t1 --gen "$gen"
+    out=$(fm_busy_classify tmux w1 "$h" t1 "$state" "$CLAUDE_PERMISSION_DIALOG")
+    [ "$out" = "busy fm-spawn" ] || fail "$h must not read Claude's prompt record or dialog, got '$out'"
+  done
+  pass "other harnesses never classify from Claude's prompt record or dialog text"
+}
+
+test_permission_prompt_hook_records_and_classifies
+test_permission_prompt_clears_on_tool_run_and_lifecycle
+test_permission_prompt_is_generation_bound
+test_permission_prompt_rendered_claude_dialog_mid_turn
+test_permission_prompt_ordinary_output_unaffected
+test_permission_prompt_other_harnesses_unaffected
+
 test_model_stream_close_failure_invalidates_observation
 test_model_stream_lifecycle_is_fenced
 test_progress_is_generation_bound_and_not_semantic_state

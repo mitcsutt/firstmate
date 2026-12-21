@@ -45,6 +45,17 @@
 #       an old task from retiring a newly armed incarnation. A missing sidecar
 #       is already retired, so any orphan record is removed idempotently.
 #
+#   prompt <state-dir> <id> --gen G
+#       Record that the worker is waiting on a tool-permission dialog: read
+#       the harness hook payload (JSON with tool_name and tool_input) on stdin
+#       and write state/<id>.permission-prompt (format owned by
+#       fm-busy-lib.sh) under the lock. Prints nothing, so a Claude
+#       PermissionRequest hook never makes a permission decision.
+#
+#   prompt-clear <state-dir> <id> --gen G
+#       Remove that sidecar once the tool ran. A missing sidecar is a no-op
+#       that takes no lock. arm, retire, and every apply also remove it.
+#
 #   stream <state-dir> <id> <open|progress|close> --gen G --request N
 #       Mutate the optional Pi stream contract owned by fm-busy-lib.sh.
 #       Open requires a strictly newer request; open and progress both require
@@ -64,6 +75,8 @@ usage:
   fm-busy-event.sh arm <state-dir> <id> [--state busy|idle|unknown] [--source S] [--event E]
   fm-busy-event.sh apply <state-dir> <id> <busy|idle|unknown> (--gen G | --current-gen) --source S --event E [--turn-ended] [--if-seq N]
   fm-busy-event.sh progress <state-dir> <id> --gen G
+  fm-busy-event.sh prompt <state-dir> <id> --gen G   (hook JSON on stdin)
+  fm-busy-event.sh prompt-clear <state-dir> <id> --gen G
   fm-busy-event.sh stream <state-dir> <id> <open|progress|close> --gen G --request N
   fm-busy-event.sh retire <state-dir> <id> (--gen G | --current-gen)
 See the header comment for the full contract.
@@ -77,7 +90,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 CMD=${1:-}
 case "$CMD" in
-  arm|apply|progress|stream|retire) shift ;;
+  arm|apply|progress|prompt|prompt-clear|stream|retire) shift ;;
   *) usage ;;
 esac
 
@@ -133,12 +146,34 @@ if [ "$CMD" = apply ] || [ "$CMD" = arm ]; then
 fi
 
 [ "$CMD" != progress ] || [ "$USE_CURRENT_GEN" = 0 ] || usage
+case "$CMD" in prompt|prompt-clear) [ "$USE_CURRENT_GEN" = 0 ] || usage ;; esac
 if [ "$CMD" = stream ]; then
   [ "$USE_CURRENT_GEN" = 0 ] || usage
   fm_busy_stream_uint_valid "$REQUEST" || usage
 fi
 
 REC=$(fm_busy_record_path "$STATE" "$ID")
+PROMPT_FILE=$(fm_busy_prompt_path "$STATE" "$ID")
+if [ "$CMD" = prompt-clear ] && [ ! -e "$PROMPT_FILE" ]; then
+  exit 0
+fi
+PROMPT_TOOL=
+PROMPT_CMD=
+if [ "$CMD" = prompt ]; then
+  payload=$(cat)
+  if command -v jq >/dev/null 2>&1; then
+    PROMPT_TOOL=$(printf '%s' "$payload" | jq -r '.tool_name // empty' 2>/dev/null) || PROMPT_TOOL=
+    PROMPT_CMD=$(printf '%s' "$payload" | jq -r '
+      (.tool_input // {}) as $i
+      | if ($i | type) == "object" then
+          ($i.command // $i.file_path // $i.url // $i.pattern // ($i | tostring))
+        else ($i | tostring) end' 2>/dev/null) || PROMPT_CMD=
+  fi
+  PROMPT_TOOL=$(printf '%s' "$PROMPT_TOOL" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | cut -c1-64)
+  fm_busy_token_valid "$PROMPT_TOOL" || PROMPT_TOOL=unknown
+  PROMPT_CMD=$(printf '%s' "$PROMPT_CMD" | fm_busy_prompt_sanitize)
+  [ -n "$PROMPT_CMD" ] || PROMPT_CMD="(command not shown)"
+fi
 GEN_FILE=$(fm_busy_gen_path "$STATE" "$ID")
 LOCK="$REC.lock"
 
@@ -216,7 +251,7 @@ clear_stream() {
 }
 
 clear_stream_incarnation() {
-  rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress"
+  rm -f "$STATE/$ID.model-stream" "$STATE/$ID.model-stream-order" "$STATE/$ID.model-progress" "$PROMPT_FILE"
 }
 
 old_umask=$(umask)
@@ -281,6 +316,22 @@ if [ "$CMD" = retire ]; then
     echo "error: busy-state retirement failed for $ID" >&2
     exit 1
   fi
+  lock_release
+  umask "$old_umask"
+  exit 0
+fi
+if [ "$CMD" = prompt ]; then
+  if ! { printf 'v1 gen=%s ts=%s tool=%s\n%s\n' "$GEN" "$(date +%s)" "$PROMPT_TOOL" "$PROMPT_CMD" > "$PROMPT_FILE.tmp.$$" &&
+    mv -f "$PROMPT_FILE.tmp.$$" "$PROMPT_FILE"; }; then
+    rm -f "$PROMPT_FILE.tmp.$$"
+    lock_release; umask "$old_umask"; exit 1
+  fi
+  lock_release
+  umask "$old_umask"
+  exit 0
+fi
+if [ "$CMD" = prompt-clear ]; then
+  rm -f "$PROMPT_FILE" || { lock_release; umask "$old_umask"; exit 1; }
   lock_release
   umask "$old_umask"
   exit 0
@@ -353,6 +404,7 @@ if [ -n "$IF_SEQ" ] && [ "$OLD_SEQ" != "$IF_SEQ" ]; then
   umask "$old_umask"
   exit 3
 fi
+rm -f "$PROMPT_FILE" 2>/dev/null || true
 write_record "$GEN" $((OLD_SEQ + 1)) || {
   lock_release
   umask "$old_umask"

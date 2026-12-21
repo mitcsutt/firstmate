@@ -1907,6 +1907,15 @@ test_crewmate_scaffolds_forbid_pool_administration() {
     || fail "scout brief leading-cd rule is missing or differs from the ship brief"
   assert_grep "every sub-agent you launch" "$brief" "scout brief did not pass the leading-cd rule to sub-agents"
 
+  ship_rm_rule=$(awk '/^9\. Never `rm -rf`/,/^$/' "$home/data/brief-pool-no-mistakes/brief.md")
+  scout_rm_rule=$(awk '/^9\. Never `rm -rf`/,/^$/' "$brief")
+  case "$ship_rm_rule" in
+    *'a path held in a variable or built from command substitution'*'literal absolute path'*) ;;
+    *) fail "ship brief does not forbid a recursive delete of a variable path: $ship_rm_rule" ;;
+  esac
+  [ "$ship_rm_rule" = "$scout_rm_rule" ] \
+    || fail "scout brief recursive-delete rule is missing or differs from the ship brief"
+
   # The daemon half of the rule survived the fold.
   assert_grep "no-mistakes" "$brief" "scout brief lost the shared no-mistakes daemon rule"
   # shellcheck disable=SC2016 # Literal backticks and braces must remain unexpanded.

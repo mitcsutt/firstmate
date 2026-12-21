@@ -2988,6 +2988,47 @@ Enter to confirm . Esc to cancel'
   pass "a launch parked on a recognized interactive prompt never reads working, closing the absorb path a stale watcher poll depends on"
 }
 
+# A worker mid-turn on a tool-permission prompt has a busy record but no turn
+# in progress, so it must read blocked, naming the window and the command.
+test_no_run_permission_prompt_reads_blocked() {
+  reset_fakes
+  local d gen out; d=$(new_case permission-prompt)
+  make_repo_on_branch "$d/wt" fm/feat-pp
+  make_fakebin "$d" >/dev/null
+  fm_write_meta "$d/state/feat-pp.meta" "window=fm:fm-feat-pp" "worktree=$d/wt" "kind=ship" "harness=claude"
+  FM_FAKE_AXI_STATUS=""
+  FM_FAKE_RUNS_LIST=""
+  FM_FAKE_BUSY=1
+  FM_FAKE_BUSY_TEXT='⏺ Working on it'
+  export FM_FAKE_BUSY_TEXT
+  gen=$("$ROOT/bin/fm-busy-event.sh" arm "$d/state" feat-pp)
+  "$ROOT/bin/fm-busy-event.sh" apply "$d/state" feat-pp busy --gen "$gen" --source claude-hook --event user-prompt-submit
+  printf '{"tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/example"}}' \
+    | "$ROOT/bin/fm-busy-event.sh" prompt "$d/state" feat-pp --gen "$gen"
+  out=$(run_crew_state "$d" feat-pp)
+  assert_contains "$out" "state: blocked" "a hook-recorded permission prompt reads blocked"
+  assert_contains "$out" "fm:fm-feat-pp" "the blocked line names the window"
+  assert_contains "$out" "rm -rf /tmp/example" "the blocked line names the command"
+  "$ROOT/bin/fm-busy-event.sh" prompt-clear "$d/state" feat-pp --gen "$gen"
+  FM_FAKE_BUSY_TEXT=' Bash command
+
+   rm -rf /tmp/rendered
+   Remove it
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No'
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" feat-pp)
+  assert_contains "$out" "state: blocked" "a rendered Claude permission dialog mid-turn reads blocked"
+  assert_contains "$out" "rm -rf /tmp/rendered" "the pane read names the rendered command"
+  FM_FAKE_BUSY_TEXT='⏺ Working on it'
+  export FM_FAKE_BUSY_TEXT
+  out=$(run_crew_state "$d" feat-pp)
+  assert_contains "$out" "state: working" "ordinary busy output still reads working"
+  pass "a worker waiting on a permission prompt reads blocked with its window and command"
+}
+
 # A converted adapter must NOT read working from rendered footer text: the
 # redesign removed that dependency, so a pane painting "esc to interrupt" with
 # no semantic record is unknown, never working and never silently idle.
@@ -7081,6 +7122,7 @@ test_external_review_done_reads_ready
 test_no_run_busy_pane
 test_no_run_overview_zero_branch_falls_through
 test_no_run_launch_prompt_parked_is_not_working
+test_no_run_permission_prompt_reads_blocked
 test_no_run_footer_text_alone_is_not_working
 test_no_run_grok_uses_isolated_fallback
 test_no_run_herdr_unknown_uses_backend_capture
