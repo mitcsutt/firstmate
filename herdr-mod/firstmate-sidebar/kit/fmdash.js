@@ -79,7 +79,37 @@ export function slim(snap) {
     counts: snap.counts && typeof snap.counts === "object" ? snap.counts : null,
     now: Array.isArray(snap.now) ? snap.now : null,
     signoff: Array.isArray(snap.signoff) ? snap.signoff : null,
+    fleet: snap.fleet && Array.isArray(snap.fleet.homes) ? snap.fleet : null,
   };
+}
+
+const FLEET_WORD = { working: "running", waiting: "waiting", blocked: "needs you", done: "ready", failed: "stopped" };
+
+// The FLEET list from the dashboard's `fleet` block: each second mate with its workers, then this
+// home's own workers. A mate opens in a pane only from a tmux "session:window" target. Without a
+// fleet (an older dashboard, or none running) it is null.
+export function fleetRows(snap) {
+  const fleet = snap?.fleet;
+  if (!fleet) return null;
+  const row = (w) => ({ id: w.id, title: w.title || w.id, state: w.state, word: FLEET_WORD[w.state] ?? w.state, detail: w.detail || "", since: Date.parse(w.since) || null });
+  const homes = fleet.homes ?? [];
+  const main = homes.find((h) => h.kind === "main");
+  const mates = homes.filter((h) => h.kind !== "main").map((h) => {
+    const [session, window] = h.open?.backend === "tmux" || (h.open && !h.open.backend) ? String(h.open.target ?? "").split(":") : [];
+    const workers = (h.workers ?? []).map(row);
+    return {
+      id: h.id,
+      label: h.label || h.id,
+      reachable: h.reachable !== false,
+      reason: h.reason || null,
+      observedAt: Date.parse(h.observed_at) || null,
+      open: session && window ? { session, window } : null,
+      workers,
+      running: workers.filter((w) => w.state === "working").length,
+      need: workers.filter((w) => w.state === "blocked").length,
+    };
+  });
+  return { mates, crew: (main?.workers ?? []).map(row), counts: fleet.counts ?? null };
 }
 
 export const isOpen = (r) => r.kind !== "wait" && r.kind !== "signoff" && (r.status === "open" || (r.status === "sleeping" && r.awake));

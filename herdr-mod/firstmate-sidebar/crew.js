@@ -1,30 +1,19 @@
-// The Crew section: firstmate's secondmates with their own crew nested under them, then the main
-// home's crew. Click a row to peek at its terminal; "Here" splits it into the current tab, "Hide"
-// parks it. A crew terminal that goes blocked (a permission prompt) raises an alert.
+// The FLEET section: the dashboard stream's `fleet` (every second mate with its workers nested under
+// it, then this home's own workers), so Herdr shows the same fleet as the dashboard. Click a row to
+// peek at its terminal; "Here" splits it into the current tab, "Hide" parks it. A crew terminal that
+// goes blocked (a permission prompt) raises an alert. Without a fleet (an older dashboard, or none
+// running) the live crew terminals are listed on their own.
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { terminals, panes, run, hc, home, props, notify, exec, playSound, window as appWindow } from "herdr";
-import * as fs from "fs/promises";
-import { FM_ROOT, parseKv } from "./data.js";
+import { FM_ROOT } from "./data.js";
+import { fleetRows } from "./kit/fmdash.js";
 import { age, plural, button, pill, dot, heading } from "./kit/ui.js";
 
 const ATTACH = () => `${home()}/.config/herdr-app/mods/firstmate/attach.sh`;
 const HANDLED_KEY = "crew.handled";
 const BLOCKED_KEY = "crew.blocked";
-const QUIET_MS = 2 * 60 * 60 * 1000;
-
-function lastStatus(text) {
-  let last = null;
-  for (const line of text.split("\n")) {
-    const kind = line.match(/^([a-z-]+)\s/)?.[1];
-    if (!kind) continue;
-    const at = line.match(/\[at=(\d+)\]/)?.[1];
-    const body = line.replace(/^[^:]*?\]:\s*/, "").replace(/^(?:(?:corr=\S+|\[[^\]]*\])\s*)+/, "").trim();
-    last = { kind, at: at ? Number(at) * 1000 : null, text: body };
-  }
-  return last;
-}
 
 const live = () => terminals().filter((t) => t.state === "live");
 const hasPane = (address) => panes().some((p) => p.terminal === address);
@@ -33,7 +22,8 @@ const crewName = (t) => taskOf(t).replace(/^fm-/, "");
 // fm-spawn labels a second mate's crew `firstmate.home=2ndmate-<mate>-<hash>`.
 const mateOf = (t) => t.labels?.["firstmate.home"]?.match(/^2ndmate-(.+)-[0-9a-f]+$/)?.[1] ?? null;
 const blocked = (t) => t.status === "blocked";
-const mateTerminal = (m) => live().find((t) => (t.argv ?? []).some((a) => a.endsWith("/firstmate/attach.sh")) && t.argv[t.argv.length - 1] === m.window);
+const mateTerminal = (m) => m.open && live().find((t) => (t.argv ?? []).some((a) => a.endsWith("/firstmate/attach.sh")) && t.argv[t.argv.length - 1] === m.open.window);
+const terminalOf = (id) => live().find((t) => taskOf(t) === id);
 
 const loadJson = (key) => {
   try {
@@ -50,9 +40,8 @@ const saveJson = (key, v) => {
 };
 
 export class Crew {
-  constructor() {
-    this.mates = [];
-    this.loaded = false;
+  constructor(stream) {
+    this.stream = stream;
     this.starting = new Set();
     const handled = loadJson(HANDLED_KEY);
     this.handled = new Set(handled ?? []);
@@ -61,39 +50,24 @@ export class Crew {
     this.alerted = new Set(loadJson(BLOCKED_KEY) ?? []);
   }
 
-  async load() {
-    const dir = `${FM_ROOT()}/state`;
-    const read = (n) => fs.readFile(`${dir}/${n}`, "utf8").catch(() => "");
-    const mates = [];
-    for (const n of (await fs.readdir(dir).catch(() => [])).filter((n) => n.endsWith(".meta")).sort()) {
-      const meta = parseKv(await read(n));
-      if (meta.kind !== "secondmate" || (meta.backend && meta.backend !== "tmux")) continue;
-      const [session, window] = (meta.window ?? "").split(":");
-      if (!session || !window) continue;
-      const id = n.slice(0, -5);
-      const busy = parseKv((await read(`${id}.busy-state`)).replace(/ /g, "\n"));
-      mates.push({ id, session, window, state: busy.state ?? "unknown", busyTs: busy.ts ? Number(busy.ts) * 1000 : null, last: lastStatus(await read(`${id}.status`)) });
-    }
-    this.mates = mates;
-    this.loaded = true;
+  get fleet() {
+    return fleetRows(this.stream.snap);
+  }
+  get mates() {
+    return this.fleet?.mates ?? [];
+  }
+  get loaded() {
+    return this.stream.status === "live";
   }
 
   crew() { return live().filter(taskOf); }
   mateCrew(m) { return this.crew().filter((t) => mateOf(t) === m.id); }
-  // Crew of a mate that isn't running any more stays visible at the top level.
+  // Crew of a mate the fleet no longer lists stays visible at the top level.
   topCrew() {
     const ids = new Set(this.mates.map((m) => m.id));
     return this.crew().filter((t) => !ids.has(mateOf(t)));
   }
   needsYou() { return this.crew().filter(blocked); }
-
-  // "quiet" = busy for 2h+ with no status line and no busy-state change: worth a peek, not a verdict.
-  health(m) {
-    if (m.state !== "working" && m.state !== "busy") return { label: m.state === "idle" ? "idle" : "", quiet: false };
-    const last = Math.max(m.busyTs ?? 0, m.last?.at ?? 0);
-    if (last && Date.now() - last > QUIET_MS) return { label: `quiet ${age(last)}`, quiet: true };
-    return { label: `working${m.busyTs ? ` ${age(m.busyTs)}` : ""}`, quiet: false };
-  }
 
   remember(address) {
     this.handled.add(address);
@@ -145,17 +119,19 @@ export class Crew {
   }
 
   summary() {
-    const n = this.crew().length;
-    return [plural(this.mates.length, "mate"), n ? `${n} crew` : null].filter(Boolean).join(" · ");
+    const c = this.fleet?.counts;
+    if (!c) return [plural(this.mates.length, "mate"), this.crew().length ? `${this.crew().length} crew` : null].filter(Boolean).join(" · ");
+    return [plural(this.mates.length, "mate"), c.working ? `${c.working} running` : null, c.workers ? null : "all quiet"].filter(Boolean).join(" · ");
   }
 
   openMate(m, cx) {
     const t = mateTerminal(m);
     if (t) return run("terminal.peek", { terminal: t.address });
+    if (!m.open) return;
     if (this.starting.has(m.id)) return;
     this.starting.add(m.id);
     cx.spawn(async (cx) => {
-      const r = await hc(["run", "--bg", "--no-parent", "--outlive-parent", "--no-notify", "--keep", "--cwd", FM_ROOT(), "--", "sh", ATTACH(), m.session, m.window]);
+      const r = await hc(["run", "--bg", "--no-parent", "--outlive-parent", "--no-notify", "--keep", "--cwd", FM_ROOT(), "--", "sh", ATTACH(), m.open.session, m.open.window]);
       this.starting.delete(m.id);
       let address = null;
       try {
@@ -197,6 +173,7 @@ export class Crew {
       .when(!!line, (el) => el.child(div().pl(14 + (indent ? 12 : 0)).text_size(11).text_color(lineColor ?? t.muted).truncate().child(line)));
   }
 
+  // A crew terminal with no fleet row (no dashboard, or a worker not yet published).
   crewRow(c, t, indent) {
     const stuck = blocked(c);
     const color = stuck ? t.blocked : c.status === "working" ? t.working : c.status === "done" ? t.done : t.idle;
@@ -214,34 +191,70 @@ export class Crew {
     }, t);
   }
 
+  // A fleet worker; its live terminal, when Herdr has one, gives peek, Here/Hide and the prompt badge.
+  workerRow(w, t, indent) {
+    const term = terminalOf(w.id);
+    const prompt = term && blocked(term);
+    const stuck = prompt || w.state === "blocked";
+    const color = stuck ? t.blocked : w.state === "working" ? t.working : w.state === "done" ? t.done : t.idle;
+    return this.row({
+      key: term?.address ?? `w-${w.id}`,
+      name: w.title,
+      color,
+      badge: stuck ? "needs you" : null,
+      when: stuck ? null : `${w.word}${w.since ? ` ${age(w.since)}` : ""}`,
+      line: prompt ? term.report?.msg ?? "waiting on you" : w.detail || null,
+      lineColor: stuck ? t.blocked : null,
+      address: term?.address,
+      onOpen: () => term && run("terminal.peek", { terminal: term.address }),
+      indent,
+    }, t);
+  }
+
+  // Live crew terminals the fleet does not list, so nothing running is hidden.
+  unlisted(ids) {
+    return this.topCrew().filter((c) => !ids.has(taskOf(c)));
+  }
+
   rowCount() {
-    return this.mates.length + this.crew().length;
+    const f = this.fleet;
+    if (!f) return this.crew().length;
+    const ids = new Set([...f.crew, ...f.mates.flatMap((m) => m.workers)].map((w) => w.id));
+    return f.mates.length + f.mates.reduce((n, m) => n + m.workers.length, 0) + f.crew.length + this.unlisted(ids).length;
   }
 
   list(t) {
-    const mates = this.mates.flatMap((m) => {
-      const h = this.health(m);
-      const crew = this.mateCrew(m);
-      const stuck = crew.filter(blocked).length;
+    const f = this.fleet;
+    const empty = (text) => div().px(10).pb(2).text_size(12).text_color(t.dim).child(text);
+    if (!f) {
+      const top = this.crew().map((c) => this.crewRow(c, t, 0));
+      return v_flex()
+        .gap(1)
+        .child(heading("crew", "CREW", top.length, t))
+        .children(top.length ? top : [empty("No crew running")]);
+    }
+    const ids = new Set([...f.crew, ...f.mates.flatMap((m) => m.workers)].map((w) => w.id));
+    const mates = f.mates.flatMap((m) => {
+      const prompt = this.mateCrew(m).filter(blocked).length;
+      const need = Math.max(m.need, prompt);
       return [this.row({
         key: m.id,
-        name: m.id,
-        color: stuck ? t.blocked : m.state === "working" || m.state === "busy" ? t.working : t.idle,
-        badge: stuck ? `${stuck} needs you` : null,
-        when: h.label || age(m.last?.at),
-        whenColor: h.quiet ? t.working : null,
-        line: this.starting.has(m.id) ? "opening…" : m.last ? `${m.last.kind}: ${m.last.text}` : null,
+        name: m.label,
+        color: need ? t.blocked : !m.reachable ? t.working : m.running ? t.working : t.idle,
+        badge: need ? `${need} needs you` : null,
+        when: m.reachable ? (m.running ? `${m.running} running` : m.workers.length ? "" : "idle") : `not answering${m.observedAt ? ` ${age(m.observedAt)}` : ""}`,
+        whenColor: m.reachable ? null : t.working,
+        line: this.starting.has(m.id) ? "opening…" : m.reachable ? null : m.reason,
         address: mateTerminal(m)?.address,
         onOpen: (cx) => this.openMate(m, cx),
-      }, t), ...crew.map((c) => this.crewRow(c, t, 12))];
+      }, t), ...m.workers.map((w) => this.workerRow(w, t, 12))];
     });
-    const top = this.topCrew().map((c) => this.crewRow(c, t, 0));
-    const empty = (text) => div().px(10).pb(2).text_size(12).text_color(t.dim).child(text);
+    const top = [...f.crew.map((w) => this.workerRow(w, t, 0)), ...this.unlisted(ids).map((c) => this.crewRow(c, t, 0))];
     return v_flex()
       .gap(1)
-      .child(heading("mates", "SECONDMATES", this.mates.length, t))
-      .children(mates.length ? mates : [empty("No secondmates running")])
-      .child(heading("crew", "CREW", top.length, t))
-      .children(top.length ? top : [empty("No crew running")]);
+      .child(heading("mates", "SECONDMATES", f.mates.length, t))
+      .children(mates.length ? mates : [empty("No secondmates")])
+      .child(heading("crew", "FLEET", top.length, t))
+      .children(top.length ? top : [empty("No workers running")]);
   }
 }

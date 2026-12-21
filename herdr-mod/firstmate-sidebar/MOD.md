@@ -3,8 +3,8 @@
 Firstmate in Herdr, as one accordion at the bottom of the desk sidebar (block `firstmate`, props
 `{auto: true, root: "<firstmate checkout>"}`). `cmd-u` toggles it. A smaller twin of the firstmate
 dashboard: it reads the dashboard's event stream and answers through the dashboard's own route, so
-the ask logic lives in one place. Files: `main.js` (shell, watching, sizing, folds), `asks.js` (Needs you),
-`signoff.js` (Ready for your sign-off), `crew.js`, `data.js` (re-exports), `kit/` (`fmdash.js` stream client and answer POST, `firstmate.js`
+the ask logic lives in one place. Files: `main.js` (shell, sizing, folds), `asks.js` (Needs you),
+`signoff.js` (Ready for your sign-off), `crew.js` (the fleet), `data.js` (re-exports), `kit/` (`fmdash.js` stream client and answer POST, `firstmate.js`
 paths, `ui.js` view helpers), `attach.sh` (opens a secondmate's tmux window in a pane).
 
 - **Needs you**: the dashboard's open asks, in the dashboard's order, at the top of the open block.
@@ -21,15 +21,21 @@ paths, `ui.js` view helpers), `attach.sh` (opens a secondmate's tmux window in a
   Both this section and Needs you fold; the fold is kept in `firstmate.fold.asks` and
   `firstmate.fold.signoff`. An older dashboard without sign-offs shows no section and nothing else changes.
 - **Data flow**: `state/dashboard/server.json` (port) -> `net.connect("127.0.0.1", port)` -> one
-  `GET /api/events?view=summary` over HTTP/1.0 -> a `state` event per change. Answers:
+  `GET /api/events?view=summary` over HTTP/1.0 -> a `state` event per change, whose `fleet` block
+  (`bin/fm-dashboard.mjs` header) feeds the fleet list and the asks feed the sections above. Answers:
   `POST /api/answer` with `X-Firstmate-Client: herdr` and no Origin. The switch is `SUMMARY_VIEW`
   in `kit/fmdash.js` (false: full stream and Origin header). Needs a dashboard that has the summary
   view and the Herdr client header.
-- **Secondmates**, each with its own crew nested under it, then **Crew**: the main home's crew.
-  Rows: click peeks, Here/Hide keeps or parks the terminal. A crew terminal whose status goes
-  `blocked` gets a red "needs you" badge, a count on its mate and "N need you" in the header.
-- Reads outside its folder: firstmate's `state/` (`.meta`, `.busy-state`, `.status`, and
-  `dashboard/server.json`), at the `root` prop (default `~/firstmate`).
+- **Secondmates**, each with its own workers nested under it, then **Fleet**: the main home's
+  workers, both from the stream's `fleet`. A mate the dashboard cannot reach shows "not answering"
+  and why; clicking a mate opens its window from its published open handle. A worker row shows its
+  state and age; when Herdr has its terminal (label `firstmate.task`) a click peeks and Here/Hide keeps
+  or parks it, and a crew terminal live in Herdr that the fleet does not list still shows. A crew
+  terminal whose status goes `blocked` (a permission prompt) gets a red "needs you" badge, a count
+  on its mate and "N need you" in the header. Without a fleet (an older dashboard, or none running)
+  only Herdr's live crew terminals are listed, under **Crew**.
+- Reads outside its folder: firstmate's `state/dashboard/server.json`, at the `root` prop
+  (default `~/firstmate`). Nothing else; no folder is watched.
 - Network: one loopback socket to the dashboard while the window is visible; closed when hidden;
   reconnect backoff 2 s, 10 s, 1 min, then 5 min.
 - Processes and timers: none idle. One `osascript` per crew block while Herdr is in the background,

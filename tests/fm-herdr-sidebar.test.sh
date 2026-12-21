@@ -114,7 +114,35 @@ test_sign_off_words_come_from_the_dashboard() {
   pass "sign-off words come from the dashboard"
 }
 
+FLEET_SNAP='{"asks":[],"now":[],"fleet":{"counts":{"homes":3,"workers":3,"working":1,"waiting":0,"blocked":1,"done":1,"failed":0,"idle_homes":0,"unreachable":1},"homes":[
+  {"id":"main","label":"Firstmate","kind":"main","reachable":true,"open":null,"workers":[{"id":"fm-a","title":"Fix the cart","state":"working","detail":"Working","since":"2026-01-02T03:04:05.000Z"}]},
+  {"id":"mate-a","label":"mate-a","kind":"secondmate","reachable":true,"open":{"backend":"tmux","target":"fm:mate-a"},"workers":[{"id":"fm-b","title":"Pick a window","state":"blocked","detail":"Which day?","since":null},{"id":"fm-c","title":"","state":"done","detail":"","since":null}]},
+  {"id":"mate-b","label":"mate-b","kind":"secondmate","reachable":false,"reason":"mate-b is not answering.","observed_at":"2026-01-02T03:00:00.000Z","open":null,"workers":[]}]}}'
+
+test_the_fleet_list_comes_from_the_streams_fleet() {
+  [ -n "$NODE" ] || { pass "the fleet list comes from the stream # SKIP node not found"; return; }
+  local out
+  out=$(node_eval "
+    const f = K.fleetRows(K.slim($FLEET_SNAP));
+    console.log(JSON.stringify([
+      f.crew.map((w) => [w.id, w.title, w.word, w.since]),
+      f.mates.map((m) => [m.id, m.reachable, m.reason, m.open, m.running, m.need, m.workers.map((w) => [w.title, w.word, w.detail])]),
+      f.counts.unreachable]));") || fail "node"
+  assert_equals '[[["fm-a","Fix the cart","running",1767323045000]],[["mate-a",true,null,{"session":"fm","window":"mate-a"},0,1,[["Pick a window","needs you","Which day?"],["fm-c","ready",""]]],["mate-b",false,"mate-b is not answering.",null,0,0,[]]],1]' "$out" "mates nest their workers, the main home's workers are the crew"
+  pass "the fleet list comes from the stream's fleet"
+}
+
+test_an_older_dashboard_without_a_fleet_lists_no_fleet() {
+  [ -n "$NODE" ] || { pass "an older dashboard lists no fleet # SKIP node not found"; return; }
+  local out
+  out=$(node_eval "console.log(JSON.stringify([K.fleetRows(K.slim({ asks: [], now: [] })), K.fleetRows(null), K.slim({ fleet: { homes: 'x' } }).fleet]));") || fail "node"
+  assert_equals '[null,null,null]' "$out" "no fleet block means no fleet rows"
+  pass "an older dashboard without a fleet lists no fleet"
+}
+
 fm_test_run \
+  test_the_fleet_list_comes_from_the_streams_fleet \
+  test_an_older_dashboard_without_a_fleet_lists_no_fleet \
   test_install_adds_the_block_to_a_layout_without_one \
   test_install_sets_root_on_an_existing_block \
   test_sign_offs_follow_the_servers_order_and_are_not_questions \
