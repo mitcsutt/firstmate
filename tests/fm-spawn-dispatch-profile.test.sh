@@ -177,7 +177,7 @@ assert_meta_profile() {
 }
 
 test_no_profile_keeps_claude_profile_defaults() {
-  local rec id out status expected launch
+  local rec id out status expected launch spawned_at
   id=profile-off-z1
   rec=$(make_spawn_case profile-off claude "$id")
   read_case_record "$rec"
@@ -187,11 +187,14 @@ test_no_profile_keeps_claude_profile_defaults() {
   expect_code 0 "$status" "claude spawn without profile flags should succeed"
   assert_contains "$out" "spawned $id harness=claude" "spawn did not report claude"
   assert_meta_profile "$HOME_DIR/state/$id.meta" claude default default
+  spawned_at=$(sed -n 's/^spawned_at=//p' "$HOME_DIR/state/$id.meta")
+  case "$spawned_at" in ''|*[!0-9]*) fail "meta must record spawned_at=<epoch>, got '$spawned_at'" ;; esac
+  [ $(( $(date +%s) - spawned_at )) -lt 600 ] || fail "spawned_at=$spawned_at is not the spawn time"
 
   launch=$(fm_test_launch_unframe "$(cat "$LAUNCH_LOG")")
   expected=$(claude_expected_launch "$launch" "$HOME_DIR" "$id" --dangerously-skip-permissions)
   [ "$launch" = "$expected" ] || fail "no-profile claude launch did not use the canonical launch kind"$'\n'"expected: $expected"$'\n'"actual:   $launch"
-  pass "no --model/--effort records defaults and types the claude launch instructions"
+  pass "no --model/--effort records defaults, spawned_at, and types the claude launch instructions"
 }
 
 # Claude Code strips U+2063 from the launch-prompt argument, so a claude launch
