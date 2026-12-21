@@ -279,7 +279,7 @@ test_summary_view_drops_bulk_and_adds_counts_and_order() {
   wait_for file_has "$out" "Pushed into the summary stream" || { kill "$pid" 2>/dev/null; fail "a new ask reaches the summary stream"; }
   kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
-  if grep -q '"done":' "$out"; then fail "the summary stream carries no done feed"; fi
+  if grep -q '"done":\[' "$out"; then fail "the summary stream carries no done feed"; fi
   grep -q '"now":\["Q1","Q3","Q7"\]' "$out" || fail "the summary stream carries the updated order"
   pass "summary view drops bulk and adds counts and order on both endpoints"
 }
@@ -1354,7 +1354,66 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   pass "the page shows the sign-off section, folds it, and signs off one item"
 }
 
+iso_ago() {  # <seconds ago>; UTC ISO time
+  node -e "console.log(new Date(Date.now() - $1 * 1000).toISOString())"
+}
+
+fleet_home() {  # <name>; a home with this home's summary, one local mate and two remote ones
+  local home mate now gen old key
+  home=$(dash_home "$1")
+  mate="$TMP_ROOT/$1-mate-a"
+  mkdir -p "$mate/state" "$home/state/secondmate-summary-cache"
+  now=$(date +%s)
+  gen=$(iso_ago 30)
+  old=$(iso_ago 3600)
+  cat > "$home/data/secondmates.md" <<EOF
+# Secondmates
+- mate-a - front end (home: $mate; scope: acme/web front end; projects: acme/web; added 2026-01-02)
+- mate-b - infra (host: build-box; root: /srv/fm; home: /srv/fm/homes/mate-b; scope: acme-infra and CI; projects: acme-infra; added 2026-01-02)
+- mate-c - mobile (host: phone-box; root: /srv/fm; home: /srv/fm/homes/mate-c; scope: acme/mobile; projects: acme/mobile; added 2026-01-02)
+EOF
+  jq -n --arg gen "$gen" --argjson now "$now" '{generated:$gen,valid:true,
+    endpoints:[{id:"fm-login-fix",state:"working"},{id:"mate-a",state:"working"}],
+    open:[{id:"mate-a",backend:"tmux",target:"fm:mate-a"}],
+    workers:[
+      {id:"fm-login-fix",kind:"ship",project:"acme/web",title:"Fix the login redirect loop",state:"working",source:"pane",detail:"Running tests",harness:"claude",model:"opus",effort:"low",since:($now-600),last_event_at:($now-60),pr:null,report:false,waiting_on:null,question:null,open:{backend:"tmux",target:"fm:login"}},
+      {id:"fm-cart",kind:"scout",project:"acme/web",title:"Cart totals round wrongly",state:"working",source:"status-log",detail:"",harness:"pi",model:null,effort:null,since:($now-900),last_event_at:($now-30),pr:null,report:false,waiting_on:null,question:"Which rounding rule?",open:null},
+      {id:"fm-docs",kind:"ship",project:"acme/docs",title:"Audit setup docs",state:"paused",source:"status-log",detail:"Waiting on CI",harness:"codex",model:null,effort:null,since:($now-300),last_event_at:null,pr:"https://github.com/acme/docs/pull/7",report:false,waiting_on:"CI",question:null,open:null}]}' \
+    > "$home/state/home-summary.json"
+  jq -n --arg gen "$gen" '{generated:$gen,valid:true,endpoints:[{id:"web-search",state:"done"},{id:"web-footer",state:"unknown"}]}' > "$mate/state/home-summary.json"
+  key=$(printf 'mate-c\nphone-box\n/srv/fm/homes/mate-c\n' | shasum -a 256 | awk '{print $1}')
+  jq -n --arg gen "$old" '{generated:$gen,valid:true,workers:[{id:"mobile-push",kind:"ship",project:"acme/mobile",title:"Push alerts",state:"failed",detail:"Tests failed"}]}' \
+    > "$home/state/secondmate-summary-cache/$key.json"
+  printf '%s\n' "$home"
+}
+
+test_fleet_is_built_from_each_homes_published_summary() {
+  local home url body sum
+  home=$(fleet_home fleet)
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'main mate-a mate-b mate-c' "$(jq -r '[.fleet.homes[].id] | join(" ")' <<<"$body")" "this home first, then each registered mate"
+  assert_equals '{"homes":4,"workers":6,"working":1,"waiting":2,"blocked":1,"done":1,"failed":1,"idle_homes":2,"unreachable":2}' "$(jq -c .fleet.counts <<<"$body")" "counts"
+  assert_equals 'fm-cart:blocked fm-login-fix:working fm-docs:waiting' "$(jq -r '[.fleet.homes[0].workers[] | "\(.id):\(.state)"] | join(" ")' <<<"$body")" "an open question is blocked, paused is waiting, sorted by urgency, mates left out"
+  assert_equals 'Which rounding rule?|scout|Fix the login redirect loop|acme/web|opus|fm:login' \
+    "$(jq -r '.fleet.homes[0].workers as $w | [$w[0].detail, $w[0].kind, $w[1].title, $w[1].project, $w[1].model, $w[1].open.target] | join("|")' <<<"$body")" "worker fields come through"
+  jq -e '.fleet.homes[0].workers[1].since | test("^[0-9]{4}-")' <<<"$body" >/dev/null || fail "since is an ISO time"
+  assert_equals 'true|local-ledger|fm:mate-a|acme/web front end|web-footer:waiting:State unknown web-search:done:' \
+    "$(jq -r '.fleet.homes[1] | [.reachable, .source, .open.target, .scope, ([.workers[] | "\(.id):\(.state):\(.detail)"] | join(" "))] | join("|")' <<<"$body")" "an older summary without workers[] falls back to its endpoints"
+  assert_equals 'false|0' "$(jq -r '.fleet.homes[2] | [.reachable, (.workers | length)] | join("|")' <<<"$body")" "a remote mate with no cached copy is not answering"
+  assert_contains "$(jq -r '.fleet.homes[2].reason' <<<"$body")" "has not published a summary yet" "with a plain reason"
+  assert_equals 'false|remote-ledger-cache|mobile-push:failed' "$(jq -r '.fleet.homes[3] | [.reachable, .source, (.workers[] | "\(.id):\(.state)")] | join("|")' <<<"$body")" "a stale cached copy keeps its workers"
+  assert_contains "$(jq -r '.fleet.homes[3].reason' <<<"$body")" "last published 60 min ago" "and says how old it is"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals "$(jq -c .fleet <<<"$body")" "$(jq -c .fleet <<<"$sum")" "the summary view carries the same fleet"
+  jq --arg gen "$(iso_ago 1)" '.generated = $gen | .endpoints[0].state = "blocked"' "$TMP_ROOT/fleet-mate-a/state/home-summary.json" > "$TMP_ROOT/fleet-mate-a.json"
+  mv "$TMP_ROOT/fleet-mate-a.json" "$TMP_ROOT/fleet-mate-a/state/home-summary.json"
+  wait_for state_has "$url" '"id":"web-search","kind":"ship","project":null,"title":"web-search","state":"blocked"' || fail "a mate's new summary reaches the page on the change poll"
+  pass "the fleet is built from each home's published summary"
+}
+
 fm_test_run \
+  test_fleet_is_built_from_each_homes_published_summary \
   test_signoff_press_goes_to_firstmate_per_item_and_settles \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
   test_signoffs_have_their_own_count_order_and_never_alert \

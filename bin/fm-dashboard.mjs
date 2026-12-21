@@ -17,6 +17,7 @@
 //                            plus `counts` and `now` (ask ids that need the captain, in
 //                            the page's order, from bin/fm-dashboard-ui/order.cjs) and `signoff`
 //                            (ids of the finished work waiting on the captain's go-ahead, in order).
+//                            Both views carry `fleet` (below).
 //   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer());
 //                            a sign-off is answered with one of its actions, for one item or all
 //   POST /api/work           ask firstmate to start a queued item, turn a held one into a
@@ -67,6 +68,24 @@
 // draft; checks, comments and the checked-at time are overlaid on each snapshot and never stored,
 // so a fact refresh cannot make a press fail as stale. config/dashboard-draft-prs-ignore lists
 // owner/repo names to leave out.
+//
+// `fleet` is every home's workers, read only from the summary each home publishes
+// (bin/fm-fleet-snapshot.sh --secondmate-home-summary): this home's state/home-summary.json,
+// a local secondmate's <home>/state/home-summary.json, and a remote one's cached copy under
+// state/secondmate-summary-cache/ (FM_SNAPSHOT_CACHE_DIR), for each route in data/secondmates.md.
+// It never runs a command in another home. Shape:
+//   { counts: {homes, workers, working, waiting, blocked, done, failed, idle_homes, unreachable},
+//     homes: [{ id ("main" for this home), label, kind: main|secondmate, parent, scope,
+//               source: live|local-ledger|remote-ledger-cache, reachable, observed_at, reason,
+//               open: {backend, target} | null,
+//               workers: [{ id, kind: ship|scout, project, title, state, detail, harness, model,
+//                           effort, since, last_event_at, pr, report, waiting_on, question, open }] }] }
+// state is working, waiting (paused or parked), blocked (also any open question), done or failed;
+// unknown reads as waiting with detail "State unknown". Workers come sorted: blocked, working,
+// waiting, done, failed, then oldest first. A summary without workers[] falls back to its
+// endpoints[] ids. A home whose summary is missing, unreadable or older than 15 minutes is
+// reachable: false with a plain reason, and keeps its last workers. The summary files are on the
+// 2 s change poll; a newly registered secondmate is picked up by the 15 s refresh.
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -116,6 +135,8 @@ const DAY_MS = 86400000;
 const BACKLOG_TTL_MS = 30000;
 const GITHUB_TTL_MS = 5 * 60000;
 const STATUS_TAIL_BYTES = 256 * 1024;
+const FLEET_STALE_MS = 15 * 60000;
+const SUMMARY_MAX_BYTES = 4 * 1024 * 1024;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -405,6 +426,72 @@ export function askPaths(rec) {
   return [...found];
 }
 
+// The secondmate routes in data/secondmates.md (the secondmate-provisioning skill owns the line format).
+export function parseSecondmates(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    const id = line.match(/^- ([^\s]+)/)?.[1];
+    if (!id) continue;
+    const local = line.match(/\(home:\s*([^;)]*);\s*scope:\s*(.*);\s*projects:/);
+    const remote = local ? null : line.match(/\(host:\s*([^;)]*);\s*root:\s*[^;)]*;\s*home:\s*([^;)]*);\s*scope:\s*(.*);\s*projects:/);
+    if (local) out.push({ id, host: null, home: local[1].trim(), scope: local[2].trim() });
+    else if (remote) out.push({ id, host: remote[1].trim(), home: remote[2].trim(), scope: remote[3].trim() });
+  }
+  return out;
+}
+
+const FLEET_STATES = { working: 'working', paused: 'waiting', parked: 'waiting', blocked: 'blocked', done: 'done', failed: 'failed' };
+const FLEET_ORDER = ['blocked', 'working', 'waiting', 'done', 'failed'];
+const epochIso = (s) => (Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOString() : null);
+
+// One home's workers from its published summary: workers[] when the summary has it, else the
+// bare endpoints[] of an older summary (no title or project, ids in `skip` left out).
+export function fleetWorkers(sum, skip = new Set()) {
+  const rows = Array.isArray(sum.workers)
+    ? sum.workers.map((w) => {
+      const raw = w.state || 'unknown';
+      return {
+        id: String(w.id),
+        kind: w.kind === 'scout' ? 'scout' : 'ship',
+        project: w.project ?? null,
+        title: w.title || String(w.id),
+        state: w.question ? 'blocked' : FLEET_STATES[raw] || 'waiting',
+        detail: w.question || w.detail || (raw === 'unknown' ? 'State unknown' : ''),
+        harness: w.harness ?? null,
+        model: w.model ?? null,
+        effort: w.effort ?? null,
+        since: epochIso(w.since),
+        last_event_at: epochIso(w.last_event_at),
+        pr: w.pr ?? null,
+        report: w.report === true,
+        waiting_on: w.waiting_on ?? null,
+        question: w.question ?? null,
+        open: w.open && w.open.target ? { backend: w.open.backend ?? null, target: w.open.target } : null,
+      };
+    })
+    : (Array.isArray(sum.endpoints) ? sum.endpoints : []).filter((e) => e && e.id && !skip.has(e.id)).map((e) => ({
+      id: String(e.id), kind: 'ship', project: null, title: String(e.id), state: FLEET_STATES[e.state] || 'waiting',
+      detail: e.state === 'unknown' || !e.state ? 'State unknown' : '', harness: null, model: null, effort: null, since: null,
+      last_event_at: null, pr: null, report: false, waiting_on: null, question: null,
+      open: e.endpoint && e.endpoint.target ? { backend: e.endpoint.backend ?? null, target: e.endpoint.target } : null,
+    }));
+  return rows.sort((a, b) => FLEET_ORDER.indexOf(a.state) - FLEET_ORDER.indexOf(b.state)
+    || String(a.since || '').localeCompare(String(b.since || '')) || a.id.localeCompare(b.id));
+}
+
+export function fleetCounts(homes) {
+  const c = { homes: homes.length, workers: 0, working: 0, waiting: 0, blocked: 0, done: 0, failed: 0, idle_homes: 0, unreachable: 0 };
+  for (const h of homes) {
+    if (!h.reachable) c.unreachable += 1;
+    if (!h.workers.some((w) => w.state === 'working' || w.state === 'blocked' || w.state === 'waiting')) c.idle_homes += 1;
+    for (const w of h.workers) {
+      c.workers += 1;
+      c[w.state] += 1;
+    }
+  }
+  return c;
+}
+
 export function createDashboard({ env = process.env, now = () => new Date() } = {}) {
   const dirs = homeDirs(env);
   const dataDir = env.FM_DATA_OVERRIDE || path.join(dirs.home, 'data');
@@ -427,6 +514,68 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   const lastStatus = new Map();
   const alertedWake = new Set();
   let primed = false;
+  const cacheDir = env.FM_SNAPSHOT_CACHE_DIR || path.join(dirs.state, 'secondmate-summary-cache');
+  const matesFile = path.join(dataDir, 'secondmates.md');
+  let fleetFiles = [];
+
+  function readSummary(file) {
+    try {
+      const st = fs.statSync(file);
+      if (st.size > SUMMARY_MAX_BYTES) return { error: 'its summary is too large to read' };
+      const sum = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const at = Date.parse(sum && sum.generated);
+      if (!Number.isFinite(at)) return { error: 'its summary cannot be read' };
+      return { sum, at };
+    } catch (err) {
+      return { error: err.code === 'ENOENT' ? 'it has not published a summary yet' : 'its summary cannot be read' };
+    }
+  }
+
+  // One home of the fleet from its published summary. A summary older than FLEET_STALE_MS, or one
+  // that cannot be read, marks the home unreachable with a plain reason; its last workers still show.
+  function fleetHome(base, file, source, skip) {
+    const got = readSummary(file);
+    const t = now().getTime();
+    const home = { ...base, source, reachable: false, observed_at: null, reason: null, workers: [] };
+    if (got.error) return { ...home, reason: `${base.label} is not answering: ${got.error}.` };
+    const mins = Math.max(0, Math.round((t - got.at) / 60000));
+    home.observed_at = new Date(got.at).toISOString();
+    home.workers = fleetWorkers(got.sum, skip);
+    if (t - got.at <= FLEET_STALE_MS) return { ...home, reachable: true };
+    home.reason = source === 'remote-ledger-cache'
+      ? `${base.label}'s host did not answer; showing what it last published ${mins} min ago.`
+      : `${base.label} has not published a summary for ${mins} min; showing its last one.`;
+    return home;
+  }
+
+  // The fleet: this home, then every registered secondmate, read only from the summaries each home
+  // publishes (a remote one from the cached copy the fleet snapshot keeps).
+  function fleet() {
+    let mates = [];
+    try {
+      mates = parseSecondmates(fs.readFileSync(matesFile, 'utf8'));
+    } catch {
+      // no secondmates registered
+    }
+    const mainFile = path.join(dirs.state, 'home-summary.json');
+    const mainSum = readSummary(mainFile).sum;
+    const opens = new Map((Array.isArray(mainSum?.open) ? mainSum.open : []).filter((o) => o && o.id).map((o) => [o.id, o]));
+    const files = [mainFile, matesFile];
+    const homes = [fleetHome({ id: 'main', label: 'Firstmate', kind: 'main', parent: null, scope: null, open: null }, mainFile, 'live', new Set(mates.map((m) => m.id)))];
+    for (const m of mates) {
+      const o = opens.get(m.id);
+      const base = { id: m.id, label: m.id, kind: 'secondmate', parent: 'main', scope: m.scope || null, open: o && o.target ? { backend: o.backend ?? null, target: o.target } : null };
+      let file = path.join(m.home, 'state', 'home-summary.json');
+      if (m.host) {
+        const key = createHash('sha256').update(`${m.id}\n${m.host}\n${m.home}\n`).digest('hex');
+        file = path.join(cacheDir, `${key}.json`);
+      }
+      files.push(file);
+      homes.push(fleetHome(base, file, m.host ? 'remote-ledger-cache' : 'local-ledger', new Set()));
+    }
+    fleetFiles = files;
+    return { counts: fleetCounts(homes), homes };
+  }
 
   function viewCards() {
     try {
@@ -951,6 +1100,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       waiting_holds: waitingHolds().map((h) => ({ ...h, request: waitRequest(work, h.id, h.asked) })),
       backlog: { available: backlog.available, error: backlog.error, items },
       done: doneFeed(all, backlog),
+      fleet: fleet(),
       sources: { github: github.status, github_error: github.error, drafts: draftsSetting(), drafts_error: drafts.error, done_days: DONE_DAYS, internal_host: readSetting(dirs.config, 'dashboard-internal-host').toLowerCase() },
     };
   }
@@ -1657,7 +1807,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         parts.push(`${dir}:absent`);
       }
     }
-    for (const f of [viewFile, path.join(dataDir, 'backlog.md'), workFile]) {
+    for (const f of [viewFile, path.join(dataDir, 'backlog.md'), workFile, ...fleetFiles]) {
       const st = fs.statSync(f, { throwIfNoEntry: false });
       parts.push(`${f}:${st ? st.mtimeMs : 0}`);
     }
