@@ -96,7 +96,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
-  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, validId,
+  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, signoffCoverage, validId,
   wakeSignoff, withLock, isItemized,
 } from './fm-ask.mjs';
 
@@ -858,23 +858,12 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   function syncDraftRecords(open) {
     const ignore = draftsIgnored();
     const wanted = open.filter((p) => p.draft && !ignore.has(p.repo.toLowerCase()));
-    const signoffs = listAsks(dirs.asks).filter((r) => r.kind === 'signoff');
-    const recs = signoffs.filter((r) => r.status !== 'closed');
-    // A closed sign-off still covers its PR at the head it was filed for, so closing an answered
-    // one does not file it again; a github-drafts record covers only the items it had answered.
-    const covered = new Map();
-    for (const r of signoffs.filter((x) => x.status === 'closed')) {
-      for (const i of r.items || []) {
-        if (r.source === 'github-drafts' && !i.answer) continue;
-        covered.set(i.url, [...(covered.get(i.url) || []), i.head || null]);
-      }
-    }
-    const isCovered = (p) => (covered.get(p.url) || []).some((h) => !h || h === p.head);
-    const filed = new Set(recs.filter((r) => r.source !== 'github-drafts').flatMap((r) => (r.items || []).map((i) => i.url)));
+    const { open: recs, isCovered, filed: filedBy } = signoffCoverage(listAsks(dirs.asks).filter((r) => r.kind === 'signoff'));
+    const filed = filedBy('github-drafts');
     const mine = recs.filter((r) => r.source === 'github-drafts');
     const used = new Set();
     const t = now();
-    for (const stack of draftStacks(wanted.filter((p) => !filed.has(p.url) && !isCovered(p)))) {
+    for (const stack of draftStacks(wanted.filter((p) => !filed.has(p.url) && !isCovered(p.url, p.head)))) {
       const urls = new Set(stack.map((p) => p.url));
       const ref = `${stack[0].repo}#${stack[0].number}`;
       const rec = mine.find((r) => !used.has(r.id) && r.source_ref === ref)

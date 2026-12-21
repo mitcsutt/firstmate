@@ -1851,6 +1851,11 @@ if [ "${FM_BOOTSTRAP_DETECT_ONLY:-0}" != 1 ]; then
     "$SCRIPT_DIR/fm-pr-health.sh" arm >/dev/null \
       || echo "MISSING: the PR health monitor could not be armed; owned PRs are not watched"
   fi
+  if local_phase && [ -e "$CONFIG/pr-mergeable" ] && command -v node >/dev/null 2>&1 \
+    && [ -d "$DATA" ] && [ -x "$SCRIPT_DIR/fm-pr-mergeable.sh" ]; then
+    "$SCRIPT_DIR/fm-pr-mergeable.sh" arm >/dev/null \
+      || echo "MISSING: the mergeable-PR check could not be armed; ready PRs are not surfaced"
+  fi
   if local_phase && [ -e "$CONFIG/pr-follow" ] && [ -f "$DATA/pr-follows.json" ] && command -v jq >/dev/null 2>&1; then
     "$SCRIPT_DIR/fm-pr-follow.sh" arm >/dev/null \
       || echo "MISSING: explicitly followed PRs could not be armed"

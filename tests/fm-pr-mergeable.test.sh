@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# Behavioral tests for bin/fm-pr-mergeable.sh and bin/fm-pr-mergeable.mjs: the
+# periodic check that turns the captain's own mergeable PRs into one merge
+# question each and flags PRs whose required reviewers are not requested.
+# bin/fm-prs.sh and gh are stubbed; the ask records, the held task and the
+# backlog are real.
+set -u
+
+# shellcheck source=tests/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+TMP_ROOT=$(fm_test_tmproot fm-pr-mergeable)
+command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
+command -v node >/dev/null 2>&1 || { echo "skip: node not found"; exit 0; }
+command -v tasks-axi >/dev/null 2>&1 || { echo "skip: tasks-axi not found"; exit 0; }
+
+SCRIPT="$ROOT/bin/fm-pr-mergeable.sh"
+T0=1800000000
+
+make_home() {  # <name>
+  local home="$TMP_ROOT/$1"
+  mkdir -p "$home/data" "$home/state" "$home/config" "$home/bin"
+  fm_test_tasks_toml "$home/.tasks.toml"
+  printf '%s\n' '## In flight' '' '## Queued' '' '## Done' > "$home/data/backlog.md"
+  : > "$home/config/pr-mergeable"
+  printf '[]\n' > "$home/prs.json"
+  cat > "$home/bin/prs" <<'SH'
+#!/usr/bin/env bash
+echo x >> "$FM_TEST_HOME/prs-calls"
+if [ -f "$FM_TEST_HOME/prs-fail" ]; then echo "$(cat "$FM_TEST_HOME/prs-fail")" >&2; exit 1; fi
+jq -c '{schema:"fm-prs.v1",prs:.}' "$FM_TEST_HOME/prs.json"
+SH
+  cat > "$home/bin/gh" <<'SH'
+#!/usr/bin/env bash
+echo "$*" >> "$FM_TEST_HOME/gh-calls"
+if [ -f "$FM_TEST_HOME/rules.json" ]; then cat "$FM_TEST_HOME/rules.json"; else echo "[]"; fi
+SH
+  cat > "$home/bin/reviewers" <<'SH'
+#!/usr/bin/env bash
+printf 'bob\t3 recent commits\ncarol\t1 recent commit\n'
+SH
+  chmod +x "$home/bin/prs" "$home/bin/gh" "$home/bin/reviewers"
+  printf '%s\n' "$home"
+}
+
+# pr <number> [jq filter] -> one fm-prs.v1 row, mergeable by default
+pr() {
+  jq -nc --argjson n "$1" "{
+    lane:\"yours\", pr:(\"web#\(\$n)\"), url:(\"https://github.com/acme/web/pull/\(\$n)\"), title:(\"Change \(\$n)\"),
+    author:\"alice\", draft:false, age_days:2, head:\"aaaaaaa\", sync:\"clean\", checks:\"pass\", failing_checks:[],
+    review:\"approved\", requested:[], approvals:{have:1,required:null,codeowner_missing:null}, rerequest_needed:[],
+    threads_open:0, reply_needed:0, owner:null, repo:\"acme/web\", number:\$n, base:\"main\", head_ref:\"feat-\(\$n)\",
+    review_decision:\"APPROVED\", merge_state:\"CLEAN\", head_parents:[\"1111111\"], codeowner_pending:false
+  } | ${2:-.}"
+}
+
+prs_are() {  # <home> <row>...
+  local home=$1
+  shift
+  printf '%s\n' "$@" | jq -s . > "$home/prs.json"
+}
+
+poll() {  # <home> <offset-seconds> [extra env...]; prints wake lines, exit status is the script's
+  local home=$1 offset=$2
+  shift 2
+  env FM_HOME="$home" FM_TEST_HOME="$home" FM_PR_MERGEABLE_NOW=$((T0 + offset)) FM_PR_MERGEABLE_INTERVAL=0 \
+    FM_PR_MERGEABLE_PRS="$home/bin/prs" FM_PR_MERGEABLE_GH="$home/bin/gh" FM_PR_MERGEABLE_REVIEWERS="$home/bin/reviewers" \
+    "$@" "$SCRIPT" poll
+}
+
+asks() {  # <home> <jq filter over the array of records>
+  local f
+  for f in "$1"/state/asks/Q*.json; do [ -f "$f" ] && cat "$f"; done | jq -s -r "${2:-.}"
+}
+
+fmask() { env FM_HOME="$1" "$ROOT/bin/fm-ask.sh" "${@:2}"; }
+
+test_a_mergeable_pr_becomes_one_merge_question_with_a_held_task() {
+  local home out
+  home=$(make_home mergeable)
+  prs_are "$home" "$(pr 12)"
+  out=$(poll "$home" 0) || fail "poll failed: $out"
+  assert_equals 1 "$(asks "$home" 'length')" "one ask"
+  assert_equals "signoff prready github-mergeable acme/web#12 aaaaaaa" \
+    "$(asks "$home" '.[0] | "\(.kind) \(.subject) \(.source) \(.source_ref) \(.items[0].head)"')" "a prready sign-off keyed by repo and number"
+  assert_equals "true merge-acme-web-12-aaaaaaa" "$(asks "$home" '.[0] | "\(.release) \(.task)"')" "backed by a released-on-go held task"
+  assert_contains "$out" "https://github.com/acme/web/pull/12 is mergeable (aaaaaaa)" "one wake line"
+  assert_contains "$(cat "$home/data/backlog.md")" "merge-acme-web-12-aaaaaaa" "the held task is in the backlog"
+  assert_contains "$(cat "$home/data/backlog.md")" "hold-kind: captain" "and held for the captain"
+  assert_equals "https://github.com/acme/web/pull/12" "$(jq -r .url "$home/data/merge-acme-web-12-aaaaaaa/merge-question.json")" "the sidecar names the PR"
+  pass "a mergeable PR becomes one merge question backed by a held task"
+}
+
+test_a_pr_behind_its_base_is_asked_as_update_then_merge() {
+  local home
+  home=$(make_home behind)
+  prs_are "$home" "$(pr 12 '.sync = "behind" | .merge_state = "BEHIND"')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals "Update the branch, then merge" "$(asks "$home" '.[0].options[0].label')" "the go button says it updates the branch"
+  pass "a PR behind its base is asked as update, then merge"
+}
+
+test_answered_threads_do_not_block_but_a_waiting_reviewer_does() {
+  local home
+  home=$(make_home threads)
+  prs_are "$home" "$(pr 12 '.sync = "blocked" | .merge_state = "BLOCKED" | .threads_open = 2 | .reply_needed = 0')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 1 "$(asks "$home" 'length')" "answered threads: asked"
+  assert_contains "$(asks "$home" '.[0].context')" "2 answered review threads are still open" "the question says what is left"
+  assert_equals "Merge it once resolved" "$(asks "$home" '.[0].options[0].label')" "the go button says the threads come first"
+  home=$(make_home threads-unanswered)
+  prs_are "$home" "$(pr 12 '.sync = "blocked" | .merge_state = "BLOCKED" | .threads_open = 2 | .reply_needed = 1')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "an unanswered thread keeps it out"
+  home=$(make_home blocked-no-threads)
+  prs_are "$home" "$(pr 12 '.sync = "blocked" | .merge_state = "BLOCKED"')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "blocked with nothing to resolve is not mergeable"
+  pass "answered threads do not block, an unanswered one does"
+}
+
+test_a_repo_with_no_required_review_needs_one_approval() {
+  local home
+  home=$(make_home no-review)
+  prs_are "$home" "$(pr 12 '.review_decision = null | .review = "none" | .approvals.have = 0')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "no approval: not asked"
+  prs_are "$home" "$(pr 12 '.review_decision = null | .review = "approved" | .approvals.have = 1')"
+  poll "$home" 1 >/dev/null || fail "poll failed"
+  assert_equals 1 "$(asks "$home" 'length')" "one approval: asked"
+  home=$(make_home no-review-changes)
+  prs_are "$home" "$(pr 12 '.review_decision = null | .review = "changes" | .approvals.have = 1')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "an outstanding change request keeps it out"
+  pass "a repo with no required review is asked about only with an approval"
+}
+
+test_failing_pending_unapproved_and_draft_prs_are_not_asked() {
+  local home
+  home=$(make_home not-ready)
+  prs_are "$home" \
+    "$(pr 1 '.checks = "fail"')" "$(pr 2 '.checks = "pending"')" \
+    "$(pr 3 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .requested = [{login:"bob",days:1}]')" \
+    "$(pr 4 '.draft = true')" "$(pr 5 '.sync = "conflict"')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "none of them is a merge question"
+  pass "failing, pending, unapproved, draft and conflicting PRs are not asked"
+}
+
+test_the_same_head_is_asked_once_even_when_checks_flip() {
+  local home out
+  home=$(make_home dedupe)
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll 1"
+  out=$(poll "$home" 1) || fail "poll 2"
+  assert_equals "" "$out" "a second read of the same head prints nothing"
+  prs_are "$home" "$(pr 12 '.checks = "pending"')"
+  poll "$home" 2 >/dev/null || fail "poll 3"
+  assert_equals closed "$(asks "$home" '.[0].status')" "a check running closes the question"
+  prs_are "$home" "$(pr 12)"
+  out=$(poll "$home" 3) || fail "poll 4"
+  assert_equals "" "$out" "turning green again at the same head prints nothing"
+  assert_equals "1 open" "$(asks "$home" 'length | tostring') $(asks "$home" '.[0].status')" "the same question reopens, no second card"
+  pass "the same head is asked once even when checks flip"
+}
+
+test_a_new_head_updates_an_unanswered_question_in_place() {
+  local home out
+  home=$(make_home newhead-open)
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll 1"
+  prs_are "$home" "$(pr 12 '.head = "bbbbbbb"')"
+  out=$(poll "$home" 1) || fail "poll 2"
+  assert_equals "" "$out" "an in-place update does not wake again"
+  assert_equals "1 bbbbbbb" "$(asks "$home" 'length | tostring') $(asks "$home" '.[0].items[0].head')" "same card, new head"
+  pass "a new head updates an unanswered question in place"
+}
+
+test_a_new_head_after_an_answer_asks_again_unless_it_is_only_a_base_merge() {
+  local home out
+  home=$(make_home newhead-answered)
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll 1"
+  fmask "$home" answer Q1 --via chat --choice "Looks good, not yet" >/dev/null || fail "answer Q1"
+  prs_are "$home" "$(pr 12 '.head = "bbbbbbb" | .head_parents = ["aaaaaaa","9999999"]')"
+  out=$(poll "$home" 1) || fail "poll 2"
+  assert_equals "" "$out" "a base-branch merge onto the answered head is not asked again"
+  assert_equals 1 "$(asks "$home" 'length')" "still the one record"
+  prs_are "$home" "$(pr 12 '.head = "ccccccc" | .head_parents = ["bbbbbbb"]')"
+  out=$(poll "$home" 2) || fail "poll 3"
+  assert_contains "$out" "is mergeable (ccccccc)" "a real new commit asks again"
+  assert_equals "closed open" "$(asks "$home" '.[0].status') $(asks "$home" '.[1].status')" "the answered one is closed and a fresh one is open"
+  pass "a new head after an answer asks again unless it is only a base merge"
+}
+
+test_filing_the_question_closes_a_stale_wait_for_the_same_pr() {
+  local home
+  home=$(make_home wait)
+  fmask "$home" add --kind wait --title "Waiting on bob" --waiting-on bob --link "PR=https://github.com/acme/web/pull/12" >/dev/null || fail "add wait"
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals "closed" "$(asks "$home" '.[] | select(.kind == "wait") | .status')" "the wait is closed"
+  assert_contains "$(asks "$home" '.[] | select(.kind == "wait") | .outcome')" "replaced by Q2" "and says what replaced it"
+  pass "filing the question closes a stale wait for the same PR"
+}
+
+test_an_open_sign_off_from_another_source_suppresses_the_question() {
+  local home
+  home=$(make_home other-source)
+  fmask "$home" add --kind signoff --subject prready --title "Filed by firstmate" --item "Change 12" --item-url https://github.com/acme/web/pull/12 >/dev/null || fail "add"
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 1 "$(asks "$home" 'length')" "no second card for the same PR"
+  pass "an open sign-off from another source suppresses the question"
+}
+
+test_a_pr_that_merged_or_stopped_being_mergeable_closes_its_question() {
+  local home
+  home=$(make_home closes)
+  prs_are "$home" "$(pr 12)" "$(pr 13)"
+  poll "$home" 0 >/dev/null || fail "poll 1"
+  prs_are "$home" "$(pr 12 '.checks = "fail"')"
+  poll "$home" 1 >/dev/null || fail "poll 2"
+  assert_equals "closed closed" "$(asks "$home" '.[0].status') $(asks "$home" '.[1].status')" "both closed"
+  assert_contains "$(asks "$home" '.[0].outcome')" "A check is failing" "the failing PR says why"
+  assert_contains "$(asks "$home" '.[1].outcome')" "merged or closed" "the vanished PR says it left GitHub"
+  pass "a PR that merged or stopped being mergeable closes its question"
+}
+
+test_required_reviewers_not_requested_are_flagged_once() {
+  local home out
+  home=$(make_home reviewers)
+  printf '%s\n' '[{"type":"pull_request","parameters":{"required_approving_review_count":2,"require_code_owner_review":false}}]' > "$home/rules.json"
+  prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 1')"
+  out=$(poll "$home" 0) || fail "poll failed"
+  assert_equals "question" "$(asks "$home" '.[0].kind')" "a question, not a sign-off"
+  assert_contains "$(asks "$home" '.[0].title')" "acme/web#12 needs 2 approvals: 1 approved, none requested." "the title says what is missing"
+  assert_contains "$(asks "$home" '.[0].context')" "bob, carol" "with read-only reviewer suggestions"
+  assert_contains "$out" "needs 2 approvals" "one wake line"
+  out=$(poll "$home" 1) || fail "poll 2"
+  assert_equals "" "$out" "a second pass does not file it again"
+  assert_equals 1 "$(wc -l < "$home/gh-calls" | tr -d ' ')" "the branch rules are read once and cached"
+  prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 1 | .requested = [{login:"bob",days:0}]')"
+  poll "$home" 2 >/dev/null || fail "poll 3"
+  assert_equals closed "$(asks "$home" '.[0].status')" "requesting the reviewer clears the question"
+  pass "required reviewers not requested are flagged once"
+}
+
+test_review_required_with_nobody_requested_and_no_readable_rule_is_flagged() {
+  local home
+  home=$(make_home reviewers-unknown)
+  prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 0')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "needs a review and nobody is requested" "the unknown-count wording"
+  home=$(make_home reviewers-codeowner)
+  printf '%s\n' '[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]' > "$home/rules.json"
+  prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 0 | .requested = [{login:"bob",days:0}]')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "a required code owner nobody asked"
+  pass "review required with nobody requested, and a missing code owner, are flagged"
+}
+
+test_a_github_failure_changes_nothing_and_reports_blindness_twice() {
+  local home out
+  home=$(make_home blind)
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll 1"
+  printf 'HTTP 502 from api.github.com\n' > "$home/prs-fail"
+  out=$(poll "$home" 60) || fail "failed read must still exit 0"
+  assert_contains "$out" "blind" "the first failure says the check is blind"
+  assert_contains "$out" "502" "and names the error"
+  assert_equals open "$(asks "$home" '.[0].status')" "the open question is untouched"
+  out=$(poll "$home" 1000) || fail "poll 3"
+  assert_equals "" "$out" "a repeat failure inside the hour is silent"
+  out=$(poll "$home" 4000) || fail "poll 4"
+  assert_contains "$out" "still blind after an hour" "an hour later it says so once more"
+  out=$(poll "$home" 5000) || fail "poll 5"
+  assert_equals "" "$out" "and then stops"
+  rm -f "$home/prs-fail"
+  prs_are "$home" "$(pr 12 '.checks = "fail"')"
+  poll "$home" 6000 >/dev/null || fail "poll 6"
+  assert_equals closed "$(asks "$home" '.[0].status')" "a recovered read acts on what it sees"
+  printf 'gh: HTTP 401: Bad credentials\n' > "$home/prs-fail"
+  home=$(make_home blind-login)
+  printf 'gh: HTTP 401: Bad credentials\n' > "$home/prs-fail"
+  out=$(poll "$home" 0) || fail "login poll"
+  assert_contains "$out" "needs a GitHub login" "an expired login is reported as a needed login"
+  pass "a GitHub failure changes nothing and reports blindness twice"
+}
+
+test_the_check_reads_once_per_interval_and_is_off_without_its_flag() {
+  local home
+  home=$(make_home throttle)
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 FM_PR_MERGEABLE_INTERVAL=900 >/dev/null || fail "poll 1"
+  poll "$home" 300 FM_PR_MERGEABLE_INTERVAL=900 >/dev/null || fail "poll 2"
+  assert_equals 1 "$(wc -l < "$home/prs-calls" | tr -d ' ')" "one read inside the interval"
+  poll "$home" 901 FM_PR_MERGEABLE_INTERVAL=900 >/dev/null || fail "poll 3"
+  assert_equals 2 "$(wc -l < "$home/prs-calls" | tr -d ' ')" "the next read after it"
+  home=$(make_home flag-off)
+  rm -f "$home/config/pr-mergeable"
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "off poll"
+  [ ! -e "$home/prs-calls" ] || fail "read GitHub with the flag absent"
+  [ ! -e "$home/state/pr-mergeable.json" ] || fail "wrote state with the flag absent"
+  pass "the check reads once per interval and is off without its flag"
+}
+
+test_arm_binds_a_registered_check_only_with_the_flag() {
+  local home
+  home=$(make_home arm)
+  env FM_HOME="$home" "$SCRIPT" arm >/dev/null || fail "arm failed"
+  assert_present "$home/state/pr-mergeable.check.sh" "the check is written"
+  assert_present "$home/state/pr-mergeable.check-trust" "and registered"
+  rm -f "$home/config/pr-mergeable"
+  if env FM_HOME="$home" "$SCRIPT" arm >/dev/null 2>&1; then fail "arm must refuse without the flag"; fi
+  pass "arm binds a registered check only with the flag"
+}
+
+fm_test_run \
+  test_a_mergeable_pr_becomes_one_merge_question_with_a_held_task \
+  test_a_pr_behind_its_base_is_asked_as_update_then_merge \
+  test_answered_threads_do_not_block_but_a_waiting_reviewer_does \
+  test_a_repo_with_no_required_review_needs_one_approval \
+  test_failing_pending_unapproved_and_draft_prs_are_not_asked \
+  test_the_same_head_is_asked_once_even_when_checks_flip \
+  test_a_new_head_updates_an_unanswered_question_in_place \
+  test_a_new_head_after_an_answer_asks_again_unless_it_is_only_a_base_merge \
+  test_filing_the_question_closes_a_stale_wait_for_the_same_pr \
+  test_an_open_sign_off_from_another_source_suppresses_the_question \
+  test_a_pr_that_merged_or_stopped_being_mergeable_closes_its_question \
+  test_required_reviewers_not_requested_are_flagged_once \
+  test_review_required_with_nobody_requested_and_no_readable_rule_is_flagged \
+  test_a_github_failure_changes_nothing_and_reports_blindness_twice \
+  test_the_check_reads_once_per_interval_and_is_off_without_its_flag \
+  test_arm_binds_a_registered_check_only_with_the_flag

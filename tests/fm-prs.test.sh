@@ -38,7 +38,7 @@ pr() {
      timelineItems:{nodes:[($rq|split(",")|map(select(.!=""))[]|{createdAt:"2026-11-29T00:00:00Z",requestedReviewer:{login:.}})]},
      reviews:{nodes:$rv},
      reviewThreads:{nodes:[]},
-     commits:{nodes:[{commit:{statusCheckRollup:(if $ro=="" then null else {state:$ro,contexts:{nodes:(if $ro=="FAILURE" then [{__typename:"CheckRun",name:"lint",conclusion:"FAILURE"},{__typename:"CheckRun",name:"unit",conclusion:"SUCCESS"}] else [] end)}} end)}}]}}'
+     commits:{nodes:[{commit:{parents:{nodes:[{oid:"1111111222222233333333"},{oid:"9999999aaaaaabbbbbbbbb"}]},statusCheckRollup:(if $ro=="" then null else {state:$ro,contexts:{nodes:(if $ro=="FAILURE" then [{__typename:"CheckRun",name:"lint",conclusion:"FAILURE"},{__typename:"CheckRun",name:"unit",conclusion:"SUCCESS"}] else [] end)}} end)}}]}}'
 }
 rv_old() { echo "[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-25T00:00:00Z\",\"author\":{\"login\":\"$1\"},\"commit\":{\"oid\":\"$OLD\"}}]"; }
 rv_head() { echo "[{\"state\":\"CHANGES_REQUESTED\",\"submittedAt\":\"2026-11-25T00:00:00Z\",\"author\":{\"login\":\"$1\"},\"commit\":{\"oid\":\"$H\"}}]"; }
@@ -130,6 +130,11 @@ test_lanes_and_contract() {
   assert_equals 'lint' "$(field '.prs[] | select(.number==8) | .failing_checks | join(",")' "$out")" "failing check names"
   assert_equals 'carol' "$(field '.prs[] | select(.number==8) | .requested[0].login' "$out")" "requested reviewer"
   assert_equals 'aaaaaaa' "$(field '.prs[0].head' "$out")" "short head"
+  assert_equals 'APPROVED CLEAN' "$(field '.prs[] | select(.number==1) | "\(.review_decision) \(.merge_state)"' "$out")" "raw review decision and merge state"
+  assert_equals 'REVIEW_REQUIRED UNSTABLE' "$(field '.prs[] | select(.number==8) | "\(.review_decision) \(.merge_state)"' "$out")" "raw states for a PR still needing review"
+  assert_equals 'null' "$(field '.prs[] | select(.number==5) | .review_decision' "$out")" "no review decision is null"
+  assert_equals '["1111111","9999999"]' "$(field '.prs[0].head_parents | tojson' "$out")" "the head commit's parents"
+  assert_equals 'false' "$(field '.prs[] | select(.number==1) | .codeowner_pending' "$out")" "no code owner request outstanding"
   pass "lanes, sorting and the JSON contract fields"
 }
 

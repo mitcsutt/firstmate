@@ -209,6 +209,12 @@
 # retains the lock until the accepted merge authority is persisted against the
 # still-matching task metadata.
 #
+# A task with no record of its own is accepted when it is the captain-held merge
+# question bin/fm-pr-mergeable.mjs filed for exactly this PR and the captain has
+# since released it (bin/fm-merge-question-lib.sh owns the condition and the
+# minimal kind=pr-merge record it makes); every guard in this script then applies
+# unchanged.
+#
 # Extra args must not include --repo or -R in any form, including a bundled
 # short-option cluster such as -yR, because the repository comes only from the
 # URL, nor --sha or --match-head-commit. The head match is the live read, or
@@ -261,6 +267,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-merge-authority-lib.sh"
 # shellcheck source=bin/fm-afk-contract.sh
 . "$SCRIPT_DIR/fm-afk-contract.sh"
+# shellcheck source=bin/fm-merge-question-lib.sh
+. "$SCRIPT_DIR/fm-merge-question-lib.sh"
 
 if [ "$#" -lt 2 ]; then
   echo "error: invalid PR merge request" >&2
@@ -656,6 +664,9 @@ META="$STATE/$ID.meta"
 . "$SCRIPT_DIR/fm-lease-lib.sh"
 fm_lease_forbid_branch "PR merge (fm-pr-merge)" --away-relocated
 
+if [ ! -e "$META" ] && [ ! -L "$META" ]; then
+  fm_merge_question_materialise "$STATE" "${FM_DATA_OVERRIDE:-$FM_HOME/data}" "$ID" "$URL" || true
+fi
 if [ ! -f "$META" ] || [ -L "$META" ]; then
   echo "error: task metadata is unavailable" >&2
   exit 1

@@ -55,7 +55,8 @@
 //                one item; a PR stack is one item per PR in merge order. Live facts
 //                (checks, comments) are never stored here: a source overlays them on
 //                the snapshot as items[].live
-//   source       signoff only: "firstmate" (filed by firstmate) or "github-drafts"
+//   source       signoff only: "firstmate" (filed by firstmate), "github-drafts" (the
+//                dashboard's draft-PR source) or "github-mergeable" (bin/fm-pr-mergeable.sh)
 //   source_ref   signoff only: the id a source finds its own record again by, or null
 // A review carries items[] and verb-marked options[] the same way (default actions
 // Done, Not yet, Not mine), so a page press answers it like a sign-off.
@@ -84,7 +85,9 @@ const KIND_LIST = Object.keys(KIND_SECTION).join(', ');
 const ITEMIZED = new Set(['review', 'signoff']);
 export const isItemized = (rec) => ITEMIZED.has(rec && rec.kind);
 const SUBJECTS = new Set(['pr', 'prready', 'plan', 'design', 'branch', 'other']);
-const SOURCES = new Set(['firstmate', 'github-drafts']);
+const SOURCES = new Set(['firstmate', 'github-drafts', 'github-mergeable']);
+// Sources that file their own sign-offs from GitHub: a closed record of theirs covers an item only once answered.
+export const GITHUB_SOURCES = new Set(['github-drafts', 'github-mergeable']);
 const VERBS = new Set(['go', 'hold', 'changes', 'drop']);
 
 // The four sign-off actions per subject: what each button says and what happens
@@ -455,7 +458,7 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
     if (new Set(rec.items.map((i) => i.key)).size !== rec.items.length) throw new AskError('item keys must be unique');
   }
   if (f.source !== undefined) {
-    if (!SOURCES.has(f.source)) throw new AskError(`source must be firstmate or github-drafts: ${f.source}`);
+    if (!SOURCES.has(f.source)) throw new AskError(`source must be firstmate, github-drafts or github-mergeable: ${f.source}`);
     rec.source = f.source;
   }
   if (f.source_ref !== undefined) rec.source_ref = f.source_ref === null ? null : oneLine(f.source_ref, 'source ref');
@@ -660,6 +663,29 @@ export function recordSignoffAnswer(rec, a, now = new Date()) {
     rec.status = 'open';
   }
   return { rec, done, option, targets };
+}
+
+// What the sign-offs already say about each PR, shared by every source that files
+// them from GitHub (the dashboard's draft source and bin/fm-pr-mergeable.mjs) so
+// the two can never disagree. A closed sign-off covers its PR at the head it was
+// filed for, so closing an answered one does not file it again; a closed record from
+// a GitHub source covers only the items it had answered. `filed(source)` is the set
+// of PR urls an open sign-off from any other source already holds.
+export function signoffCoverage(signoffs) {
+  const covered = new Map();
+  for (const r of signoffs.filter((x) => x.status === 'closed')) {
+    for (const i of r.items || []) {
+      if (GITHUB_SOURCES.has(r.source) && !i.answer) continue;
+      covered.set(i.url, [...(covered.get(i.url) || []), i.head || null]);
+    }
+  }
+  const open = signoffs.filter((r) => r.status !== 'closed');
+  return {
+    open,
+    isCovered: (url, head) => (covered.get(url) || []).some((h) => !h || h === head),
+    heads: (url) => (covered.get(url) || []).filter(Boolean),
+    filed: (source) => new Set(open.filter((r) => r.source !== source).flatMap((r) => (r.items || []).map((i) => i.url))),
+  };
 }
 
 // Brings a held signoff back: the items that were only held ask again.

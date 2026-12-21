@@ -1846,6 +1846,93 @@ test_missing_meta_refuses_before_merge() {
   pass "fm-pr-merge refuses before merging when task meta is missing"
 }
 
+# A merge question bin/fm-pr-mergeable.mjs filed for a PR nobody here opened has
+# a captain-held task and a sidecar but no task record; fm-pr-merge.sh accepts it
+# only once the captain released the hold, and every other guard still applies.
+mq_task() {  # <case_dir> <id> <url> : holds a new task and writes its sidecar
+  local case_dir=$1 id=$2 url=$3
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" PATH="$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-captain-hold.sh" hold "$id" --title "Merge $id" --reason "Merge question for $url." >/dev/null \
+    || fail "mq: could not hold $id"
+  mkdir -p "$case_dir/home/data/$id"
+  jq -n --arg id "$id" --arg url "$url" '{schema:"fm-merge-question.v1",task:$id,url:$url}' \
+    > "$case_dir/home/data/$id/merge-question.json"
+}
+
+mq_answer() {  # <case_dir> <id> [--release]
+  local case_dir=$1 id=$2
+  shift 2
+  printf 'Merge it.\n' > "$case_dir/decision.txt"
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" PATH="$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-captain-hold.sh" answer "$id" --decision-file "$case_dir/decision.txt" "$@" >/dev/null \
+    || fail "mq: could not answer $id"
+}
+
+test_held_merge_question_task_is_accepted_once_released() {
+  local case_dir rc url=https://github.com/example/repo/pull/9 id=merge-example-repo-9-aaaaaaa
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
+  case_dir=$(make_case merge-question)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+  mq_task "$case_dir" "$id" "$url"
+
+  set +e
+  run_pr_merge "$case_dir" "$id" "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-question: a still-held question must refuse"
+  assert_absent "$case_dir/state/$id.meta" "merge-question: a held question got a task record"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-question: gh pr merge ran while held"
+
+  mq_answer "$case_dir" "$id" --release
+  set +e
+  run_pr_merge "$case_dir" "$id" "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "merge-question: a released question should merge: $(cat "$case_dir/stderr")"
+  assert_grep 'kind=pr-merge' "$case_dir/state/$id.meta" "merge-question: the record is not a pr-merge record"
+  assert_grep "pr=$url" "$case_dir/state/$id.meta" "merge-question: pr= was not recorded"
+  assert_logged_gh_merge "$case_dir" 9 example/repo --squash
+  pass "fm-pr-merge accepts a held merge question once the captain released it"
+}
+
+test_merge_question_task_is_refused_unless_it_names_this_pr_and_was_released() {
+  local case_dir rc url=https://github.com/example/repo/pull/9
+  command -v tasks-axi >/dev/null 2>&1 || { pass "skip: tasks-axi not found"; return 0; }
+  case_dir=$(make_case merge-question-refused)
+  add_gh_mocks "$case_dir" deadbeefcafefeed0000000000000000deadbeef
+  : > "$case_dir/gh-axi.log"
+
+  mq_task "$case_dir" mq-other "$url"
+  mq_answer "$case_dir" mq-other --release
+  set +e
+  run_pr_merge "$case_dir" mq-other https://github.com/example/repo/pull/10 > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-question: a sidecar for another PR must refuse"
+  assert_absent "$case_dir/state/mq-other.meta" "merge-question: a record was made for the wrong PR"
+
+  mq_task "$case_dir" mq-closed "$url"
+  mq_answer "$case_dir" mq-closed
+  set +e
+  run_pr_merge "$case_dir" mq-closed "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-question: a closed question (any answer but go) must refuse"
+  assert_absent "$case_dir/state/mq-closed.meta" "merge-question: a closed question got a record"
+
+  FM_HOME="$case_dir/home" FM_STATE_OVERRIDE="$case_dir/state" PATH="$case_dir/fakebin:$PATH" \
+    "$ROOT/bin/fm-tasks-axi.sh" add mq-plain "A plain queued task" >/dev/null || fail "merge-question: could not add a plain task"
+  set +e
+  run_pr_merge "$case_dir" mq-plain "$url" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "merge-question: a task with no sidecar must refuse"
+  assert_grep 'task metadata is unavailable' "$case_dir/stderr" "merge-question: refusal did not explain"
+  assert_no_grep 'pr merge' "$case_dir/gh.log" "merge-question: gh pr merge ran for a refused task"
+  pass "fm-pr-merge refuses a merge question that names another PR, was not released, or has no sidecar"
+}
+
 test_malformed_url_refuses_before_merge() {
   local case_dir rc
   case_dir=$(make_case malformed-url)
@@ -3600,6 +3687,8 @@ test_github_queued_outcome_is_verified
 test_github_queue_required_refusal_names_retry_flags
 test_extra_merge_args_forwarded
 test_missing_meta_refuses_before_merge
+test_held_merge_question_task_is_accepted_once_released
+test_merge_question_task_is_refused_unless_it_names_this_pr_and_was_released
 test_malformed_url_refuses_before_merge
 test_help_prints_usage_and_exits_zero
 test_rejects_unsafe_url_segments_before_recording

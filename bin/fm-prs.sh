@@ -48,6 +48,10 @@
 #     "repo":"owner/repo","number":int,         # repo and number are extras
 #     "base":"<base branch>","head_ref":"<head branch>",
 #     "commenters":[logins],                    # who left the open threads that need a reply
+#     "review_decision":"APPROVED"|"CHANGES_REQUESTED"|"REVIEW_REQUIRED"|null,  # GitHub's own, null when no review is required
+#     "merge_state":"CLEAN|BEHIND|BLOCKED|...", # raw mergeStateStatus, "UNKNOWN" when absent
+#     "head_parents":[sha7],                    # the head commit's parents (a base-branch merge has two)
+#     "codeowner_pending":bool,                 # a code-owner review request is outstanding
 #     "sources":["mine"|"review"|"fleet"|"explicit"]}]}
 # Source words combine in one call (fm-prs.sh mine review fleet --write PATH);
 # a PR found by several is listed once with every source in "sources", and the
@@ -132,7 +136,7 @@ reviewRequests(first:20){nodes{asCodeOwner requestedReviewer{... on User{login} 
 timelineItems(last:50,itemTypes:[REVIEW_REQUESTED_EVENT]){nodes{... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login} ... on Team{slug}}}}}
 reviews(last:100){nodes{state submittedAt author{login} commit{oid}}}
 reviewThreads(first:100){nodes{isResolved comments(last:1){nodes{author{login}}}}}
-commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){nodes{__typename
+commits(last:1){nodes{commit{parents(first:2){nodes{oid}} statusCheckRollup{state contexts(first:100){nodes{__typename
 ... on CheckRun{name conclusion} ... on StatusContext{context state}}}}}}}'
 
 # Prints a JSON array of PR objects for the given owner/repo#N refs; refs GitHub
@@ -296,6 +300,8 @@ def row:
      rerequest_needed: $rerequest, threads_open: ($open | length), reply_needed: $reply,
      assignees: [($p.assignees.nodes // [])[].login], owner: $owner, why: $lane[1], checked_at: $now,
      repo: $repo, number: $p.number, base: $p.baseRefName, head_ref: $p.headRefName, commenters: $commenters,
+     review_decision: ($p.reviewDecision // null), merge_state: ($p.mergeStateStatus // "UNKNOWN"),
+     head_parents: [($p.commits.nodes[0].commit.parents.nodes // [])[].oid[0:7]], codeowner_pending: $coPending,
      sources: $p.sources};
 map(row)
 | sort_by([(if .lane == "yours" then 0 elif .lane == "theirs" then 1 else 2 end), -.age_days])'

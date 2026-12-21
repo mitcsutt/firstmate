@@ -1083,6 +1083,26 @@ With the file absent, nothing is armed and an already armed check prints nothing
 Creating the flag takes effect at the next session start, or immediately after `bin/fm-pr-health.sh arm`.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Mergeable-PR check (config/pr-mergeable)
+
+The optional local, gitignored `config/pr-mergeable` presence flag opts this home into a periodic check of the captain's own open PRs, including ones opened by hand that no task owns.
+With the flag present, session start arms `state/pr-mergeable.check.sh`, and the watcher's check sweep runs it.
+It reads `bin/fm-prs.sh mine` at most every 15 minutes, so each pass costs one GraphQL search and the check adds no process of its own.
+A PR is mergeable when GitHub's review decision is `APPROVED`, the checks have passed, and it is up to date, behind its base (asked as "update the branch, then merge"), or blocked only by review threads the captain already answered (asked as "resolve them, then merge").
+A repo that requires no review is asked about only when at least one approval stands and no change request is outstanding.
+Each newly mergeable PR becomes one dashboard sign-off question, and the check prints one wake line for it that reads `check: pr-mergeable: ...`.
+The question is deduped on the PR URL and its head commit: an open sign-off from another source suppresses it, a new head updates an unanswered question in place, and a new head after the captain answered asks again unless it is only a merge of the base branch onto the answered head.
+When the PR stops being mergeable its question is closed, and it reopens silently if the same head becomes mergeable again.
+An open wait on the same PR is closed when the question is filed.
+Each question is backed by a captain-held backlog task, and answering merge releases it so `bin/fm-pr-merge.sh` accepts that task as its record (`bin/fm-merge-question-lib.sh`); every merge guard still applies.
+A PR whose required reviewers are not all requested gets one separate question, filed again only after the condition has cleared.
+The required approval count and code-owner rule come from the base branch's rules, read once per repo and base and cached for a day in `state/pr-mergeable.json`.
+When GitHub cannot be read, nothing is filed or closed; the check prints one line naming the error, and one more if it stays blind for an hour.
+The check never comments on, reviews, requests reviewers on, or merges a PR.
+`bin/fm-pr-mergeable.mjs` owns the rule and `bin/fm-pr-mergeable.sh` owns the schedule.
+Creating the flag takes effect at the next session start, or immediately after `bin/fm-pr-mergeable.sh arm`.
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Answer words (config/hold-answer-words)
 
 The optional local, gitignored `config/hold-answer-words` presence flag enables stricter answer intake and a selected-answer field in captain-call records.

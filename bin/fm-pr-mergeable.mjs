@@ -1,0 +1,375 @@
+// fm-pr-mergeable.mjs - the reader behind bin/fm-pr-mergeable.sh: turns the
+// captain's own open PRs that are ready to merge into one dashboard question each,
+// and flags PRs whose required reviewers are not all requested.
+//
+// bin/fm-pr-mergeable.sh owns the usage, the opt-in flag and the watcher check;
+// this module owns the rule and every record it writes. It reads PRs through
+// bin/fm-prs.sh mine --json (never GitHub directly, apart from the branch-rules
+// read) and files asks through bin/fm-ask.mjs, so the page and this check agree
+// about a record. It never comments on, edits, reviews or merges a PR.
+//
+// MERGEABLE: a non-draft open PR is mergeable when GitHub's own review decision
+// is APPROVED (or the repo requires no review and at least one approval stands
+// with no change request), the checks have passed, and it is up to date (CLEAN),
+// or BEHIND (asked as "update the branch, then merge"), or BLOCKED only by review
+// threads the captain already answered (asked as "resolve them, then merge"). A
+// thread whose last comment is the reviewer's keeps the PR out.
+//
+// ONE QUESTION PER PR. A sign-off ask (subject prready, source github-mergeable,
+// source_ref <repo>#<number>) with one item carrying the head it was filed for.
+// Deduped on (PR URL, head): the same head never asks twice, an open ask from any
+// other source suppresses a new one, a new head updates an unanswered ask in
+// place, and a new head after the captain answered files a fresh one unless it
+// is only a base-branch merge onto the answered head. A PR that stops being
+// mergeable has its ask closed; the same head turning mergeable again reopens
+// that ask without a second wake line. An open wait ask naming the PR is closed
+// when the question is filed.
+//
+// MERGE PATH. Each question also gets a captain-held backlog task carrying the
+// PR URL (bin/fm-captain-hold.sh hold) and data/<task>/merge-question.json, so
+// the dashboard's merge answer releases it and bin/fm-pr-merge.sh accepts it as
+// its record (bin/fm-merge-question-lib.sh). Without a task the ask is still
+// filed and the captain merges on GitHub.
+//
+// REVIEWERS. A non-draft PR that is not approved and has too few approvals plus
+// pending human requests (the required count comes from the branch rules or the
+// branch protection the viewer can read), no code owner requested where one is
+// required, or nobody requested at all where review is required, gets one
+// question ask, filed once until the condition clears.
+//
+// READS AND COST. One fm-prs.sh read per run, at most every FM_PR_MERGEABLE_INTERVAL
+// seconds (900). Branch rules are one REST read per distinct repo and base, cached
+// 24 hours in state/pr-mergeable.json (schema fm-pr-mergeable.v1). A failed read
+// changes nothing; the first failure after a success prints one line naming it,
+// and a failure lasting an hour prints one more.
+//
+// Output: one line per new question (wake reasons read `check: pr-mergeable: ...`).
+// Env: FM_HOME, FM_STATE_OVERRIDE, FM_DATA_OVERRIDE, FM_CONFIG_OVERRIDE,
+// FM_PR_MERGEABLE_INTERVAL, FM_PR_MERGEABLE_NOW (epoch seconds), FM_PR_MERGEABLE_PRS
+// (a command replacing bin/fm-prs.sh), FM_PR_MERGEABLE_GH (replacing gh),
+// FM_PR_MERGEABLE_REVIEWERS (replacing bin/fm-pr-reviewers.sh).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  SIGNOFF_ACTIONS, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, reopenAsk, signoffCoverage,
+} from './fm-ask.mjs';
+
+const SOURCE = 'github-mergeable';
+const RULES_TTL = 24 * 3600;
+const BLIND_REPEAT = 3600;
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+const oneLine = (text) => String(text).replace(/\s+/g, ' ').trim();
+const ref = (p) => `${p.repo}#${p.number}`;
+
+// Decides whether one PR (an fm-prs.v1 row) is mergeable now.
+// Returns {mergeable, how: merge|update|resolve, threads, reason}.
+export function judge(p) {
+  const no = (reason) => ({ mergeable: false, reason });
+  if (p.draft) return no('It is a draft.');
+  const decision = p.review_decision || null;
+  const approved = decision === 'APPROVED'
+    || (decision === null && (p.approvals?.have || 0) >= 1 && p.review !== 'changes');
+  if (!approved) return no(p.review === 'changes' ? 'Changes were requested.' : 'It is not approved.');
+  if (p.checks !== 'pass') return no(p.checks === 'fail' ? 'A check is failing.' : 'Checks have not all passed.');
+  if (p.sync === 'clean') return { mergeable: true, how: 'merge', threads: 0 };
+  if (p.sync === 'behind') return { mergeable: true, how: 'update', threads: 0 };
+  if (p.sync === 'blocked') {
+    if (!(p.threads_open > 0)) return no('GitHub reports it blocked.');
+    if (p.reply_needed > 0) return no('A reviewer is waiting on a reply to an open thread.');
+    return { mergeable: true, how: 'resolve', threads: p.threads_open };
+  }
+  return no(p.sync === 'conflict' ? 'It conflicts with the base branch.' : 'GitHub has not settled its mergeability.');
+}
+
+// The reviewer-not-requested flag, or null. `rules` is {required, codeowner} or null.
+export function reviewerFlag(p, rules) {
+  if (p.draft || p.review_decision === 'APPROVED' || p.review_decision === 'CHANGES_REQUESTED' || p.review === 'changes') return null;
+  const have = p.approvals?.have || 0;
+  const asked = (p.requested || []).length;
+  const required = rules?.required ?? p.approvals?.required ?? null;
+  if (required !== null && have + asked < required) {
+    return `${ref(p)} needs ${required} approval${required === 1 ? '' : 's'}: ${have} approved, ${asked ? `${asked} requested` : 'none requested'}.`;
+  }
+  if (rules?.codeowner === true && p.review_decision === 'REVIEW_REQUIRED' && !p.codeowner_pending) {
+    return `${ref(p)} needs a code owner review and no code owner is requested.`;
+  }
+  if (required === null && p.review_decision === 'REVIEW_REQUIRED' && asked === 0) {
+    return `${ref(p)} needs a review and nobody is requested.`;
+  }
+  return null;
+}
+
+const mergeOnlyOn = (p, head) => Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
+
+function readJson(file, fallback) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(file, value) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, `${JSON.stringify(value)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+function run(cmd, args, env, seconds) {
+  return spawnSync(cmd, args, { env, encoding: 'utf8', timeout: seconds * 1000, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+export function poll(env = process.env, out = (line) => process.stdout.write(`${line}\n`)) {
+  const dirs = homeDirs(env);
+  const dataDir = env.FM_DATA_OVERRIDE || path.join(dirs.home, 'data');
+  const stateFile = path.join(dirs.state, 'pr-mergeable.json');
+  const now = Number(env.FM_PR_MERGEABLE_NOW) || Math.floor(Date.now() / 1000);
+  const asked = Number(env.FM_PR_MERGEABLE_INTERVAL);
+  const interval = env.FM_PR_MERGEABLE_INTERVAL !== undefined && asked >= 0 ? asked : 900;
+  const iso = new Date(now * 1000);
+  const childEnv = { ...env, FM_HOME: dirs.home, FM_STATE_OVERRIDE: dirs.state, FM_DATA_OVERRIDE: dataDir, FM_CONFIG_OVERRIDE: dirs.config, GH_PROMPT_DISABLED: '1' };
+
+  let st = readJson(stateFile, null);
+  if (!st || st.schema !== 'fm-pr-mergeable.v1' || typeof st.prs !== 'object') st = { schema: 'fm-pr-mergeable.v1', attempt_at: 0, prs: {}, rules: {}, blind: null };
+  st.rules ||= {};
+  if (st.attempt_at && now - st.attempt_at < interval) return 0;
+  st.attempt_at = now;
+  fs.mkdirSync(dirs.asks, { recursive: true });
+
+  const failed = (why) => {
+    const text = oneLine(why).slice(0, 160);
+    const login = /auth|login|credential|401|403 /i.test(text);
+    const named = login ? `needs a GitHub login (run gh auth login): ${text}` : text;
+    if (!st.blind) st.blind = { since: now, reported_at: null, repeated: false };
+    if (st.blind.reported_at === null) {
+      out(`blind: the GitHub read failed, so no merge or reviewer question can be filed or closed until it recovers: ${named}`);
+      st.blind.reported_at = now;
+    } else if (!st.blind.repeated && now - st.blind.since >= BLIND_REPEAT) {
+      out(`still blind after an hour: ${named}`);
+      st.blind.repeated = true;
+    }
+    writeJson(stateFile, st);
+    return 0;
+  };
+
+  const prsCmd = env.FM_PR_MERGEABLE_PRS || path.join(root, 'bin', 'fm-prs.sh');
+  const read = run(prsCmd, ['mine', '--json'], childEnv, 25);
+  if (read.error || read.status !== 0) return failed(read.error ? read.error.message : (read.stderr || `fm-prs exit ${read.status}`).trim().split('\n').slice(-1)[0]);
+  let doc;
+  try {
+    doc = JSON.parse(read.stdout);
+    if (!Array.isArray(doc.prs)) throw new Error('no prs list');
+  } catch (e) {
+    return failed(`unreadable fm-prs output: ${e.message}`);
+  }
+  st.blind = null;
+
+  const ghCmd = env.FM_PR_MERGEABLE_GH || 'gh';
+  const deadline = Date.now() + 15000;
+  function rulesFor(p) {
+    const key = `${p.repo}@${p.base}`;
+    const hit = st.rules[key];
+    if (hit && now - hit.at < RULES_TTL) return hit.data;
+    if (Date.now() > deadline) return hit ? hit.data : null;
+    const r = run(ghCmd, ['api', `repos/${p.repo}/rules/branches/${encodeURIComponent(p.base)}`], childEnv, 8);
+    let list;
+    try {
+      list = r.status === 0 ? JSON.parse(r.stdout) : null;
+    } catch {
+      list = null;
+    }
+    if (!Array.isArray(list)) return hit ? hit.data : null;
+    const prRules = list.filter((x) => x && x.type === 'pull_request').map((x) => x.parameters || {});
+    const counts = prRules.map((x) => x.required_approving_review_count).filter((n) => Number.isInteger(n));
+    const data = {
+      required: counts.length ? Math.max(...counts) : null,
+      codeowner: prRules.some((x) => x.require_code_owner_review === true) ? true : null,
+    };
+    st.rules[key] = { at: now, data };
+    return data;
+  }
+
+  const open = doc.prs.filter((p) => p.url && p.repo && p.number);
+  const live = new Set();
+  const task = taskTools(childEnv, dataDir);
+  const upsert = {
+    title: (p) => p.title,
+    fields(p, v, taskId) {
+      const bullets = ['Approved and the checks have passed.'];
+      if (v.how === 'update') bullets.push('It is behind its base branch: Firstmate updates the branch, then merges.');
+      else if (v.how === 'resolve') bullets.push(`${v.threads} answered review thread${v.threads === 1 ? ' is' : 's are'} still open: resolve ${v.threads === 1 ? 'it' : 'them'} on GitHub, then merge.`);
+      else bullets.push('It is up to date with its base branch.');
+      const options = SIGNOFF_ACTIONS.prready.map((o) => ({ ...o, recommended: false }));
+      if (v.how === 'update') Object.assign(options[0], { label: 'Update the branch, then merge', detail: 'Firstmate updates the branch, then merges it once the checks pass.' });
+      else if (v.how === 'resolve') Object.assign(options[0], { label: 'Merge it once resolved', detail: 'Resolve the answered threads on GitHub; Firstmate then merges it.' });
+      return {
+        title: p.title,
+        context: bullets.map((b) => `- ${b}`).join('\n'),
+        items: [{ label: p.title, url: p.url, repo: p.repo, number: p.number, head: p.head }],
+        source_ref: ref(p),
+        options,
+        checked_at: iso.toISOString(),
+        ...(taskId ? { task: taskId, release: true } : {}),
+      };
+    },
+  };
+  const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, (f.items || []).map((i) => [i.label, i.url, i.head || null]), (f.options || [])[0]?.label]);
+
+  function signoffs() {
+    return listAsks(dirs.asks).filter((r) => r.kind === 'signoff');
+  }
+  const mineFor = (url) => signoffs().filter((r) => r.source === SOURCE && r.status !== 'closed' && (r.items || []).some((i) => i.url === url));
+  const closeQuiet = (rec, why, keepTask = false) => {
+    closeAsk(dirs.asks, rec.id, why, iso);
+    if (!keepTask && rec.task) task.retire(rec.task);
+  };
+
+  for (const p of open) {
+    live.add(p.url);
+    const v = judge(p);
+    const prev = st.prs[p.url] || {};
+    const recs = mineFor(p.url);
+    const cov = signoffCoverage(signoffs());
+    const answered = (r) => Boolean((r.items || [])[0]?.answer);
+
+    if (cov.filed(SOURCE).has(p.url)) {
+      for (const r of recs) closeQuiet(r, 'Firstmate filed its own sign-off for this PR.');
+    } else if (!v.mergeable) {
+      for (const r of recs.filter((x) => !answered(x))) {
+        closeQuiet(r, v.reason, true);
+        st.prs[p.url] = { ...prev, closed_ask: r.id, closed_head: p.head, task: r.task || prev.task || null };
+      }
+    } else {
+      const rec = recs[0];
+      let file = true;
+      if (rec) {
+        const item = rec.items[0];
+        if (item.answer) {
+          if (item.head === p.head || mergeOnlyOn(p, item.head)) file = false;
+          else closeQuiet(rec, 'New commits since your answer; asking again.');
+        } else {
+          file = false;
+          const f = upsert.fields(p, v, rec.task);
+          if (sig(f) !== sig(rec)) {
+            mutateAsk(dirs.asks, rec.id, (cur) => {
+              applyFields(cur, f, iso);
+              return cur;
+            }, iso);
+          }
+          st.prs[p.url] = { ...prev, ask: rec.id, task: rec.task || prev.task || null, closed_ask: null };
+        }
+      }
+      if (file && !cov.isCovered(p.url, p.head) && !cov.heads(p.url).some((h) => mergeOnlyOn(p, h))) {
+        const back = prev.closed_ask && prev.closed_head === p.head ? listAsks(dirs.asks).find((r) => r.id === prev.closed_ask) : null;
+        if (back && back.status === 'closed' && !answered(back)) {
+          reopenAsk(dirs.asks, back.id, iso);
+          mutateAsk(dirs.asks, back.id, (cur) => applyFields(cur, upsert.fields(p, v, back.task), iso), iso);
+          st.prs[p.url] = { ...prev, ask: back.id, task: back.task || null, closed_ask: null };
+        } else {
+          if (prev.task) task.retire(prev.task);
+          const taskId = task.make(p);
+          const rec2 = addAsk(dirs.asks, { kind: 'signoff', subject: 'prready', source: SOURCE, key: `merge-${ref(p)}`, ...upsert.fields(p, v, taskId) }, iso);
+          for (const w of listAsks(dirs.asks).filter((x) => x.kind === 'wait' && x.status !== 'closed' && (x.links || []).some((l) => l.url === p.url))) {
+            closeAsk(dirs.asks, w.id, `Approved and mergeable; replaced by ${rec2.id}.`, iso);
+          }
+          st.prs[p.url] = { ...prev, ask: rec2.id, task: taskId, closed_ask: null };
+          out(`${p.url} is mergeable (${p.head}): filed ${rec2.id}`);
+        }
+      }
+    }
+
+    const unapproved = !p.draft && p.review_decision !== 'APPROVED' && p.review_decision !== 'CHANGES_REQUESTED' && p.review !== 'changes';
+    const flag = reviewerFlag(p, unapproved ? rulesFor(p) : null);
+    const cur = st.prs[p.url] || {};
+    if (flag && !cur.reviewer_ask) {
+      const hint = task.suggest(p.url);
+      const q = addAsk(dirs.asks, {
+        kind: 'question',
+        key: `reviewers-${ref(p)}`,
+        title: flag,
+        links: [{ label: 'PR', url: p.url }],
+        context: hint ? `- Recent authors of these files: ${hint}` : null,
+        options: [
+          { label: 'I will request them', detail: 'You request the reviewers on GitHub; Firstmate never does.', who: 'captain' },
+          { label: 'Not needed', detail: 'Firstmate stops flagging this PR until it clears and comes back.', who: 'nobody' },
+        ],
+        checked_at: iso.toISOString(),
+      }, iso);
+      st.prs[p.url] = { ...cur, reviewer_ask: q.id };
+      out(`${p.url} ${flag.replace(`${ref(p)} `, '')} (${q.id})`);
+    } else if (!flag && cur.reviewer_ask) {
+      const q = listAsks(dirs.asks).find((r) => r.id === cur.reviewer_ask);
+      if (q && q.status !== 'closed') closeAsk(dirs.asks, q.id, 'Reviewers are in place, or the PR was approved, merged or closed.', iso);
+      st.prs[p.url] = { ...cur, reviewer_ask: null };
+    }
+  }
+
+  const goneUrls = Object.keys(st.prs).filter((u) => !live.has(u));
+  for (const url of goneUrls) {
+    for (const r of mineFor(url)) closeQuiet(r, 'No longer open on GitHub: merged or closed.');
+    const g = st.prs[url];
+    if (g.closed_ask) {
+      const r = listAsks(dirs.asks).find((x) => x.id === g.closed_ask);
+      if (r && g.task) task.retire(g.task);
+    }
+    if (g.reviewer_ask) {
+      const q = listAsks(dirs.asks).find((r) => r.id === g.reviewer_ask);
+      if (q && q.status !== 'closed') closeAsk(dirs.asks, q.id, 'The PR is no longer open on GitHub.', iso);
+    }
+    delete st.prs[url];
+  }
+  writeJson(stateFile, st);
+  return 0;
+}
+
+function taskTools(env, dataDir) {
+  const hold = path.join(root, 'bin', 'fm-captain-hold.sh');
+  const tasks = path.join(root, 'bin', 'fm-tasks-axi.sh');
+  return {
+    make(p) {
+      const num = String(p.number);
+      const room = 64 - 'merge-'.length - 1 - num.length - 1 - String(p.head).length;
+      const repo = p.repo.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, room);
+      const id = `merge-${repo}-${num}-${p.head}`;
+      const title = oneLine(`Merge ${ref(p)}: ${p.title}`.replace(/[()]/g, '')).slice(0, 120);
+      const r = run(hold, ['hold', id, '--title', title, '--reason', `Merge question for ${p.url}. A go answer releases this hold and Firstmate merges it through bin/fm-pr-merge.sh.`], env, 20);
+      if (r.error || r.status !== 0) {
+        process.stderr.write(`pr-mergeable: no held task for ${p.url}; the question is filed without one: ${oneLine(r.stderr || r.error?.message || '').slice(0, 160)}\n`);
+        return null;
+      }
+      const dir = path.join(dataDir, id);
+      fs.mkdirSync(dir, { recursive: true });
+      writeJson(path.join(dir, 'merge-question.json'), {
+        schema: 'fm-merge-question.v1', task: id, url: p.url, repo: p.repo, number: p.number, head: p.head, created_at: new Date().toISOString(),
+      });
+      return id;
+    },
+    retire(id) {
+      run(tasks, ['done', id], env, 20);
+    },
+    suggest(url) {
+      const cmd = env.FM_PR_MERGEABLE_REVIEWERS || path.join(root, 'bin', 'fm-pr-reviewers.sh');
+      const r = run(cmd, [url], env, 20);
+      if (r.error || r.status !== 0) return '';
+      return r.stdout.split('\n').map((l) => l.split('\t')[0].trim()).filter((l) => /^[A-Za-z0-9-]+$/.test(l)).slice(0, 4).join(', ');
+    },
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] !== 'poll') {
+    process.stderr.write('usage: fm-pr-mergeable.mjs poll\n');
+    process.exitCode = 2;
+  } else {
+    try {
+      process.exitCode = poll();
+    } catch (err) {
+      process.stderr.write(`pr-mergeable: ${err.stack || err}\n`);
+      process.exitCode = 1;
+    }
+  }
+}

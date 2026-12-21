@@ -2715,7 +2715,8 @@ function soCard(r) {
   if (ctx.points.length) body.append(h('ul', { class: 'points' }, ctx.points.map((p) => h('li', null, p))));
   body.append(...[soActions(r)].flat());
   const from = rv ? `${r.requested_by || 'Someone'} asked you for this review; Firstmate is tracking it for you`
-    : r.source === 'github-drafts' ? `From your GitHub drafts${r.checked_at ? `, checked ${ago(Date.parse(r.checked_at))}` : ''}` : 'Filed by Firstmate';
+    : r.source === 'github-drafts' ? `From your GitHub drafts${r.checked_at ? `, checked ${ago(Date.parse(r.checked_at))}` : ''}`
+    : r.source === 'github-mergeable' ? `From your GitHub PRs${r.checked_at ? `, checked ${ago(Date.parse(r.checked_at))}` : ''}` : 'Filed by Firstmate';
   body.append(h('div', { class: 'so__foot' }, h('span', null, from)));
   el.append(body);
   return el;
