@@ -34,6 +34,9 @@ SH
 #!/usr/bin/env bash
 echo "$*" >> "$FM_TEST_HOME/gh-calls"
 case "$*" in
+  *pulls/*/files*)
+    if [ -f "$FM_TEST_HOME/files" ]; then cat "$FM_TEST_HOME/files"; else echo "gh: boom (HTTP 500)" >&2; exit 1; fi
+    exit 0 ;;
   *contents/*)
     if [ -f "$FM_TEST_HOME/codeowners" ]; then cat "$FM_TEST_HOME/codeowners"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     exit 0 ;;
@@ -302,6 +305,34 @@ test_codeowners_with_an_owner_flags_only_until_a_code_owner_is_requested() {
   pass "a CODEOWNERS with an owner flags only until a code owner is requested"
 }
 
+# changed <name> <codeowners> <changed files, or - for an unreadable list>
+changed_home() {
+  local home
+  home=$(codeowner_home "$1" "$2")
+  [ "$3" = "-" ] || printf '%s\n' "$3" > "$home/files"
+  printf '%s\n' "$home"
+}
+
+test_code_owner_is_demanded_only_when_a_changed_file_is_owned() {
+  local home
+  home=$(changed_home co-other-paths $'docs/ @acme/docs-team\n*.rb @acme/ruby-team\n' $'src/app.js\nREADME.md')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "owners only on other paths ask nothing"
+  home=$(changed_home co-owned-file $'docs/ @acme/docs-team\n*.js @acme/web-team\n' $'README.md\nsrc/app.js')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "an owner on a changed file"
+  home=$(changed_home co-last-wins $'* @acme/web-team\n/src/\n' $'src/app.js')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "a later ownerless rule unassigns the file"
+  home=$(changed_home co-last-wins-owned $'/src/\n* @acme/web-team\n' $'src/app.js')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "a later owned rule re-assigns the file"
+  home=$(changed_home co-unreadable-files $'docs/ @acme/docs-team\n' -)
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "an unreadable file list keeps the coarse check"
+  pass "a code owner is demanded only when CODEOWNERS owns a changed file"
+}
+
 test_a_github_failure_changes_nothing_and_reports_blindness_twice() {
   local home out
   home=$(make_home blind)
@@ -375,6 +406,7 @@ fm_test_run \
   test_review_required_with_nobody_requested_and_no_readable_rule_is_flagged \
   test_a_comment_only_or_missing_codeowners_demands_no_code_owner \
   test_codeowners_with_an_owner_flags_only_until_a_code_owner_is_requested \
+  test_code_owner_is_demanded_only_when_a_changed_file_is_owned \
   test_a_github_failure_changes_nothing_and_reports_blindness_twice \
   test_the_check_reads_once_per_interval_and_is_off_without_its_flag \
   test_arm_binds_a_registered_check_only_with_the_flag

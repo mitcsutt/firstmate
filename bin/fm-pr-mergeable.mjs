@@ -34,13 +34,17 @@
 // REVIEWERS. A non-draft PR that is not approved and has too few approvals plus
 // pending human requests (the required count comes from the branch rules or the
 // branch protection the viewer can read), no code owner requested where the
-// branch demands one and CODEOWNERS assigns owners, or nobody requested at all where review is required, gets one
+// branch demands one and CODEOWNERS assigns an owner to at least one file the PR
+// changes, or nobody requested at all where review is required, gets one
 // question ask, filed once until the condition clears.
 //
 // READS AND COST. One fm-prs.sh read per run, at most every FM_PR_MERGEABLE_INTERVAL
 // seconds (900). Branch rules are one REST read per distinct repo and base, cached
 // 24 hours in state/pr-mergeable.json; when they require code owner review, up to
-// three more reads look for the base branch's CODEOWNERS, cached with them (schema fm-pr-mergeable.v1). A failed read
+// three more reads look for the base branch's CODEOWNERS, cached with them (schema
+// fm-pr-mergeable.v1), and one read per flagged PR lists its changed files so the
+// CODEOWNERS patterns can be matched against them. If either cannot be read the
+// check falls back to whether CODEOWNERS names any owner at all. A failed read
 // changes nothing; the first failure after a success prints one line naming it,
 // and a failure lasting an hour prints one more.
 //
@@ -112,6 +116,39 @@ export function codeownersOwn(text) {
   });
 }
 
+// A CODEOWNERS pattern as a RegExp over repo-relative paths (gitignore-style).
+function ownerPattern(pat) {
+  const dirOnly = pat.endsWith('/');
+  let body = pat.replace(/\/+$/, '');
+  const anchored = body.startsWith('/') || body.includes('/');
+  body = body.replace(/^\//, '');
+  let re = '';
+  for (let i = 0; i < body.length; i += 1) {
+    const c = body[i];
+    if (c === '*' && body[i + 1] === '*') {
+      if (body[i + 2] === '/') { re += '(?:.*/)?'; i += 2; } else { re += '.*'; i += 1; }
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '\\' && i + 1 < body.length) { i += 1; re += body[i].replace(/[.+^${}()|[\]\\]/g, '\\$&'); }
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}${dirOnly ? '/.*' : '(?:/.*)?'}$`);
+}
+
+// True when CODEOWNERS (text) assigns an owner to at least one of `files`: the last
+// matching rule wins, and a matching rule with no owners leaves the file unowned.
+export function codeownersOwnAny(text, files) {
+  const rules = [];
+  for (const line of String(text).split('\n')) {
+    const tokens = line.replace(/(^|\s)#.*$/, '').trim().split(/\s+/).filter(Boolean);
+    if (tokens.length) rules.push({ re: ownerPattern(tokens[0]), owned: tokens.length > 1 });
+  }
+  return files.some((f) => {
+    for (let i = rules.length - 1; i >= 0; i -= 1) if (rules[i].re.test(f)) return rules[i].owned;
+    return false;
+  });
+}
+
 const mergeOnlyOn = (p, head) => Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
 
 function readJson(file, fallback) {
@@ -179,16 +216,32 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
 
   const ghCmd = env.FM_PR_MERGEABLE_GH || 'gh';
   const deadline = Date.now() + 15000;
-  // Whether the base branch's CODEOWNERS assigns any owner: true, false (file absent
-  // or only comments and blank lines, so GitHub requires no code owner review), or
-  // null when it could not be read. The first of .github/, the root and docs/ wins.
-  function codeownersHaveRules(p) {
+  // The base branch's CODEOWNERS text: a string ('' when the file is absent), or null
+  // when it could not be read. The first of .github/, the root and docs/ wins.
+  function codeownersText(p) {
     for (const where of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) {
       const r = run(ghCmd, ['api', '-H', 'Accept: application/vnd.github.raw', `repos/${p.repo}/contents/${where}?ref=${encodeURIComponent(p.base)}`], childEnv, 8);
-      if (r.status === 0) return codeownersOwn(r.stdout);
+      if (r.status === 0) return String(r.stdout);
       if (!/404|not found/i.test(`${r.stderr || ''}${r.stdout || ''}`)) return null;
     }
-    return false;
+    return '';
+  }
+  // The PR's changed file paths, or null when they could not be read.
+  function changedFiles(p) {
+    if (Date.now() > deadline) return null;
+    const r = run(ghCmd, ['api', '--paginate', `repos/${p.repo}/pulls/${p.number}/files`, '--jq', '.[].filename'], childEnv, 8);
+    return r.status === 0 ? String(r.stdout).split('\n').filter(Boolean) : null;
+  }
+  // Whether this PR still owes a code owner: the branch demands one and CODEOWNERS
+  // owns a changed file. Unreadable CODEOWNERS or file list keeps the coarse answer.
+  function ownerDemanded(p, rules) {
+    if (!rules || rules.codeowner !== true) return rules;
+    const text = rules.owners;
+    if (typeof text !== 'string') return rules;
+    if (!codeownersOwn(text)) return { ...rules, codeowner: null };
+    const files = changedFiles(p);
+    if (!files || !files.length) return rules;
+    return codeownersOwnAny(text, files) ? rules : { ...rules, codeowner: null };
   }
   function rulesFor(p) {
     const key = `${p.repo}@${p.base}`;
@@ -207,8 +260,9 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     const counts = prRules.map((x) => x.required_approving_review_count).filter((n) => Number.isInteger(n));
     const data = {
       required: counts.length ? Math.max(...counts) : null,
-      codeowner: prRules.some((x) => x.require_code_owner_review === true) && codeownersHaveRules(p) !== false ? true : null,
+      codeowner: prRules.some((x) => x.require_code_owner_review === true) ? true : null,
     };
+    if (data.codeowner) data.owners = codeownersText(p);
     st.rules[key] = { at: now, data };
     return data;
   }
@@ -303,7 +357,7 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     }
 
     const unapproved = !p.draft && p.review_decision !== 'APPROVED' && p.review_decision !== 'CHANGES_REQUESTED' && p.review !== 'changes';
-    const flag = reviewerFlag(p, unapproved ? rulesFor(p) : null);
+    const flag = reviewerFlag(p, unapproved ? ownerDemanded(p, rulesFor(p)) : null);
     const cur = st.prs[p.url] || {};
     if (flag && !cur.reviewer_ask) {
       const hint = task.suggest(p.url);
