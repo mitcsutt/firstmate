@@ -11,7 +11,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
 | Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
-| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and the [captain surface](#captain-surface-configcaptain-surface) for asks |
+| Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and the [captain surface](#captain-surface-configcaptain-surface) for asks |
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Replies on GitHub issues the home opened | Enable [`config/contribution-issue-replies`](#issue-replies-configcontribution-issue-replies) only if you accept the prompt injection risk of letting anyone, including untrusted non-maintainers, wake the agent with a reply. |
@@ -213,7 +213,7 @@ The optional local, gitignored `config/captain-surface` file chooses where the m
 | Value or file state | Result |
 | --- | --- |
 | `lavish` | The captain-asks skill keeps its Lavish asks page, and nothing new runs. |
-| `dashboard` | The firstmate dashboard is the asks surface: firstmate writes ask records with `bin/fm-ask.sh`, and a local page shows them live, one at a time or all together, and sends each answer to firstmate after a few seconds in which it can be undone. While the server is unreachable the page keeps answers and sends them when it is back. The page also has a Backlog tab, whose "Start now" sends a queued item to firstmate the same way, once per item, with a nudge when firstmate has not picked it up, and a Done tab of recently finished work with its links. An absolute local path the page shows, in an ask, a backlog item or a finished job's report, shows as its file name and opens in the default app for that file type; the server opens only paths that exist and that the page itself shows. Finished work waiting on your go-ahead, filed by firstmate as a sign-off record (`kind: signoff`, `bin/fm-ask.sh --help`), shows under "Ready for your sign-off" on the Now tab with its own count, and every Now section and rail panel folds and remembers its fold in the browser. |
+| `dashboard` | The firstmate dashboard is the asks surface: firstmate writes ask records with `bin/fm-ask.sh`, and a local page shows them live, one at a time or all together, and sends each answer to firstmate after a few seconds in which it can be undone. While the server is unreachable the page keeps answers and sends them when it is back. The page also has a Backlog tab, whose "Start now" sends a queued item to firstmate the same way, once per item, with a nudge when firstmate has not picked it up, and a Done tab of recently finished work with its links. An absolute local path the page shows, in an ask, a backlog item or a finished job's report, shows as its file name and opens in the default app for that file type; the server opens only paths that exist and that the page itself shows. Each ask kind shows in exactly one Now section (`bin/fm-ask.sh kinds`): questions and commands under "Needs your answer", reviews other people asked you for (`kind: review`) and finished work waiting on your go-ahead (`kind: signoff`) under "Your queue" as "To review" and "To sign off", each with its own count, and waits under "Waiting on others"; every Now section and rail panel folds and remembers its fold in the browser. |
 | Absent, unreadable, or unrecognized | Defaults to `lavish`. |
 
 A secondmate home always resolves to `lavish`, because the captain talks only to the main home.
@@ -227,6 +227,7 @@ To switch off, write `lavish` to the file or delete it, then run `bin/fm-dashboa
 Every full locked session start runs `bin/fm-dashboard.sh ensure` in the background, so the server follows the file without another step.
 The captain-asks skill carries the open asks across at its next ask, in either direction.
 The terminal stays a full answering channel alongside the page.
+With `dashboard` selected, a Claude primary's turn-end guard bounces once a reply that names a PR or asks the captain when no ask record was written that turn ([dashboard ask-record bounce](turnend-guard.md#dashboard-ask-record-bounce)).
 
 ### Dashboard settings
 
@@ -235,7 +236,7 @@ The terminal stays a full answering channel alongside the page.
 | `config/dashboard-port` | The local port, default 4390; `FM_DASHBOARD_PORT` overrides it. |
 | `config/dashboard-alerts` | `off` silences the desktop alert for each new question. |
 | `config/dashboard-github` | `off` stops the Done tab reading your merged PRs from GitHub (`gh`); `FM_DASHBOARD_GITHUB` overrides it. |
-| `config/dashboard-draft-prs` | `on` shows your own draft PRs on GitHub as sign-offs under "Ready for your sign-off", one per stack of drafts in merge order; absent or anything else means off, and it stays off while `dashboard-github` is off (`FM_DASHBOARD_DRAFT_PRS` overrides it). It reads through the same five-minute GitHub read as the Done tab and never writes to GitHub. |
+| `config/dashboard-draft-prs` | `on` shows your own draft PRs on GitHub as sign-offs under "Your queue", "To sign off", one per stack of drafts in merge order; absent or anything else means off, and it stays off while `dashboard-github` is off (`FM_DASHBOARD_DRAFT_PRS` overrides it). It reads through the same five-minute GitHub read as the Done tab and never writes to GitHub. |
 | `config/dashboard-draft-prs-ignore` | `owner/repo` names, one per line (`#` starts a comment), whose drafts that source leaves out. |
 | `config/dashboard-internal-host` | One bare hostname, such as `tools.example.com`; the page labels links to that host "internal page". Absent or empty means no such label. |
 
@@ -507,14 +508,31 @@ Removing it, or turning the supervision host off, stops further cycle replacemen
 
 Create the empty, home-local `config/codex-stop-park` file to let a Codex primary wait for watcher wakes outside the model between turns.
 The feature is off when the file is absent, and every Codex session then keeps the bounded foreground checkpoint protocol.
-The park requires a native interactive Codex session registered through the project SessionStart hook and holding this home's session lock.
+The park requires a native interactive Codex session with a readable native transcript registered through the project SessionStart hook and holding this home's session lock.
 A session resumed in a new Codex process, such as after an app-server restart or upgrade, re-registers through that hook and parks again once the session start it is asked to run takes the lock.
 The running Codex executable must report a canonical `codex-cli major.minor.patch` release at or above `0.163.0`, without leading zeroes, prerelease suffixes, or build metadata.
 A version below the minimum, malformed output, or a failed version probe leaves the session on the foreground checkpoint.
+The park bounds the native queue submission, then uses a separate deadline to find the exact tagged message as new user input in the registered thread transcript.
+It checks the session lock and the park's claim before submitting and again before marking the wake delivered.
+The same confirmation applies to a final result still queued when an active park sees supervision end.
+A delivery failure leaves pending wakes queued and warns on stderr and in syslog where available.
+The park selects [foreground checkpoints](supervision-protocols/codex-checkpoint.md) when it still holds its claim and the registration still names its session and lock owner.
+Drain pending wakes and inspect `state/.codex-park.json` for the recorded failure reason.
+A wake that arrives after the confirmation deadline can still be handled, and foreground fallback stays in effect.
 [Runtime verification](verification/runtime-backends.md#native-codex-supervision-park) lists the releases exercised live.
 The supervision protocol is chosen when the session starts, so create or remove the file before starting the Codex session.
 The file is local to each home and is not inherited by secondmate homes.
 [The Codex protocol](supervision-protocols/codex.md) owns the parked operating protocol, and `bin/fm-codex-stop-park.sh` owns version selection, registration, and failure fallback.
+
+## Away standing-order dispatch (config/away-standing-dispatch)
+
+The optional local, gitignored `config/away-standing-dispatch` presence flag opts this home in to one extra dispatch by the away supervision actor.
+With it present, the actor may dispatch a recurring read-only scout item whose captain hold records the captain's standing order to start it while away, once the hold date arrives, unless the away words explicitly forbid it.
+`bin/fm-branch-prompt.sh` "Postures" owns the exact rule and its limits.
+With the file absent, the emitted branch prompt carries no such exception.
+The per-wake away tail (`awayPostureTailFor` in `.pi/extensions/lib/fm-branch-dispatch.ts`) reads the same flag and adds one clause saying that dispatch is within the mandate only when the file is present; with it absent the tail is unchanged.
+The flag is read each time the prompt is generated, so a new branch conversation or engine session picks up a change.
+The flag is a home-local preference and is not inherited by secondmate homes.
 
 ## Warm-cache compaction (config/warm-compact)
 
@@ -1751,6 +1769,13 @@ Its busy-state and turn-end hooks reach the worker through a private per-task pl
 The launch clears `CLAUDECODE` so Herdr's Claude integration hook cannot claim the pane, and it uses `--dangerously-allow-all-tool-calls`, which also skips the project trust dialog without recording the project in Cortex's trust file.
 Cortex loads Claude-compatible hook files with no switch to disable the import, so a worker in a project with Claude hooks runs them.
 [Cortex verification](verification/cortex.md) owns the live evidence, the Herdr pane-claim behavior, and the unverified items.
+
+abacusai (the Abacus AI CLI) is verified for crewmate and scout launches only; a secondmate is refused because it has no verified primary supervision protocol.
+It runs only on the tmux and Herdr backends, and a home with `config/launch-env-allowlist` is refused as a precaution, because that file starts the worker under `env -i`, which is not verified safe for the abacusai login.
+Its busy-state and turn-end hooks reach the worker through a private per-task settings file passed with `--settings`, so no user or project abacusai config is edited, and the launch clears `CLAUDECODE` and every `CLAUDE_CODE_*` variable in the pane.
+It launches untrusted: Firstmate never answers abacusai's workspace-trust dialog, and the spawn fails and closes the pane when that dialog renders.
+`--model` takes the display name abacusai shows on its status line, and the spawn is refused when the status line names any other model, because abacusai silently runs an unknown model name on its default router; abacusai has no effort setting, so `--effort` is recorded and omitted.
+[The adapter reference](../.agents/skills/harness-adapters/references/harness/abacusai.md) owns the launch facts and [abacusai verification](verification/abacusai.md) owns the live evidence, the unverified items, and the standing screen-reading debt.
 commandcode (Command Code) is verified for crewmate and scout launches only; a secondmate is refused because Command Code has no verified primary supervision protocol.
 It runs only on the tmux and Herdr backends; a zellij, cmux, orca, paseo, or tern launch is refused because those backends supply no Command Code pane identity, without which its idle composer placeholder never reads empty and steering stalls, and a rex launch is refused until Command Code is live-verified there.
 Its busy-state wiring is a tracked mod loaded per process with `--mod`, so no user or project Command Code settings are edited; [its adapter reference](../.agents/skills/harness-adapters/references/harness/commandcode.md) owns the launch facts and [Command Code verification](verification/commandcode.md) owns the live evidence.
@@ -2065,8 +2090,10 @@ The list is opt-in: without it, every launch, including the single pin above, be
 A home keeps either the list or `config/claude-account`, never both; with both present, every Claude launch refuses.
 
 While the list is present, every Claude ship or scout spawn must name one declared entry with `--account <entry>`.
-Firstmate chooses that entry at dispatch intake under the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md) procedure, and [`bin/fm-claude-account-quota.sh`](../bin/fm-claude-account-quota.sh) measures each entry for it by running `quota-axi --provider claude --profile-only` under that entry's own config directory (`~/.claude` for `ordinary`).
-Firstmate never picks an entry by default, by file order, or from the ambient account, and never discovers, adds, or copies a login.
+Firstmate chooses that entry at dispatch intake, and [`bin/fm-claude-account-quota.sh`](../bin/fm-claude-account-quota.sh) measures each entry by running `quota-axi --provider claude --profile-only` under that entry's own config directory (`~/.claude` for `ordinary`).
+With the [typed resolver](#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) on, that choice is part of its result: each Claude profile expands into one candidate per declared entry, and a `clear` profile line carries the winning `--account`.
+Otherwise firstmate chooses under the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md) procedure.
+Neither path picks an entry by default, by file order, or from the ambient account, and firstmate never discovers, adds, or copies a login.
 
 The named entry passes the same refusals as a pin before anything launches: its directory must exist, a raw Claude command must not override it, and `claude auth status` must say it is signed in, with the stripped environment and credential unsetting described above.
 An undeclared, missing, or signed-out entry refuses rather than falling back to another entry or the ambient account.
@@ -2098,7 +2125,7 @@ A Codex home holds that account's whole Codex configuration, not only its login,
 The list follows the [Claude account list](#several-claude-accounts-configclaude-accounts) contract with these Codex specifics:
 
 - File format, opt-in behavior, the required `--account <entry>` on every Codex ship or scout spawn, the refusals, the `account=` record, and relaunch reuse are the same; without the list every Codex launch is unchanged and `--account` refuses.
-- [`bin/fm-codex-account-quota.sh`](../bin/fm-codex-account-quota.sh) measures each entry by running `quota-axi --provider codex --profile-only` under that entry's `CODEX_HOME`, and the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md) procedure chooses the entry at intake.
+- [`bin/fm-codex-account-quota.sh`](../bin/fm-codex-account-quota.sh) measures each entry by running `quota-axi --provider codex --profile-only` under that entry's `CODEX_HOME`, and the [typed resolver](#typed-dispatch-resolution-env-fm_dispatch_provider-fm_dispatch_model) or, without it, the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md) procedure chooses the entry at intake.
 - The sign-in check is `codex login status`, run with the same stripped environment, and a signed-out entry refuses.
 - The launch sets `CODEX_HOME` to the chosen entry, or unsets it for `ordinary`, and unsets `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN`, which Codex would otherwise spend instead of the stored login; `OPENAI_API_KEY` is not a Codex login and stays.
 - Codex has no single-account pin, so a Codex secondmate's own agent ignores the list and launches as it would without it, while `--account` still refuses for every secondmate.
@@ -2430,7 +2457,7 @@ Typed resolution additively recognizes `gemini` because AGENTS.md section 4 veri
 | Harness | Provider declaration on the opted-in resolver path |
 | --- | --- |
 | `claude`, `codex`, `grok`, `kimi`, `cursor`, `agy`, `muse` | The resolver has an authoritative single-provider mapping. |
-| Every other verified harness | Must declare `provider` explicitly; this includes multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and unmapped `gemini`, `rovo`, `devin`, `commandcode`, `cortex`, and `kiro`; omission is an actionable configuration error before any request. |
+| Every other verified harness | Must declare `provider` explicitly; this includes multi-provider `pi`, `pi-signed`, `omp`, and `opencode`, and unmapped `gemini`, `rovo`, `devin`, `commandcode`, `cortex`, `kiro`, and `abacusai`; omission is an actionable configuration error before any request. |
 
 This single-provider table is separate from the frozen legacy mapping used by `fm-quota-choose.sh`, so additions cannot alter no-key routing.
 
@@ -2552,6 +2579,7 @@ After the answer, code applies all remaining checks and ranking:
 - The confidence floor and the matched rule's `approval` and `floor`.
 - Each candidate's `provider`, `quota_scope`, and `floor`.
 - Every applicable account-wide and model/product row from one `quota-axi --json` snapshot.
+- For a runner whose home declares `config/claude-accounts` or `config/codex-accounts`, each declared entry as its own candidate, bound to that entry's own reading instead of the ambient row ("Declared account lists" below).
 - The optional `preferred_provider` restriction under the [profile-array procedure](../.agents/skills/quota-array-dispatch/SKILL.md#rank-by-spendpriority).
 - The numeric `spendPriority` argmax within that candidate pool, using each candidate's limiting row.
 - With the home's `shared_quota: true` declaration ("Crew dispatch profiles"), the quota snapshot, floors, runway gates, and `spendPriority` argmax are skipped entirely; resolution is the matched rule's declared profile order (`preferred_provider` still narrows the pool; declared order then picks within it).
@@ -2564,6 +2592,20 @@ The [shared quota library](../bin/fm-quota-axi-lib.sh) accepts schema 5 and sche
 
 - An expanded provider with no matching account row leaves the candidate eligible but unranked.
 - Known applicable rows from a provider with partial quota semantics remain rankable; rows whose own status is not known remain unrankable.
+
+**Declared account lists**
+
+The ambient snapshot above describes only the ambient account, so a home that declares [`config/claude-accounts`](#several-claude-accounts-configclaude-accounts) or [`config/codex-accounts`](#several-codex-accounts-configcodex-accounts) gets per-account evidence instead.
+Each profile whose harness is that runner, in a rule's `use` or in `default`, expands into one candidate per declared entry, in file order.
+Each entry is read once through [`bin/fm-account-quota-lib.sh`](../bin/fm-account-quota-lib.sh), the same measurement `bin/fm-claude-account-quota.sh` and `bin/fm-codex-account-quota.sh` print, running `quota-axi --provider <runner> --profile-only --json` under that entry's own root; this adds one such read per declared entry beside the one ambient snapshot and takes no second reading of any account.
+An entry's candidate takes that reading's rows and the same profile floor, `quota_scope`, runway, and `spendPriority` rules as any other candidate, and its line prints `account=<entry>`.
+An entry that cannot be read, or whose reading has no row for the runner, stays eligible but unranked with the reason disclosed, exactly like any unmeasured candidate, and never outranks a measured entry.
+A rule-level `floor` on that runner's provider holds when any declared entry clears it, is below when every entry is, and is unverifiable otherwise.
+On `clear` for such a runner, the `profile:` line ends with `--account '<entry>'`, ready to pass to `fm-spawn.sh`; no separate account step remains, and a genuine `spendPriority` tie between entries escalates like any other tie.
+The shared-quota opt-out measures no account, so under it firstmate still chooses the entry through the [`quota-array-dispatch`](../.agents/skills/quota-array-dispatch/SKILL.md#declared-account-lists) procedure.
+A malformed or unreadable account list is an actionable exit 2, never selected around, and it is refused before the brief is sent.
+Only a runner that a profile or a rule `floor` names has its list checked, so a bad list for a runner the rules never use does not block intake, and the shared-quota opt-out checks none.
+A home with no list sees no change in output, quota reads, or the task record.
 
 **Confidence and fallback rules**
 
@@ -2595,7 +2637,7 @@ No qualifying option, or two equally probable qualifying options, produces `ambi
 Every result above exits 0.
 
 - Response probabilities must contain exactly every offered choice, use numeric values from 0 through 1, and sum to approximately 1 within 0.01.
-- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
+- Only a usage or configuration error exits 2: an unreadable brief, an existing but unreadable or malformed canonical rules file, a malformed or unreadable declared account list, an unreadable or invalid credential source declaration, a missing `jq`, an unknown provider, a non-typesafe provider without a model, an invalid `TYPESAFE_BASE` for TypeSafe, or `systemone` without a valid base URL, each reported and never selected around.
 - Missing `curl` is a normal structured `error` outcome with exit 0 so firstmate uses today's routing.
 
 **Firstmate retains the dispatch decision**
@@ -2612,6 +2654,7 @@ Firstmate passes its profile line unless it states a reason to override, such as
 For a brief at `data/<id>/brief.md`, or `<FM_DATA_OVERRIDE>/<id>/brief.md` when that override is set, each run first removes that task's `dispatch-resolution.json`, so a decision never outlives a later run.
 Every outcome that exits 0, including off, then writes one JSON object there: `task` (the `<id>`), `status` (`clear`, `ambiguous`, `escalate`, `error`, or `off`), and `profile`.
 On `clear`, `profile` holds `harness`, `model`, and `effort`, each `null` when the chosen profile leaves it unset; otherwise `profile` is `null`.
+A chosen declared account appears on the `profile:` line only, never in this record.
 A usage or configuration error (exit 2) writes no record.
 `fm-spawn.sh` reads this record as the task's decision, as "Per-launch overrides and inherited defaults" describes.
 
@@ -3863,6 +3906,16 @@ The bound applies only when all of these hold, and the triage log names whicheve
 Any new status append starts a record over, and a turn the worker runs afterwards, seen busy or recorded by the harness's own busy-state events, gets its own alarm.
 The flag is a home-local preference and is not inherited by secondmate homes.
 
+## Control park stale alarm bound (config/control-park-stale-bound)
+
+The optional local, gitignored `config/control-park-stale-bound` presence flag opts this home into a bound on the stuck-worker alarm for a worker stopped on purpose with `bin/fm-control.sh exit`.
+`exit` always leaves a park record at `state/<id>.control-parked`; the flag only decides whether `bin/fm-watch.sh` honors it.
+It is off by default: with the file absent, the stopped worker's shell prompt produces a new pane hash on each redraw and re-alarms, exactly as before.
+With it present, while the park record stands and the endpoint reads `dead` or `missing`, the watcher absorbs that endpoint's stale sightings and its dead-agent report, including while an away posture is active, and logs each one to the triage log as parked.
+Once `FM_PAUSE_RESURFACE_SECS` has passed since the park, it surfaces once per that cadence with park wording, even when the pane never redraws, so a forgotten park still comes back.
+A live agent at the endpoint ignores the record, any relaunch drops it, and teardown removes it ([`agent-control.md`](agent-control.md)).
+The flag is a home-local preference and is not inherited by secondmate homes.
+
 ## Heartbeat progress sweep (config/progress-sweep)
 
 The optional local, gitignored `config/progress-sweep` presence flag opts this home into the watcher heartbeat's orphan sweep.
@@ -4024,7 +4077,8 @@ FM_CLASSIFY_PAUSED_VERB=paused     # leading declared-wait status verb; bin/fm-c
 FM_STALE_ESCALATE_SECS=240         # idle seconds before a provably-working stale pane escalates, unless that pane's own worker declared a wait that has not elapsed, its task is held for the captain in the backlog, or, where config/wedge-defer-worker-wait arms it, its worker's own newest line is a still-open `blocked:` or `needs-decision:` line, or, where config/wedge-defer-parked-gate arms it, that pane's crew is parked at a validation gate awaiting the supervisor's decision on it that the crew raised under that run's key and nobody has answered yet, or, where config/wedge-defer-validating arms it, that pane's crew has an attributed no-mistakes run whose step is running or fixing, any of which takes the FM_PAUSE_RESURFACE_SECS recheck below instead; stale panes whose crew is not provably working surface immediately unless admitted directly to the declared-wait cadence, while a live idle declared wait still surfaces once before that cadence bounds repeats; at that same escalation moment a recovery-grade agent-state probe (docs/architecture.md owns that dead-record contract) reports a pane whose endpoint is proven `dead` or `missing` once and stops re-escalating it while it stays that way
 FM_BUSY_TURN_MAX_SECS=3600         # maximum age without a completed turn, explicit native-harness progress, or opted-in model progress (see the stream option above; bin/fm-watch.sh owns marker selection), before the same wedge escalation used for a provably-working non-busy stale takes over; inspection-only, never an automatic interrupt or restart; a declared external wait, an attended verified captain-held transfer, an attended backlog captain hold on the crew's task, or - where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it - the worker's own still-open newest `blocked:` or `needs-decision:` line or a validation gate of the crew's own awaiting the supervisor's still-unanswered decision, or - where config/wedge-defer-validating arms it - an attributed validation run that is running or fixing, takes the FM_PAUSE_RESURFACE_SECS recheck below instead
 FM_STREAM_SILENT_MAX_SECS=         # opt-in Pi worker foreground model-stream silence threshold; off by default; see the option above and bin/fm-busy-lib.sh
-FM_PAUSE_RESURFACE_SECS=14400      # four hours between bounded rechecks of a declared external wait or verified captain-held transfer, repeated new-hash stale alarms for an ordinary crew task with an open backlog captain call, and repeated first-sight alarms from an otherwise-unclassifiable pane whose recovery-grade endpoint probe proves its agent alive and whose own status log or task worktree was written within FM_STALE_ESCALATE_SECS (without that progress evidence every new hash still surfaces immediately); a structured until time can make an external-wait recheck occur sooner but cannot extend this bound; this includes a live idle pane after its first inconclusive stale wake, a provably-working pane whose own unelapsed declared wait, backlog captain hold, or, where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it, its worker's own still-open `blocked:` or `needs-decision:` line or unanswered supervisor-owed validation gate, or, where config/wedge-defer-validating arms it, attributed validation run that is running or fixing, defers its FM_STALE_ESCALATE_SECS escalation, and a live busy pane past FM_BUSY_TURN_MAX_SECS, while the away-mode daemon uses the same setting and ages its window against the crew's own latest status line rather than pane busy state; set it in config/watch.env for durable non-Relay tuning of watchers started through bin/fm-watch-arm.sh, while the Codex checkpoint route with no config/supervision-host and the away-mode daemon start the watcher directly and use the default; a captain-held transfer or backlog captain hold is never rechecked while the away-posture record exists, while an armed validation gate awaiting the supervisor's decision keeps this recheck in either posture
+FM_PAUSE_RESURFACE_SECS=14400      # four hours between bounded rechecks of a declared external wait or verified captain-held transfer, repeated new-hash stale alarms for an ordinary crew task with an open backlog captain call, and repeated first-sight alarms from an otherwise-unclassifiable pane whose recovery-grade endpoint probe proves its agent alive and whose own status log or task worktree was written within FM_STALE_ESCALATE_SECS (without that progress evidence every new hash still surfaces immediately); a structured until time can make an external-wait recheck occur sooner, and one within FM_PAUSE_UNTIL_HORIZON_SECS suppresses every recheck before it; this includes a live idle pane after its first inconclusive stale wake, a provably-working pane whose own unelapsed declared wait, backlog captain hold, or, where config/wedge-defer-worker-wait or config/wedge-defer-parked-gate arms it, its worker's own still-open `blocked:` or `needs-decision:` line or unanswered supervisor-owed validation gate, or, where config/wedge-defer-validating arms it, attributed validation run that is running or fixing, defers its FM_STALE_ESCALATE_SECS escalation, and a live busy pane past FM_BUSY_TURN_MAX_SECS, while the away-mode daemon uses the same setting and ages its window against the crew's own latest status line rather than pane busy state; set it in config/watch.env for durable non-Relay tuning of watchers started through bin/fm-watch-arm.sh, while the Codex checkpoint route with no config/supervision-host and the away-mode daemon start the watcher directly and use the default; a captain-held transfer or backlog captain hold is never rechecked while the away-posture record exists, while an armed validation gate awaiting the supervisor's decision keeps this recheck in either posture
+FM_PAUSE_UNTIL_HORIZON_SECS=604800 # how far ahead a worker pause's declared until time is trusted to suppress its recheck entirely; a time further out keeps the FM_PAUSE_RESURFACE_SECS cadence; invalid values use 604800
 FM_PAUSE_UNDATED_MAX_SECS=86400   # seconds before an undated worker pause becomes overdue where config/pause-ceiling arms the pause ceiling; zero or invalid values use 86400; see "Pause ceiling (config/pause-ceiling)" above
 FM_SECONDMATE_WAKE_STALL_SECS=180  # minimum interval with no change of the oldest actionable foreign wake-queue row (it advances as the mate drains, and a queue reprovisioned under the same task id starts a fresh interval at whatever sequence it restarts) before an endpoint-recorded local secondmate produces one durable parent wake-loop-stall notification for that no-progress episode; a mate that is provably inside an active turn (an exact busy verdict) does not escalate until that same no-progress interval reaches FM_BUSY_TURN_MAX_SECS above; a mate whose busy class is exactly idle, whose agent is alive, and whose composer is not pending is rung once so its own home can drain, and the parent notification is withheld until that same row stays frozen for another stall interval; unknown or ring-unsafe panes keep the parent alarm; declared external-wait pause rows are excluded, and zero or invalid values use 180
 FM_SECONDMATE_LIVENESS_SECS=60   # seconds between watcher probes of each registered secondmate's recorded endpoint; bin/fm-secondmate-liveness-lib.sh owns recovery actions and refusal rules; zero or invalid values use 60

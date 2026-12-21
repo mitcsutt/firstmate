@@ -23,6 +23,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | How long a beacon stays fresh | [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) |
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
+| Why a Claude reply naming a PR or asking the captain bounced | [Dashboard ask-record bounce](#dashboard-ask-record-bounce) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
 | Antigravity's parked hook and opt-in background supervision | [Antigravity park](#antigravity-park) |
 | Known gaps | [Compatibility limits](#compatibility-limits) |
@@ -324,8 +325,11 @@ The registrations in detail:
 Claude and Codex can block a Stop directly with exit status 2 and stderr.
 Both payloads carry `stop_hook_active`.
 In the default foreground-checkpoint Codex mode, a true value lets the second stop finish after one forced continuation.
-The tracked Codex Stop hook runs this guard through `bin/fm-codex-stop-park.sh --guard`, which adds behavior only for a native park session on a home that [opts in](configuration.md#codex-native-stop-park-configcodex-stop-park): while supervision is needed it accepts a live session-bound park or an immediate queued-wake handoff, blocks the Stop and latches the session to foreground fallback when no park owner appears within the startup grace, blocks a latched session's Stop while supervision is still needed, and otherwise runs this guard.
-[The Codex protocol](supervision-protocols/codex.md) owns that mode and its failure behavior.
+The tracked Codex Stop hook runs this guard through `bin/fm-codex-stop-park.sh --guard` and adds checks for the [opt-in native park](configuration.md#codex-native-stop-park-configcodex-stop-park).
+For an eligible attended session that needs supervision, it accepts a live session-bound park or a recently confirmed wake handoff.
+If neither appears within the startup grace, the guard latches foreground fallback and requests one continuation when `stop_hook_active` is false.
+Outside away and quiet modes, the guard can also request one continuation for a session already in foreground fallback while supervision is needed or a wake remains queued, including a final result after supervision ends.
+See the [Codex protocol](supervision-protocols/codex.md) for wake handling instructions.
 
 ### Claude cooperative mode
 
@@ -465,6 +469,16 @@ After that alarm, the Stop auto-arm suppresses further exit-2 continuations unti
 The alarm cannot repeat during that failure episode, and a later unhealthy stop blocks again.
 Every suppressed continuation in the episode emits one reason line instead of an empty rewake body, stating why no operator notice repeats and whether a Stop-owned retry stays scheduled.
 A Claude failure notice describes the automatic mechanism as broken and does not direct a routine manual background arm.
+
+### Dashboard ask-record bounce
+
+In `--claude` mode only, and only when `bin/fm-dashboard.sh surface` reports `dashboard` (see [captain surface](configuration.md#captain-surface-configcaptain-surface)), the guard checks the reply before its supervision checks.
+It bounces the Stop once with exit status 2 when the payload's `last_assistant_message` (or, without that field, the transcript's last assistant text) names a GitHub `/pull/<n>` or GitLab `/merge_requests/<n>` `https://` URL or contains one of a short list of explicit ask phrases.
+The bounce tells Firstmate to file or update the dashboard record with `bin/fm-ask.sh` first, then give the reply again.
+A Bash tool call running `fm-ask.sh` `add`, `update`, `close` or `reopen` after the turn's last prompt entry in the transcript suppresses it.
+It bounces at most once per turn: a later Stop with the same `prompt_id`, or a `stop_hook_active` Stop within ten minutes of the bounce, goes through, recorded in `state/.turnend-ask-bounce`.
+Every uncertain case lets the Stop through to the supervision checks unchanged: another surface, no readable transcript, no trigger, a live foreign session-lock owner, or an unwritable bounce record.
+The phrase list is deliberately conservative, so a missed ask is preferred over nagging; `tests/fm-turnend-ask-guard.test.sh` holds the phrase table.
 
 ### Passive adapters
 
@@ -624,6 +638,8 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Typed field precedence.
 - Malformed input.
 - Exactly-one-path safety.
+
+`tests/fm-turnend-ask-guard.test.sh` covers the dashboard ask-record bounce: surface gating, PR and MR URLs, the ask phrase table, suppression by an `fm-ask.sh` record write in the same turn only, the once-per-turn bound, and the unreadable-transcript pass-through.
 
 `tests/fm-turnend-foreign-owner-arm-fix.test.sh` runs the extracted isolated executable reproduction against real auto-arm and turn-end guard scripts.
 It proves that a live foreign owner still prevents arming while repeated non-owner Stops receive a diagnostic and exit safely.

@@ -348,6 +348,95 @@ SH
   pass "host: a decision close accepted away whose turn starts attended still reaches main unchanged"
 }
 
+# The dispatch entry imports a .ts module, which a Node that cannot strip types
+# refuses with ERR_UNKNOWN_FILE_EXTENSION. The runner must find a node that can
+# load it, and report the real error when none can.
+
+make_dispatch_node() {  # <path> <mode: plain|flag-only|never>
+  local body
+  case "$2" in
+    plain) body='printf "ok:%s\n" "$(cat)"; exit 0' ;;
+    flag-only) body='case " $* " in *" --experimental-strip-types "*) printf "flag-ok:%s\n" "$(cat)"; exit 0 ;; esac
+echo "TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension \".ts\"" >&2; exit 1' ;;
+    never) body='case " $* " in *" --experimental-strip-types "*) echo "node: bad option: --experimental-strip-types" >&2; exit 9 ;; esac
+echo "TypeError [ERR_UNKNOWN_FILE_EXTENSION]: Unknown file extension \".ts\"" >&2; exit 1' ;;
+  esac
+  printf '#!/usr/bin/env bash\necho "$0" >> "${NODE_CALLS:-/dev/null}"\n%s\n' "$body" > "$1"
+  chmod +x "$1"
+}
+
+test_dispatch_runs_on_a_node_that_can_load_typescript() {
+  local d out
+  d="$TMP_ROOT/dispatch-node"
+  mkdir -p "$d/path" "$d/other" "$d/nvm"
+  # shellcheck source=bin/fm-branch-dispatch-lib.sh
+  . "$ROOT/bin/fm-branch-dispatch-lib.sh"
+
+  make_dispatch_node "$d/path/node" flag-only
+  out=$(printf 'reason\n' | PATH="$d/path:$PATH" NVM_DIR="$d/nvm" fm_branch_dispatch s.mjs "$d/err1" offer) \
+    || fail "dispatch: a node that strips types behind a flag was not used: $(cat "$d/err1")"
+  [ "$out" = 'flag-ok:reason' ] || fail "dispatch: the flag attempt did not get the stdin it was handed, got: $out"
+
+  make_dispatch_node "$d/path/node" never
+  make_dispatch_node "$d/other/node" plain
+  out=$(printf 'reason\n' | PATH="$d/path:$PATH" NVM_DIR="$d/nvm" FM_BRANCH_DISPATCH_NODE="$d/other/node" fm_branch_dispatch s.mjs "$d/err2" offer) \
+    || fail "dispatch: another capable node was not selected: $(cat "$d/err2")"
+  [ "$out" = 'ok:reason' ] || fail "dispatch: the other node did not get the stdin it was handed, got: $out"
+
+  mkdir -p "$d/nvm/versions/node/v22.2.0/bin" "$d/nvm/versions/node/v24.1.0/bin"
+  make_dispatch_node "$d/nvm/versions/node/v22.2.0/bin/node" never
+  make_dispatch_node "$d/nvm/versions/node/v24.1.0/bin/node" plain
+  if [ -x /usr/bin/node ] || [ -x /bin/node ]; then pass "dispatch: nvm case skipped, a system node is on the base PATH"; return 0; fi
+  out=$(printf 'reason\n' | PATH="$d/path:/usr/bin:/bin" NVM_DIR="$d/nvm" fm_branch_dispatch s.mjs "$d/err3" offer) \
+    || fail "dispatch: a capable nvm node was not found: $(cat "$d/err3")"
+  [ "$out" = 'ok:reason' ] || fail "dispatch: the nvm node did not run, got: $out"
+  pass "dispatch: it falls through to a node that can load the TypeScript module"
+}
+
+test_dispatch_reports_the_real_error_when_no_node_can_load_typescript() {
+  local d rc=0 why
+  d="$TMP_ROOT/dispatch-none"
+  mkdir -p "$d/path" "$d/nvm"
+  # shellcheck source=bin/fm-branch-dispatch-lib.sh
+  . "$ROOT/bin/fm-branch-dispatch-lib.sh"
+  if [ -x /usr/bin/node ] || [ -x /bin/node ]; then
+    pass "dispatch: skipped, a system node on the base PATH is a capable fallback"
+    return 0
+  fi
+  make_dispatch_node "$d/path/node" never
+  printf 'reason\n' | PATH="$d/path:/usr/bin:/bin" NVM_DIR="$d/nvm" fm_branch_dispatch s.mjs "$d/err" offer >/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || fail "dispatch: with no capable node the status must stay the last node's, got $rc"
+  why=$(fm_branch_dispatch_why "$d/err")
+  case "$why" in
+    'exit 1 '*ERR_UNKNOWN_FILE_EXTENSION*) ;;
+    *) fail "dispatch: the logged reason lost the real error: $why" ;;
+  esac
+
+  # A failure that is not about loading the module is the command's own answer.
+  printf '#!/usr/bin/env bash\necho x >> "$NODE_CALLS"\necho "mirror unreadable" >&2\nexit 3\n' > "$d/path/node"
+  rc=0
+  printf 'reason\n' | NODE_CALLS="$d/calls" PATH="$d/path:$PATH" NVM_DIR="$d/nvm" fm_branch_dispatch s.mjs "$d/err" wake-prompt >/dev/null || rc=$?
+  [ "$rc" -eq 3 ] || fail "dispatch: a command failure must keep its own status, got $rc"
+  [ "$(wc -l < "$d/calls" | tr -d ' ')" -eq 1 ] || fail "dispatch: a command failure must not be retried on other nodes"
+  pass "dispatch: no capable node reports the real error, and a command failure is not retried"
+}
+
+test_attended_pass_through_logs_the_dispatch_error() {
+  local home
+  home=$(make_home attended-dispatch-error attended)
+  printf '#!/usr/bin/env bash\necho "boom: broken node" >&2\nexit 7\n' > "$home/fakebin/node"
+  chmod +x "$home/fakebin/node"
+  start_host "$home"
+  wait_until 150 watcher_live "$home" || fail "dispatch error: the host never started a watcher cycle: $(cat "$home/host.out")"
+  append_status "$home" 'step one'
+  wait_until_deadline 60 host_exited "$home" || fail "dispatch error: the close did not reach main: $(cat "$home/state/.supervision-host.log")"
+  assert_re '	pass-through	attended	branch eligibility could not be computed: exit 7 boom: broken node	signal:' "$home/state/.supervision-host.log" \
+    "a failed eligibility computation must log the node's exit status and stderr"
+  [ "$(engine_calls "$home")" -eq 0 ] || fail "dispatch error: the engine ran without an eligibility verdict"
+  assert_grep 'demo.status' "$home/state/.wake-queue" "the wake must stay queued for main"
+  pass "host: a failed eligibility computation logs the real error and hands the close to main"
+}
+
 test_attended_close_that_turns_main_only_before_its_turn_passes_to_main() {
   local home
   home=$(make_home attended-turns-main-only attended)
@@ -928,6 +1017,9 @@ fm_test_run \
   test_off_written_while_parked_passes_the_next_attended_close_to_main \
   test_main_only_pass_through_leaves_the_successor_watcher_running \
   test_attended_close_with_unidentified_main_session_passes_to_main \
+  test_dispatch_runs_on_a_node_that_can_load_typescript \
+  test_dispatch_reports_the_real_error_when_no_node_can_load_typescript \
+  test_attended_pass_through_logs_the_dispatch_error \
   test_close_accepted_away_that_turns_attended_passes_to_main \
   test_attended_close_that_turns_main_only_before_its_turn_passes_to_main \
   test_primary_without_a_verified_mirror_runs_away_only \

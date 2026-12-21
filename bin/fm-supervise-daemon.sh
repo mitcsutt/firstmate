@@ -111,7 +111,8 @@
 #          FM_PAUSE_RESURFACE_SECS  seconds a declared wait stays declared,
 #                                   idle or busy, before it re-surfaces as a
 #                                   recheck (default 14400, four hours); an
-#                                   `until` time cannot extend this bound, and a
+#                                   `until` time within FM_PAUSE_UNTIL_HORIZON_SECS
+#                                   suppresses it until that time, and a
 #                                   captain-held transfer is never rechecked
 #                                   while an away record exists
 #          FM_ESCALATE_BATCH_SECS   buffer window for batched escalation
@@ -1588,7 +1589,8 @@ housekeeping() {  # <state>
       continue
     fi
     if until=$(status_paused_until "$last"); then
-      if [ "$now" -lt "$until" ] && [ "$age" -lt "$pause_secs" ]; then
+      if [ "$now" -lt "$until" ] \
+        && { [ "$age" -lt "$pause_secs" ] || status_paused_until_holds "$last" "$now"; }; then
         continue
       elif [ "$now" -lt "$until" ]; then
         bounded_until=1
