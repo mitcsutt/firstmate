@@ -107,6 +107,7 @@ const UI_FILES = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/order.cjs': ['order.cjs', 'text/javascript; charset=utf-8'],
   '/harbour.js': ['harbour.js', 'text/javascript; charset=utf-8'],
+  '/deck.js': ['deck.js', 'text/javascript; charset=utf-8'],
   '/fleet.js': ['fleet.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };

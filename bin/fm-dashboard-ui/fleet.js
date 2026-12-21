@@ -1,4 +1,4 @@
-// The fleet on the dashboard: the band above "Needs you" on Now (Harbour scene or List), the
+// The fleet on the dashboard: the band above "Needs you" on Now (Harbour scene, Ship, Muster or List), the
 // full-screen fleet, the strip and pop-up in the header on every tab, the details panel and the
 // needs-you announcer. It renders only the server's `fleet` block (bin/fm-dashboard.mjs owns its
 // shape). app.js calls init() once with its helpers, so the band's fold uses the same remembered
@@ -20,6 +20,8 @@
   };
   let band = null;
   let modal = null;
+  let deckBand = null;
+  let deckModal = null;
 
   const word = (s, reachable = true) => (reachable ? WORD[s] : `Last seen ${WORD[s].toLowerCase()}`);
   const ago = (iso) => {
@@ -38,6 +40,8 @@
   const filterCount = () => F.homes.size + F.states.size + (F.project ? 1 : 0) + (F.hideIdle ? 1 : 0);
   const bandOpen = () => D.foldOf('sec:fleet');
   const harbour = () => F.style === 'harbour';
+  const decky = () => F.style === 'ship' || F.style === 'muster';
+  const STYLES = ['harbour', 'ship', 'muster', 'list'];
 
   function lineParts(c) {
     if (!c.workers) return [['', 'All quiet. Nothing running.']];
@@ -85,6 +89,14 @@
     onWorker: (id) => openWorker(id),
     onHome: (id) => { if (F.homes.size === 1 && F.homes.has(id)) F.homes.clear(); else { F.homes.clear(); F.homes.add(id); } update(); },
     onMore: () => setModal(true),
+  });
+  const deckOpts = (mode) => ({
+    mode, ago, word, reduced: () => D.reduced(),
+    active: () => decky() && (mode === 'modal' ? F.modal : !F.modal && bandOpen()),
+    onWorker: (id) => openWorker(id),
+    onHome: (id) => { if (F.homes.size === 1 && F.homes.has(id)) F.homes.clear(); else { F.homes.clear(); F.homes.add(id); } update(); },
+    onMore: () => setModal(true),
+    onCaptain: () => nextNeed(),
   });
 
   /* ---------- header strip and pop-up, on every tab ---------- */
@@ -153,6 +165,7 @@
   /* ---------- key: the scene's own sprites, drawn still ---------- */
   function renderKey(box) {
     box.replaceChildren();
+    if (decky()) { window.Deck.key(box, F.style); return; }
     const items = [['working', 'Rowing: running'], ['blocked', 'Flag and flare: needs you'], ['waiting', 'Anchored, dozing: waiting on someone else'], ['done', 'Crate and green pennant: ready for review'], ['failed', 'Listing, smoke: stopped'], ['fog', 'Fog: mate not answering']];
     for (const [s, label] of items) {
       const cv = D.h('canvas', { width: 20, height: 20, 'aria-hidden': 'true' });
@@ -259,9 +272,11 @@
     document.body.style.overflow = on ? 'hidden' : '';
     if (on) {
       band.stop();
+      deckBand.stop();
       requestAnimationFrame(() => { update(); modal.setCamera(F.cam); modal.start(); $('#flClose').focus(); });
     } else {
       modal.stop();
+      deckModal.stop();
       update();
       $('#flExpand').focus({ preventScroll: true });
     }
@@ -273,6 +288,10 @@
     if (harbour()) {
       if (F.modal) modal.setData(F.fleet, sceneHomes(), F.open);
       else if (bandOpen()) band.setData(F.fleet, sceneHomes(), F.open);
+    }
+    if (decky()) {
+      if (F.modal) deckModal.setData(F.fleet, sceneHomes(), F.open, F.style);
+      else if (bandOpen()) deckBand.setData(F.fleet, sceneHomes(), F.open, F.style);
     }
     const quiet = !F.fleet.counts.workers;
     for (const id of ['#flSceneBand', '#flSceneModal']) {
@@ -298,17 +317,18 @@
     fbtn.classList.toggle('is-on', n > 0);
     fbtn.setAttribute('aria-expanded', String(F.filt));
     fbtn.hidden = !open;
-    $('#flKey').hidden = !open || !harbour();
+    $('#flKey').hidden = !open || !(harbour() || decky());
     $('#flKey').setAttribute('aria-expanded', String(F.key));
     $('#flBandSeg').hidden = !open;
-    if (!open) { band.stop(); return; }
+    if (!open) { band.stop(); deckBand.stop(); return; }
     $('#flFilters').hidden = !F.filt;
     if (F.filt) renderFilters($('#flFilters'), false);
-    $('#flKeyBox').hidden = !F.key || !harbour();
-    if (F.key && harbour()) renderKey($('#flKeyBox'));
+    $('#flKeyBox').hidden = !F.key || !(harbour() || decky());
+    if (F.key && (harbour() || decky())) renderKey($('#flKeyBox'));
     $('#flSceneBand').hidden = !harbour();
-    $('#flListBand').hidden = harbour();
-    if (!harbour()) renderList($('#flListBand'), false);
+    $('#flDeckBand').hidden = !decky();
+    $('#flListBand').hidden = F.style !== 'list';
+    if (F.style === 'list') renderList($('#flListBand'), false);
   }
   function renderModal() {
     if (!F.modal) return;
@@ -317,17 +337,18 @@
     $('#flModalStale').replaceChildren(...down.map((hm) => D.h('div', { class: 'fl-stale' }, D.ico('alert', 'ico--sm'), hm.reason || `${hm.label} is not answering.`)));
     renderFilters($('#flModalFilters'), true);
     $('#flSceneModal').hidden = !harbour();
-    $('#flListModal').hidden = harbour();
+    $('#flDeckModal').hidden = !decky();
+    $('#flListModal').hidden = F.style !== 'list';
     $('#flZoom').hidden = !harbour();
-    $('#flKeyBtn').hidden = !harbour();
+    $('#flKeyBtn').hidden = !(harbour() || decky());
     $('#flKeyBtn').setAttribute('aria-expanded', String(F.mkey));
     const key = $('#flModalKey');
-    key.hidden = !harbour() || !F.mkey;
+    key.hidden = !(harbour() || decky()) || !F.mkey;
     if (!key.hidden) {
       renderKey(key);
       key.append(D.h('button', { type: 'button', class: 'fl-key__x', 'aria-label': 'Hide the key', onclick: () => { F.mkey = false; D.store.set('fleet-key', false); update(); } }, D.ico('x', 'ico--sm')));
     }
-    if (!harbour()) renderList($('#flListModal'), true);
+    if (F.style === 'list') renderList($('#flListModal'), true);
   }
   function announce() {
     const now = new Map(F.fleet.homes.flatMap((hm) => hm.workers.map((w) => [w.id, w.state])));
@@ -346,6 +367,7 @@
     renderModal();
     pushScenes();
     if (!harbour()) { band.stop(); modal.stop(); } else if (F.modal) modal.start(); else if (bandOpen()) band.start();
+    if (!decky()) { deckBand.stop(); deckModal.stop(); } else if (F.modal) deckModal.start(); else if (bandOpen()) deckBand.start();
     renderDrawer();
     if (fleet !== undefined) announce();
   }
@@ -383,14 +405,17 @@
 
   function init(deps) {
     D = deps;
-    F.style = D.store.get('fleet-style', 'harbour') === 'list' ? 'list' : 'harbour';
+    const saved = D.store.get('fleet-style', 'harbour');
+    F.style = STYLES.includes(saved) ? saved : 'harbour';
     F.mkey = D.store.get('fleet-key', true) !== false;
     band = window.Harbour.create($('#flSceneBand canvas'), $('#flSceneBand .fl-scene__ov'), sceneOpts('band'));
     modal = window.Harbour.create($('#flSceneModal canvas'), $('#flSceneModal .fl-scene__ov'), sceneOpts('modal'));
+    deckBand = window.Deck.create($('#flDeckBand'), deckOpts('band'));
+    deckModal = window.Deck.create($('#flDeckModal'), deckOpts('modal'));
     wire();
   }
 
-  const scene = () => (F.modal ? modal : band);
+  const scene = () => (decky() ? (F.modal ? deckModal : deckBand) : F.modal ? modal : band);
   window.FmFleet = {
     init, update,
     get state() { return { style: F.style, modal: F.modal, open: F.open, pop: F.pop, homes: [...F.homes], states: [...F.states], project: F.project, camera: F.modal ? modal.camera() : F.cam, bandOpen: D ? bandOpen() : null }; },
