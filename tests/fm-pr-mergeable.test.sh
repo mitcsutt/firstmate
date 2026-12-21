@@ -37,6 +37,13 @@ case "$*" in
   *pulls/*/files*)
     if [ -f "$FM_TEST_HOME/files" ]; then cat "$FM_TEST_HOME/files"; else echo "gh: boom (HTTP 500)" >&2; exit 1; fi
     exit 0 ;;
+  *pulls/*/reviews*)
+    if [ -f "$FM_TEST_HOME/reviews" ]; then cat "$FM_TEST_HOME/reviews"; else echo "gh: boom (HTTP 500)" >&2; exit 1; fi
+    exit 0 ;;
+  *memberships/*)
+    if [ -f "$FM_TEST_HOME/members-fail" ]; then echo "gh: boom (HTTP 502)" >&2; exit 1; fi
+    if all="$*"; printf '%s\n' "${all##*orgs/}" | sed 's#/teams/#/#; s#/memberships/#/#' | grep -qixFf - "$FM_TEST_HOME/members" 2>/dev/null; then echo '{"state":"active"}'; exit 0; fi
+    echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *contents/*)
     if [ -f "$FM_TEST_HOME/codeowners" ]; then cat "$FM_TEST_HOME/codeowners"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     exit 0 ;;
@@ -333,6 +340,38 @@ test_code_owner_is_demanded_only_when_a_changed_file_is_owned() {
   pass "a code owner is demanded only when CODEOWNERS owns a changed file"
 }
 
+# approved_home <name> <codeowners> <team members file content> [members-fail]: a PR that
+# changed only .github/workflows/ci.yml, 1 of 2 approvals in (alice approved), bob requested
+approved_home() {
+  local home
+  home=$(make_home "$1")
+  printf '%s\n' '[{"type":"pull_request","parameters":{"required_approving_review_count":2,"require_code_owner_review":true}}]' > "$home/rules.json"
+  printf '%s' "$2" > "$home/codeowners"
+  printf '%s\n' '.github/workflows/ci.yml' > "$home/files"
+  printf 'alice\tAPPROVED\t2026-01-02T00:00:00Z\n' > "$home/reviews"
+  printf '%s' "$3" > "$home/members"
+  [ -z "${4:-}" ] || : > "$home/members-fail"
+  prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 1 | .requested = [{login:"bob",days:0}] | .codeowner_pending = false')"
+  printf '%s\n' "$home"
+}
+
+test_an_approval_from_an_owning_user_or_team_member_covers_the_code_owner() {
+  local home
+  home=$(approved_home co-team-member $'/.github/ @acme/platform\n' $'acme/platform/alice\n')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "an approving member of the owning team covers the code owner"
+  home=$(approved_home co-user-owner $'/.github/ @alice\n' "")
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "an approving owning user covers the code owner"
+  home=$(approved_home co-not-member $'/.github/ @acme/platform\n' $'acme/platform/carol\n')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "an approver outside the owning team does not cover it"
+  home=$(approved_home co-membership-unreadable $'/.github/ @acme/platform\n' "" fail)
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "unreadable team membership keeps today's behaviour"
+  pass "an approval from an owning user or team member covers the code owner"
+}
+
 test_a_github_failure_changes_nothing_and_reports_blindness_twice() {
   local home out
   home=$(make_home blind)
@@ -407,6 +446,7 @@ fm_test_run \
   test_a_comment_only_or_missing_codeowners_demands_no_code_owner \
   test_codeowners_with_an_owner_flags_only_until_a_code_owner_is_requested \
   test_code_owner_is_demanded_only_when_a_changed_file_is_owned \
+  test_an_approval_from_an_owning_user_or_team_member_covers_the_code_owner \
   test_a_github_failure_changes_nothing_and_reports_blindness_twice \
   test_the_check_reads_once_per_interval_and_is_off_without_its_flag \
   test_arm_binds_a_registered_check_only_with_the_flag

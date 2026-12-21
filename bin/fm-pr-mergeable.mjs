@@ -43,8 +43,11 @@
 // 24 hours in state/pr-mergeable.json; when they require code owner review, up to
 // three more reads look for the base branch's CODEOWNERS, cached with them (schema
 // fm-pr-mergeable.v1), and one read per flagged PR lists its changed files so the
-// CODEOWNERS patterns can be matched against them. If either cannot be read the
-// check falls back to whether CODEOWNERS names any owner at all. A failed read
+// CODEOWNERS patterns can be matched against them. A PR with approvals also reads
+// its reviews, and team owners read membership of each approver: an approval from
+// an owning user or team member covers that owner. If any of these cannot be read
+// the check falls back to the coarser answer (any owner named at all, or not
+// covered). A failed read
 // changes nothing; the first failure after a success prints one line naming it,
 // and a failure lasting an hour prints one more.
 //
@@ -135,19 +138,28 @@ function ownerPattern(pat) {
   return new RegExp(`^${anchored ? '' : '(?:.*/)?'}${re}${dirOnly ? '/.*' : '(?:/.*)?'}$`);
 }
 
-// True when CODEOWNERS (text) assigns an owner to at least one of `files`: the last
-// matching rule wins, and a matching rule with no owners leaves the file unowned.
-export function codeownersOwnAny(text, files) {
+// For each of `files` that CODEOWNERS owns, the owners of its last matching rule
+// (a matching rule with no owners leaves the file unowned and is left out).
+export function ownerGroups(text, files) {
   const rules = [];
   for (const line of String(text).split('\n')) {
     const tokens = line.replace(/(^|\s)#.*$/, '').trim().split(/\s+/).filter(Boolean);
-    if (tokens.length) rules.push({ re: ownerPattern(tokens[0]), owned: tokens.length > 1 });
+    if (tokens.length) rules.push({ re: ownerPattern(tokens[0]), owners: tokens.slice(1) });
   }
-  return files.some((f) => {
-    for (let i = rules.length - 1; i >= 0; i -= 1) if (rules[i].re.test(f)) return rules[i].owned;
-    return false;
-  });
+  const groups = [];
+  for (const f of files) {
+    for (let i = rules.length - 1; i >= 0; i -= 1) {
+      if (rules[i].re.test(f)) {
+        if (rules[i].owners.length) groups.push(rules[i].owners);
+        break;
+      }
+    }
+  }
+  return groups;
 }
+
+// True when CODEOWNERS (text) assigns an owner to at least one of `files`.
+export const codeownersOwnAny = (text, files) => ownerGroups(text, files).length > 0;
 
 const mergeOnlyOn = (p, head) => Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
 
@@ -232,8 +244,52 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     const r = run(ghCmd, ['api', '--paginate', `repos/${p.repo}/pulls/${p.number}/files`, '--jq', '.[].filename'], childEnv, 8);
     return r.status === 0 ? String(r.stdout).split('\n').filter(Boolean) : null;
   }
-  // Whether this PR still owes a code owner: the branch demands one and CODEOWNERS
-  // owns a changed file. Unreadable CODEOWNERS or file list keeps the coarse answer.
+  // Logins whose latest review of the PR is an approval, lowercased, or null when unreadable.
+  function approvers(p) {
+    if (Date.now() > deadline) return null;
+    const r = run(ghCmd, ['api', '--paginate', `repos/${p.repo}/pulls/${p.number}/reviews`, '--jq', '.[] | select(.user.login != null) | [.user.login, .state, .submitted_at] | @tsv'], childEnv, 8);
+    if (r.status !== 0) return null;
+    const latest = new Map();
+    for (const line of String(r.stdout).split('\n').filter(Boolean)) {
+      const [login, state, at] = line.split('\t');
+      if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(state)) continue;
+      const key = login.toLowerCase();
+      if (!latest.has(key) || latest.get(key).at <= at) latest.set(key, { state, at });
+    }
+    return [...latest].filter(([, v]) => v.state === 'APPROVED').map(([k]) => k);
+  }
+  const memberships = new Map();
+  // true / false, or null when the team's membership could not be read.
+  function inTeam(org, team, login) {
+    const key = `${org}/${team}/${login}`.toLowerCase();
+    if (memberships.has(key)) return memberships.get(key);
+    let res = null;
+    if (Date.now() <= deadline) {
+      const r = run(ghCmd, ['api', `orgs/${org}/teams/${team}/memberships/${login}`], childEnv, 8);
+      if (r.status === 0) res = true;
+      else if (/404|not found/i.test(`${r.stderr || ''}${r.stdout || ''}`)) res = false;
+    }
+    memberships.set(key, res);
+    return res;
+  }
+  // Whether an owner entry (@user, @org/team, or an email) is among the approvers.
+  function ownerApproved(owner, who) {
+    const o = owner.toLowerCase();
+    if (!o.startsWith('@')) return false;
+    const [org, team] = o.slice(1).split('/');
+    if (!team) return who.includes(org);
+    let unknown = false;
+    for (const login of who) {
+      const m = inTeam(org, team, login);
+      if (m === true) return true;
+      if (m === null) unknown = true;
+    }
+    return unknown ? null : false;
+  }
+  // Whether this PR still owes a code owner: the branch demands one, CODEOWNERS owns
+  // a changed file, and no approving owner (user or team member) covers every owned
+  // file. Unreadable CODEOWNERS, file list, reviews or team membership keeps the
+  // coarse answer.
   function ownerDemanded(p, rules) {
     if (!rules || rules.codeowner !== true) return rules;
     const text = rules.owners;
@@ -241,7 +297,13 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     if (!codeownersOwn(text)) return { ...rules, codeowner: null };
     const files = changedFiles(p);
     if (!files || !files.length) return rules;
-    return codeownersOwnAny(text, files) ? rules : { ...rules, codeowner: null };
+    const groups = ownerGroups(text, files);
+    if (!groups.length) return { ...rules, codeowner: null };
+    if (!(p.approvals?.have > 0)) return rules;
+    const who = approvers(p);
+    if (!who || !who.length) return rules;
+    const covered = groups.every((g) => g.some((o) => ownerApproved(o, who) === true));
+    return covered ? { ...rules, codeowner: null } : rules;
   }
   function rulesFor(p) {
     const key = `${p.repo}@${p.base}`;
