@@ -105,6 +105,8 @@ const UI_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/order.cjs': ['order.cjs', 'text/javascript; charset=utf-8'],
+  '/harbour.js': ['harbour.js', 'text/javascript; charset=utf-8'],
+  '/fleet.js': ['fleet.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "

@@ -569,6 +569,7 @@ function sync(snap) {
   syncWaits(snap);
   syncBacklog(snap);
   S.done = snap.done || [];
+  window.FmFleet.update(snap.fleet || null);
   S.loaded = true;
   if (first) {
     renderAll();
@@ -2734,6 +2735,10 @@ async function init() {
   if (p.get('motion')) de.dataset.motion = p.get('motion');
   S.mode = p.get('mode') === 'all' ? 'all' : 'focus';
   initFolds();
+  window.FmFleet.init({
+    h, ico, store, foldOf, setFold, reduced, setView, time,
+    showBacklog: (title) => { setView('backlog'); $('#blSearch').value = title; S.blQuery = title; renderBacklog(); },
+  });
   new ResizeObserver(() => { de.dataset.narrow = String($('#app').clientWidth <= 980); renderDock(); }).observe($('#app'));
   if (p.get('v')) setView(p.get('v'), { silent: true });
   try {

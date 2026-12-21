@@ -7,6 +7,8 @@
   <link rel="icon" id="favicon" href="data:,">
   <link rel="stylesheet" href="/style.css">
   <script src="/order.cjs" defer></script>
+  <script src="/harbour.js" defer></script>
+  <script src="/fleet.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -48,6 +50,15 @@
     <symbol id="i-none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8 12h8"/></symbol>
     <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5.5" r="2.5"/><circle cx="6" cy="18.5" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8v8M18 10.5c0 4-6 3-11 6"/></symbol>
     <symbol id="i-design" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9h17M9 9v10.5"/></symbol>
+    <symbol id="i-anchor" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><path d="M12 7v13M8 11h8M5 14a7 7 0 0 0 14 0"/></symbol>
+    <symbol id="i-sail" viewBox="0 0 24 24"><path d="M12 3v14M12 4l7 11h-7M12 6 6 15h6"/><path d="M4 18h16l-2 3H6z"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M6 21V4M6 4h11l-2.5 4L17 12H6"/></symbol>
+    <symbol id="i-ship" viewBox="0 0 24 24"><path d="M3 15h18l-3 5H6z"/><path d="M12 3v12M12 4l6 9h-6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-legend" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></symbol>
   </defs>
 </svg>
 
@@ -62,6 +73,7 @@
         <button class="nav__tab" role="tab" id="tab-done" aria-controls="view-done" data-view="done" aria-selected="false">Done <span class="count" id="c-done">0</span></button>
       </nav>
       <div class="top__r">
+        <button type="button" class="fl-strip" id="flStrip" aria-haspopup="dialog" aria-expanded="false" aria-controls="flPop" hidden></button>
         <span class="clock" id="clock"></span>
         <span class="live" id="live" data-state="live" title=""><span class="live__dot"></span><span class="live__label" id="liveLabel">Live</span></span>
         <button class="iconbtn" id="themeBtn" aria-label="Switch to light theme"><svg class="ico"><use href="#i-sun"/></svg></button>
@@ -70,11 +82,36 @@
     </div>
   </header>
 
+  <div class="fl-pop" id="flPop" role="dialog" aria-label="Fleet at a glance" hidden></div>
+
   <div class="wrap awaywrap" id="awayWrap" hidden><div class="away" id="away"></div></div>
 
   <main id="main">
 
   <section class="wrap page" id="view-now" role="tabpanel" aria-labelledby="tab-now">
+    <section class="fl-band" id="flBand" aria-labelledby="flTitle" hidden>
+      <div class="fl-band__bar">
+        <button type="button" class="so__fold" id="flFold" aria-expanded="true" aria-controls="flBody" aria-label="Fold the fleet"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-chev"/></svg></button>
+        <h2 class="fl-band__t" id="flTitle">Fleet</h2>
+        <p class="fl-band__s" id="flSub"></p>
+        <div class="grow"></div>
+        <div class="fl-seg" id="flBandSeg" role="group" aria-label="Fleet style">
+          <button type="button" data-fl-style="harbour" aria-pressed="true">Harbour</button>
+          <button type="button" data-fl-style="list" aria-pressed="false">List</button>
+        </div>
+        <button type="button" class="fl-ib" id="flFilter" aria-expanded="false" aria-controls="flFilters"></button>
+        <button type="button" class="fl-ib" id="flKey" aria-expanded="false" aria-controls="flKeyBox" title="What the pictures mean"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-legend"/></svg><span class="fl-hide-n">Key</span></button>
+        <button type="button" class="fl-ib" id="flExpand" title="Open the full fleet (F)"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-expand"/></svg><span class="fl-hide-n">Expand</span></button>
+      </div>
+      <div class="fl-band__main" id="flBody">
+        <div class="fl-filters fl-band__filters" id="flFilters" role="group" aria-label="Filter the fleet" hidden></div>
+        <div class="fl-band__body">
+          <div class="fl-key fl-band__key" id="flKeyBox" hidden></div>
+          <div class="fl-scene" id="flSceneBand"><canvas class="fl-scene__c" aria-hidden="true"></canvas><div class="fl-scene__ov" role="group" aria-label="Fleet scene: Firstmate, second mates and their workers"></div></div>
+          <div class="fl-list" id="flListBand" hidden></div>
+        </div>
+      </div>
+    </section>
     <section aria-labelledby="nowTitle" id="nowMain">
       <div class="now__h">
         <button type="button" class="so__fold" id="qFold" aria-expanded="true" aria-controls="qBody" aria-label="Fold the questions"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-chev"/></svg></button>
@@ -150,6 +187,35 @@
 </div>
 
 <div class="sr-only" role="status" aria-live="polite" id="sr"></div>
+<div class="sr-only" role="status" aria-live="polite" id="flAnnounce"></div>
+
+<div class="fl-modal" id="flModal" role="dialog" aria-modal="true" aria-labelledby="flModalTitle" hidden>
+  <div class="fl-band__bar fl-modal__bar">
+    <h2 class="fl-band__t" id="flModalTitle">The fleet</h2>
+    <p class="fl-band__s" id="flModalSub"></p>
+    <div class="grow"></div>
+    <div class="fl-seg" role="group" aria-label="Fleet style">
+      <button type="button" data-fl-style="harbour" aria-pressed="true">Harbour</button>
+      <button type="button" data-fl-style="list" aria-pressed="false">List</button>
+    </div>
+    <div class="fl-zoom" id="flZoom" role="group" aria-label="Zoom">
+      <button type="button" class="fl-ib" data-z="-1" aria-label="Zoom out"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-minus"/></svg></button>
+      <button type="button" class="fl-ib" data-z="0">Fit</button>
+      <button type="button" class="fl-ib" data-z="1" aria-label="Zoom in"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-plus"/></svg></button>
+    </div>
+    <button type="button" class="fl-ib" id="flKeyBtn" aria-controls="flModalKey"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-legend"/></svg><span class="fl-hide-n">Key</span></button>
+    <button type="button" class="fl-ib" id="flClose" aria-label="Close the full fleet (Esc)"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-x"/></svg><span class="fl-hide-n">Close</span></button>
+  </div>
+  <div class="fl-filters fl-modal__filters" id="flModalFilters" role="group" aria-label="Filter the fleet"></div>
+  <div class="fl-modal__stale" id="flModalStale"></div>
+  <div class="fl-modal__body">
+    <div class="fl-scene is-pan" id="flSceneModal"><canvas class="fl-scene__c" aria-hidden="true"></canvas><div class="fl-scene__ov" role="group" aria-label="Fleet scene: Firstmate, second mates and their workers"></div></div>
+    <div class="fl-list" id="flListModal" hidden></div>
+    <div class="fl-key fl-key--float" id="flModalKey" hidden></div>
+  </div>
+</div>
+
+<aside class="fl-drawer" id="flDrawer" role="dialog" aria-modal="false" aria-labelledby="flDrTitle" hidden></aside>
 <div class="toasts" id="toasts"></div>
 <div class="dock" id="dock" role="region" aria-label="Your last answer" hidden></div>
 

@@ -1412,7 +1412,69 @@ test_fleet_is_built_from_each_homes_published_summary() {
   pass "the fleet is built from each home's published summary"
 }
 
+page_js() {  # <function body>; runs it in the page and prints its result line
+  chrome-devtools-axi eval "(() => { $1 })()" 2>&1
+}
+
+test_page_fleet_band_folds_switches_style_and_expands() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(fleet_home fleetpage)
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-fleet-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1.5
+  out=$(page_js "return [document.querySelector('#flSub').textContent, document.querySelectorAll('#flSceneBand .hb-ship').length, document.querySelectorAll('#flSceneBand .hb-boat').length, document.querySelector('#flStrip').getAttribute('aria-label'), FmFleet.stats().running].join('|')")
+  assert_contains "$out" "1 needs you · 1 running · 2 waiting · 1 ready · 1 stopped|4|6|Fleet: 1 needs you" "the band shows every home and worker, and the strip the same summary"
+  assert_contains "$out" "|true" "the band animates"
+  page_js "document.querySelector('#flSub .fl-need').click(); return 1" >/dev/null
+  out=$(page_js "return [document.querySelector('#flDrTitle').textContent, document.querySelector('.fl-drawer__why').textContent].join('|')")
+  assert_contains "$out" "Cart totals round wrongly|Which rounding rule?" "N need you steps to the worker that needs the captain"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  out=$(page_js "return [document.querySelector('#flDrawer').hidden, document.querySelector('#flPop').hidden].join()")
+  assert_contains "$out" "true,true" "Escape closes the details panel"
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  page_js "document.querySelector('#flZoom [data-z=\"1\"]').click(); [...document.querySelectorAll('#flModalFilters .fl-chip')].find((b) => b.textContent.startsWith('Running')).click(); document.querySelector('#flSceneModal .hb-boat.s-working').click(); return 1" >/dev/null
+  out=$(page_js "const s = FmFleet.state; return [s.modal, s.open, s.states.join(), s.camera.px, document.querySelectorAll('#flSceneModal .hb-boat .lbl').length].join('|')")
+  assert_contains "$out" "true|fm-login-fix|working|" "the full fleet opens, filters and opens a worker"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  out=$(page_js "return [FmFleet.state.modal, FmFleet.state.open].join('|')")
+  assert_contains "$out" "true|" "the first Escape closes only the details panel"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  out=$(page_js "return [FmFleet.state.modal, document.activeElement.id, FmFleet.stats().running].join('|')")
+  assert_contains "$out" "false|flExpand|true" "the second closes the full fleet, focus returns to Expand and the band runs again"
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  out=$(page_js "const s = FmFleet.state; return [s.modal, s.states.join(), s.camera.px].join('|')")
+  assert_contains "$out" "true|working|" "reopening keeps the filters and the camera"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  page_js "document.querySelector('[data-fl-style=list]').click(); document.querySelector('#flFold').click(); return 1" >/dev/null
+  out=$(page_js "return [document.querySelector('#flBody').hidden, FmFleet.stats().running].join('|')")
+  assert_contains "$out" "true|false" "the band folds to its bar and its animation stops"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page reopens"; }
+  sleep 1.5
+  out=$(page_js "return [document.querySelector('#flBody').hidden, FmFleet.state.style, FmFleet.stats().running].join('|')")
+  assert_contains "$out" "true|list|false" "the fold and the List style are remembered across a reload"
+  page_js "document.querySelector('#flFold').click(); return 1" >/dev/null
+  out=$(page_js "return [document.querySelector('#flListBand').hidden, document.querySelectorAll('#flListBand .fl-lrow').length, FmFleet.stats().running].join('|')")
+  assert_contains "$out" "false|6|false" "unfolded, the List style lists every worker with no animation"
+  page_js "document.querySelector('[data-fl-style=harbour]').click(); return 1" >/dev/null
+  chrome-devtools-axi open "about:blank" >/dev/null 2>&1
+  chrome-devtools-axi open "${url}#motion=reduced" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
+  sleep 1.5
+  page_js "FmFleet.resetStats(); return 1" >/dev/null
+  sleep 1
+  out=$(page_js "const s = FmFleet.stats(); return [s.running, s.frames, document.querySelectorAll('#flSceneBand .hb-boat').length].join('|')")
+  assert_contains "$out" "false|0|6" "reduced motion draws a still scene with no animation loop"
+  out=$(page_js "document.querySelector('#flStrip').click(); return [document.querySelector('#flPop').hidden, document.querySelectorAll('#flPop li').length].join('|')")
+  assert_contains "$out" "false|6" "the header strip opens the fleet pop-up"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the fleet band folds, switches style, expands and keeps its state"
+}
+
 fm_test_run \
+  test_page_fleet_band_folds_switches_style_and_expands \
   test_fleet_is_built_from_each_homes_published_summary \
   test_signoff_press_goes_to_firstmate_per_item_and_settles \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
