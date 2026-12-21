@@ -1875,7 +1875,7 @@ test_permission_prompt_hook_wakes_with_command() {
   printf '{"tool_name":"Bash","tool_input":{"command":"R=/tmp/example; rm -rf \\"$R/out\\""}}' \
     | "$ROOT/bin/fm-busy-event.sh" prompt "$state" pp --gen "$gen"
   export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
-  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STALE_ESCALATE_SECS=999
   pid=$!
   wait_for_exit "$pid" 100 || fail "watcher did not wake on a recorded permission prompt: $(cat "$out")"
@@ -1884,9 +1884,10 @@ test_permission_prompt_hook_wakes_with_command() {
   grep -F 'a captain decision' "$out" >/dev/null || fail "the wake did not mark the prompt a captain decision: $(cat "$out")"
   grep -F 'permission prompt' "$state/.wake-queue" >/dev/null || fail "the permission-prompt wake was not queued durably"
   [ -s "$state/.permission-prompt-$(watch_window_key "$window")" ] || fail "the prompt was not recorded as surfaced"
+  ack_stopped_cycle "$state" >/dev/null || fail "could not acknowledge the permission-prompt wake"
 
   : > "$out"
-  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STALE_ESCALATE_SECS=999
   pid=$!
   wait_poll_cycle "$state" "$pid" || fail "the same prompt woke the supervisor twice: $(cat "$out")"
@@ -1906,7 +1907,7 @@ test_permission_prompt_rendered_dialog_wakes() {
     ' Do you want to proceed?' ' ❯ 1. Yes' '   2. No' > "$capture_file"
   prime_permission_prompt_window "$state" pp2 "$window" "$capture_file" >/dev/null
   export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
-  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STALE_ESCALATE_SECS=999
   pid=$!
   wait_for_exit "$pid" 100 || fail "watcher did not wake on a rendered permission dialog: $(cat "$out")"
@@ -1924,7 +1925,7 @@ test_permission_prompt_ordinary_busy_absorbed() {
   printf '%s\n' '⏺ Cleaning up' '✻ Thinking… (esc to interrupt)' > "$capture_file"
   prime_permission_prompt_window "$state" pp3 "$window" "$capture_file" >/dev/null
   export FM_FAKE_CREW_STATE='state: working · source: pane · harness busy (claude-hook)'
-  watch_bg "$state" "$fakebin" "$out" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+  watch_bg "$state" "$fakebin" "$out" env FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
     FM_STALE_ESCALATE_SECS=999
   pid=$!
   wait_poll_cycle "$state" "$pid" || fail "an ordinary busy worker woke the supervisor: $(cat "$out")"

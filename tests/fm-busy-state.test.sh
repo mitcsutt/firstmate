@@ -868,7 +868,7 @@ test_permission_prompt_hook_records_and_classifies() {
   out=$(fm_busy_permission_prompt "$state" t1 claude)
   # shellcheck disable=SC2016 # Literal $R must stay unexpanded in the fixture.
   case "$out" in
-    'hook'[0-9]*' R=/tmp/x; rm -rf "$R/out" second line') ;;
+    'hook '[0-9]*' R=/tmp/x; rm -rf "$R/out" second line') ;;
     *) fail "the prompt detail must carry the sanitized one-line command, got '$out'" ;;
   esac
   if fm_busy_is_busy tmux w1 claude t1 "$state"; then fail "a prompt-blocked worker must not read busy"; fi
