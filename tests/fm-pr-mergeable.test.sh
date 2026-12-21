@@ -33,6 +33,11 @@ SH
   cat > "$home/bin/gh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "$FM_TEST_HOME/gh-calls"
+case "$*" in
+  *contents/*)
+    if [ -f "$FM_TEST_HOME/codeowners" ]; then cat "$FM_TEST_HOME/codeowners"; else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    exit 0 ;;
+esac
 if [ -f "$FM_TEST_HOME/rules.json" ]; then cat "$FM_TEST_HOME/rules.json"; else echo "[]"; fi
 SH
   cat > "$home/bin/reviewers" <<'SH'
@@ -254,10 +259,47 @@ test_review_required_with_nobody_requested_and_no_readable_rule_is_flagged() {
   assert_contains "$(asks "$home" '.[0].title')" "needs a review and nobody is requested" "the unknown-count wording"
   home=$(make_home reviewers-codeowner)
   printf '%s\n' '[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]' > "$home/rules.json"
+  printf '%s\n' '# owners' '*.js @acme/web-team' > "$home/codeowners"
   prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 0 | .requested = [{login:"bob",days:0}]')"
   poll "$home" 0 >/dev/null || fail "poll failed"
   assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "a required code owner nobody asked"
   pass "review required with nobody requested, and a missing code owner, are flagged"
+}
+
+# codeowners <name> <file content or ->: a repo that requires code owner review, a
+# PR with a review required and a bob request but no code owner request
+codeowner_home() {
+  local home
+  home=$(make_home "$1")
+  printf '%s\n' '[{"type":"pull_request","parameters":{"required_approving_review_count":1,"require_code_owner_review":true}}]' > "$home/rules.json"
+  [ "${2:--}" = "-" ] || printf '%s' "$2" > "$home/codeowners"
+  prs_are "$home" "$(pr 12 '.review_decision = "REVIEW_REQUIRED" | .review = "pending" | .approvals.have = 0 | .requested = [{login:"bob",days:0}] | .codeowner_pending = '"${3:-false}")"
+  printf '%s\n' "$home"
+}
+
+test_a_comment_only_or_missing_codeowners_demands_no_code_owner() {
+  local home
+  home=$(codeowner_home co-comments $'# Owners go here\n\n   # indented note\n')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "a comment-only CODEOWNERS asks nothing"
+  home=$(codeowner_home co-empty "")
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "an empty CODEOWNERS asks nothing"
+  home=$(codeowner_home co-missing -)
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "a missing CODEOWNERS asks nothing"
+  pass "a comment-only, empty or missing CODEOWNERS demands no code owner"
+}
+
+test_codeowners_with_an_owner_flags_only_until_a_code_owner_is_requested() {
+  local home
+  home=$(codeowner_home co-owned $'# owners\n*.js @acme/web-team # trailing note\n')
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_contains "$(asks "$home" '.[0].title')" "no code owner is requested" "an owned path with no code owner requested"
+  home=$(codeowner_home co-requested $'*.js @acme/web-team\n' true)
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 0 "$(asks "$home" 'length')" "a requested code owner clears it"
+  pass "a CODEOWNERS with an owner flags only until a code owner is requested"
 }
 
 test_a_github_failure_changes_nothing_and_reports_blindness_twice() {
@@ -331,6 +373,8 @@ fm_test_run \
   test_a_pr_that_merged_or_stopped_being_mergeable_closes_its_question \
   test_required_reviewers_not_requested_are_flagged_once \
   test_review_required_with_nobody_requested_and_no_readable_rule_is_flagged \
+  test_a_comment_only_or_missing_codeowners_demands_no_code_owner \
+  test_codeowners_with_an_owner_flags_only_until_a_code_owner_is_requested \
   test_a_github_failure_changes_nothing_and_reports_blindness_twice \
   test_the_check_reads_once_per_interval_and_is_off_without_its_flag \
   test_arm_binds_a_registered_check_only_with_the_flag

@@ -1515,6 +1515,90 @@ test_page_fleet_band_folds_switches_style_and_expands() {
   pass "the fleet band folds, switches style, expands and keeps its state"
 }
 
+deck_home() {  # <name> <mates>; this home runs three workers, and each local mate two
+  local home now gen i mate
+  home=$(dash_home "$1")
+  now=$(date +%s)
+  gen=$(iso_ago 30)
+  jq -n --arg gen "$gen" --argjson now "$now" '{generated:$gen,valid:true,workers:[
+      {id:"fm-login-fix",kind:"ship",project:"acme/web",title:"Fix the login redirect loop",state:"working",detail:"",since:($now-600),last_event_at:($now-60)},
+      {id:"fm-cart",kind:"scout",project:"acme/web",title:"Cart totals round wrongly",state:"working",detail:"",question:"Which rounding rule?",since:($now-900),last_event_at:($now-30)},
+      {id:"fm-docs",kind:"ship",project:"acme/docs",title:"Audit setup docs",state:"paused",detail:"Waiting on CI",since:($now-300)}]}' > "$home/state/home-summary.json"
+  printf '# Secondmates\n' > "$home/data/secondmates.md"
+  for ((i = 0; i < $2; i++)); do
+    mate="$TMP_ROOT/$1-mate-$i"
+    mkdir -p "$mate/state"
+    printf -- '- mate-%s - crew %s (home: %s; scope: acme/web part %s; projects: acme/web; added 2026-01-02)\n' "$i" "$i" "$mate" "$i" >> "$home/data/secondmates.md"
+    jq -n --arg gen "$gen" --arg m "mate-$i" '{generated:$gen,valid:true,workers:[
+        {id:"\($m)-a",kind:"ship",project:"acme/web",title:"Search tweak \($m)",state:"working",detail:""},
+        {id:"\($m)-b",kind:"ship",project:"acme/web",title:"Footer audit \($m)",state:"done",detail:""}]}' > "$mate/state/home-summary.json"
+  done
+  printf '%s\n' "$home"
+}
+
+deck_open() {  # <home> <style>; opens the page, picks the style and prints the URL
+  local url
+  url=$(start "$1") || fail "start: $url"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1.5
+  page_js "document.querySelector('#flBand [data-fl-style=$2]').click(); return 1" >/dev/null
+  sleep 0.3
+  printf '%s\n' "$url"
+}
+
+test_page_ship_and_muster_put_the_fleet_on_one_ship() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-deck-$$"
+  home=$(deck_home deck-ten 10)
+  url=$(deck_open "$home" ship)
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const masts = [...b.querySelectorAll('.dk-col')].filter((c) => !c.matches('.dk-bow, .dk-stern, .dk-cap')); return [document.querySelector('#flSceneBand').hidden, b.hidden, masts.length, b.querySelectorAll('[data-home]').length, b.querySelectorAll('[data-k=captain]').length, FmFleet.stats().style, FmFleet.stats().running].join('|')")
+  assert_contains "$out" "true|false|10|11|1|ship|true" "Ship shows a mast per second mate, every mate, the captain, and animates"
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const shown = b.querySelectorAll('.dk-ch[data-id]').length; const crated = [...b.querySelectorAll('.dk-crates')].reduce((n, c) => n + Number(c.textContent.slice(1)), 0); return [shown + crated, b.querySelector('[data-k=captain]').getAttribute('aria-label')].join('|')")
+  assert_contains "$out" "23|Captain (you): 1 waiting on you" "every worker is on deck or counted in a crate, and the captain counts what needs them"
+  page_js "document.querySelector('#flDeckBand [data-id=fm-cart]').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return [FmFleet.state.open, document.querySelector('#flDrTitle').textContent].join('|')")" "fm-cart|Cart totals round wrongly" "clicking a crew member opens their details"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  out=$(page_js "const a = Deck.placeLooks(['mate-b', 'mate-a', 'mate-c']); const b = Deck.placeLooks(['mate-c', 'mate-a', 'mate-b']); return ['mate-a', 'mate-b', 'mate-c'].every((n) => a.get(n).coat === b.get(n).coat) && Deck.baseLook('alice').hue === Deck.baseLook('alice').hue")
+  assert_contains "$out" "true" "a mate's colour comes from the set of names alone"
+  out=$(page_js "const names = Array.from({ length: 400 }, (_, i) => 'mate-' + i); let pair = null; for (let i = 0; i < names.length && !pair; i++) for (let j = i + 1; j < names.length && !pair; j++) if (Deck.hueDist(Deck.baseLook(names[i]).hue, Deck.baseLook(names[j]).hue) < 6) pair = [names[i], names[j]]; const L = Deck.placeLooks(pair); return [pair.length, Deck.hueDist(L.get(pair[0]).hue, L.get(pair[1]).hue) >= 6, L.get(pair[0]).shifted + L.get(pair[1]).shifted > 0].join('|')")
+  assert_contains "$out" "2|true|true" "two names whose hues land together are turned apart"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return FmFleet.state.style")" "ship" "the Ship style is remembered across a reload"
+  page_js "document.querySelector('#flBand [data-fl-style=muster]').click(); return 1" >/dev/null
+  out=$(page_js "return [document.querySelectorAll('#flDeckBand .dk-card').length, document.querySelectorAll('#flDeckBand .dk-rig').length, FmFleet.stats().style].join('|')")
+  assert_contains "$out" "12|0|muster" "Muster shows the captain's card and a card per mate"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return [FmFleet.state.style, document.querySelectorAll('#flDeckBand .dk-card').length].join('|')")" "muster|12" "Muster is remembered across a reload"
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  out=$(page_js "return [FmFleet.state.modal, document.querySelector('#flDeckModal').hidden, document.querySelectorAll('#flDeckModal .dk-card').length, document.querySelector('#flZoom').hidden].join('|')")
+  assert_contains "$out" "true|false|12|true" "the full fleet shows Muster too, with no zoom"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+
+  home=$(deck_home deck-none 0)
+  url=$(deck_open "$home" ship)
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const crew = b.querySelector('.dk-rig[data-name=\"Firstmate\\'s crew\"]')?.closest('.dk-col'); return [b.querySelectorAll('.dk-col').length, crew ? crew.querySelectorAll('[data-id]').length : -1, b.querySelector('.dk-stern').querySelectorAll('[data-id]').length, b.querySelectorAll('.dk-stern [data-home=main]').length].join('|')")
+  assert_contains "$out" "4|3|0|1" "with no second mates Firstmate's crew work the main deck and Firstmate stands alone on the quarterdeck"
+
+  home=$(deck_home deck-one 1)
+  url=$(deck_open "$home" ship)
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); return [b.querySelectorAll('.dk-col').length, b.querySelectorAll('.dk-stern [data-id]').length, b.querySelectorAll('[data-home=mate-0]').length, b.querySelectorAll('.dk-hold .dk-ch[data-id=fm-docs]').length].join('|')")
+  assert_contains "$out" "4|3|1|1" "with one second mate Firstmate keeps its own crew aft, and waiting crew sleep below"
+
+  chrome-devtools-axi open "about:blank" >/dev/null 2>&1
+  chrome-devtools-axi open "${url}#motion=reduced" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
+  sleep 1.5
+  page_js "FmFleet.resetStats(); return 1" >/dev/null
+  sleep 1
+  out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); return [s.style, s.running, s.frames, b.querySelectorAll('.is-live').length, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, b.querySelectorAll('[data-id]').length].join('|')")
+  assert_contains "$out" "ship|false|0|0|0|5" "reduced motion draws every character still with no animation"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "Ship and Muster put the fleet on one ship, keep the style and draw still for reduced motion"
+}
+
 add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 sign-off, Q5 wait, Q6 legacy record with no kind
   ask "$1" add --kind question --title "Keep the export on?" --option Yes >/dev/null &&
     ask "$1" add --kind review --title "Re-review acme/web 6079" --key web-6079 --requested-by Bob --requested-at 2026-12-01T09:00:00Z \
@@ -1581,6 +1665,7 @@ test_page_shows_your_queue_with_reviews_first_and_urgent_marked() {
 
 fm_test_run \
   test_page_fleet_band_folds_switches_style_and_expands \
+  test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_fleet_is_built_from_each_homes_published_summary \
   test_reviews_have_their_own_order_count_and_press_wording \
   test_page_shows_your_queue_with_reviews_first_and_urgent_marked \

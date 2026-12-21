@@ -33,13 +33,14 @@
 //
 // REVIEWERS. A non-draft PR that is not approved and has too few approvals plus
 // pending human requests (the required count comes from the branch rules or the
-// branch protection the viewer can read), no code owner requested where one is
-// required, or nobody requested at all where review is required, gets one
+// branch protection the viewer can read), no code owner requested where the
+// branch demands one and CODEOWNERS assigns owners, or nobody requested at all where review is required, gets one
 // question ask, filed once until the condition clears.
 //
 // READS AND COST. One fm-prs.sh read per run, at most every FM_PR_MERGEABLE_INTERVAL
 // seconds (900). Branch rules are one REST read per distinct repo and base, cached
-// 24 hours in state/pr-mergeable.json (schema fm-pr-mergeable.v1). A failed read
+// 24 hours in state/pr-mergeable.json; when they require code owner review, up to
+// three more reads look for the base branch's CODEOWNERS, cached with them (schema fm-pr-mergeable.v1). A failed read
 // changes nothing; the first failure after a success prints one line naming it,
 // and a failure lasting an hour prints one more.
 //
@@ -101,6 +102,14 @@ export function reviewerFlag(p, rules) {
     return `${ref(p)} needs a review and nobody is requested.`;
   }
   return null;
+}
+
+// True when a CODEOWNERS text has at least one rule naming an owner.
+export function codeownersOwn(text) {
+  return String(text).split('\n').some((line) => {
+    const rule = line.replace(/(^|\s)#.*$/, '').trim();
+    return rule.split(/\s+/).length >= 2;
+  });
 }
 
 const mergeOnlyOn = (p, head) => Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
@@ -170,6 +179,17 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
 
   const ghCmd = env.FM_PR_MERGEABLE_GH || 'gh';
   const deadline = Date.now() + 15000;
+  // Whether the base branch's CODEOWNERS assigns any owner: true, false (file absent
+  // or only comments and blank lines, so GitHub requires no code owner review), or
+  // null when it could not be read. The first of .github/, the root and docs/ wins.
+  function codeownersHaveRules(p) {
+    for (const where of ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS']) {
+      const r = run(ghCmd, ['api', '-H', 'Accept: application/vnd.github.raw', `repos/${p.repo}/contents/${where}?ref=${encodeURIComponent(p.base)}`], childEnv, 8);
+      if (r.status === 0) return codeownersOwn(r.stdout);
+      if (!/404|not found/i.test(`${r.stderr || ''}${r.stdout || ''}`)) return null;
+    }
+    return false;
+  }
   function rulesFor(p) {
     const key = `${p.repo}@${p.base}`;
     const hit = st.rules[key];
@@ -187,7 +207,7 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     const counts = prRules.map((x) => x.required_approving_review_count).filter((n) => Number.isInteger(n));
     const data = {
       required: counts.length ? Math.max(...counts) : null,
-      codeowner: prRules.some((x) => x.require_code_owner_review === true) ? true : null,
+      codeowner: prRules.some((x) => x.require_code_owner_review === true) && codeownersHaveRules(p) !== false ? true : null,
     };
     st.rules[key] = { at: now, data };
     return data;
