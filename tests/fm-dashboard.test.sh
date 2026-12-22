@@ -1950,8 +1950,10 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   assert_contains "$out" "1|own,mizzen|climb,nest|hold|quarter" "with no second mates Firstmate's crew work their own mast on the main deck (one up the shrouds, one in the crow's nest needing the captain) and Firstmate stands alone on the quarterdeck"
 
   home=$(deck_home deck-one 1)
-  jq --arg gen "$(iso_ago 1800)" '.generated = $gen' "$TMP_ROOT/deck-one-mate-0/state/home-summary.json" > "$TMP_ROOT/deck-one-mate-0/state/next.json" &&
-    mv "$TMP_ROOT/deck-one-mate-0/state/next.json" "$TMP_ROOT/deck-one-mate-0/state/home-summary.json" || fail "age mate-0's summary"
+  if ! jq --arg gen "$(iso_ago 1800)" '.generated = $gen' "$TMP_ROOT/deck-one-mate-0/state/home-summary.json" > "$TMP_ROOT/deck-one-mate-0/state/next.json" ||
+    ! mv "$TMP_ROOT/deck-one-mate-0/state/next.json" "$TMP_ROOT/deck-one-mate-0/state/home-summary.json"; then
+    fail "age mate-0's summary"
+  fi
   url=$(deck_open "$home" ship)
   out=$(page_js "const b = document.querySelector('#flDeckBand'); const labels = [...b.querySelectorAll('.dk-hit')].map((x) => x.getAttribute('aria-label')); return [labels.length > 6, labels.filter((l) => !l || /undefined|NaN/.test(l)).length, b.querySelector('[data-home=mate-0]').getAttribute('aria-label').includes('not answering'), b.querySelector('[data-id=mate-0-a]').getAttribute('aria-label')].join('|')")
   assert_contains "$out" "true|0|true|Search tweak mate-0: Last seen running (mate-0, acme/web)" "every character has a spoken label, and a mate not answering says so for itself and its crew"
@@ -1978,6 +1980,8 @@ test_ship_layout_holds_together_for_every_fleet() {
   assert_contains "$out" "1280|0|" "every part of the ship is attached and every character stands on its deck, for 160 fleets in both views"
   out=$(page_js "const L = Deck.layout([{ id: 'main', kind: 'main', label: 'Firstmate', reachable: true, workers: [] }, ...['mate-a', 'mate-b', 'mate-c'].map((id) => ({ id, kind: 'secondmate', label: id, reachable: true, workers: [] }))], { mode: 'band' }); const ward = L.chars.filter((c) => c.zone === 'wardroom'); return [L.masts.length, ward.length, ward.every((c) => c.sprite === 'berth' && c.x > L.poopX && c.x + c.w < L.sternX), L.chars.filter((c) => c.zone === 'hold').length].join('|')")
   assert_contains "$out" "0|3|true|0" "mates with no crew sleep in their own hammocks in the wardroom under the poop deck, apart from the crew's hold"
+  out=$(chrome-devtools-axi eval "(async () => { const errs = []; const on = (e) => errs.push(e.message); addEventListener('error', on); const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:260px'; document.body.append(host); const d = Deck.create(host, { mode: 'band', ago: () => '1m', word: (w) => w, reduced: () => false, active: () => true, onWorker() {}, onHome() {}, onMore() {}, onCaptain() {} }); const homes = [{ id: 'main', kind: 'main', label: 'Firstmate', reachable: true, workers: [{ id: 'w1', title: 't', state: 'working' }] }, ...['mate-a', 'mate-b', 'mate-c', 'mate-d', 'mate-e', 'mate-f'].map((id) => ({ id, kind: 'secondmate', label: id, reachable: true, workers: [] }))]; d.setData({ homes }, homes, null, 'ship'); await new Promise((r) => setTimeout(r, 500)); const g = d.geometry(); removeEventListener('error', on); host.remove(); return [g.zones['more:wardroom'], g.resting, g.problems.length, errs.length, errs[0] || ''].join('|'); })()" 2>&1)
+  assert_contains "$out" "wardroom|6|0|0|" "more resting mates than the band has hammocks share a crate in the wardroom, and the scene draws them without error"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "the Ship's layout holds together for every fleet"
 }
@@ -1987,8 +1991,8 @@ deck_mate() {  # <mate home> <workers JSON array>; republishes that mate's summa
     mv "$1/state/next.json" "$1/state/home-summary.json"
 }
 
-deck_watch() {  # starts recording which masts are raised and struck on the band
-  page_js "clearInterval(window.__deckT); window.__deck = { raised: [], struck: [] }; window.__deckT = setInterval(() => { const g = FmFleet.geometry(); if (!g) return; for (const id of g.raising) if (!__deck.raised.includes(id)) __deck.raised.push(id); for (const id of g.striking) if (!__deck.struck.includes(id)) __deck.struck.push(id); }, 30); return 1" >/dev/null
+deck_watch() {  # starts recording, every 30 ms, which masts are raised and struck on the band, anything out of place, who walks and how long departed crew fade
+  page_js "clearInterval(window.__deckT); window.__deck = { raised: [], struck: [], bad: [], walked: 0, fadeFrom: 0, fadeTo: 0 }; window.__deckT = setInterval(() => { const g = FmFleet.geometry(); if (!g) return; for (const id of g.raising) if (!__deck.raised.includes(id)) __deck.raised.push(id); for (const id of g.striking) if (!__deck.struck.includes(id)) __deck.struck.push(id); for (const p of g.problems) if (!__deck.bad.includes(p)) __deck.bad.push(p); for (const w of g.walkers) if (w.stray && !__deck.bad.includes(w.key + ' off the decks')) __deck.bad.push(w.key + ' off the decks'); if (g.strays && !__deck.bad.includes('strays')) __deck.bad.push('strays'); __deck.walked = Math.max(__deck.walked, g.walkers.length); if (g.fading) { __deck.fadeFrom = __deck.fadeFrom || performance.now(); __deck.fadeTo = performance.now(); } }, 30); return 1" >/dev/null
 }
 
 deck_settled() {  # <mast count>; true once the band has that many masts and none is moving
@@ -2027,14 +2031,25 @@ test_page_ship_sails_sky_and_size_follow_the_fleet() {
 
   deck_watch
   deck_mate "$TMP_ROOT/deck-sails-mate-1" '[{"id":"m1-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""}]' || fail "wake mate-1"
+  sleep 0.4
+  page_js "document.querySelector('#flDeckBand').style.width = '700px'; setTimeout(() => { document.querySelector('#flDeckBand').style.width = ''; }, 500); return 1" >/dev/null
   wait_for deck_settled 3 || fail "a waking mate gets a mast: $(deck_geo "JSON.stringify(g)")"
-  out=$(deck_geo "[__deck.raised.join(), __deck.struck.join(), g.resting, g.zones['home:mate-1']].join('|')")
-  assert_contains "$out" "mate-1||0|deck" "a mate whose crew start leaves the wardroom and its mast is raised"
+  out=$(deck_geo "[__deck.raised.join(), __deck.struck.join(), g.resting, g.zones['home:mate-1'], __deck.walked > 0, __deck.bad.join()].join('|')")
+  assert_contains "$out" "mate-1||0|deck|true|" "a mate whose crew start climbs out of the wardroom over the decks and ladders and its mast is raised whole, even when the band is resized meanwhile"
   deck_watch
   deck_mate "$TMP_ROOT/deck-sails-mate-0" '[]' || fail "rest mate-0"
   wait_for deck_settled 2 || fail "a mate whose crew finish loses its mast"
-  out=$(deck_geo "[__deck.raised.join(), __deck.struck.join(), g.zones['home:mate-0']].join('|')")
-  assert_contains "$out" "|mate-0|wardroom" "a mate whose crew all finish has its mast struck and goes below to the wardroom"
+  out=$(deck_geo "[__deck.raised.join(), __deck.struck.join(), g.zones['home:mate-0'], __deck.walked > 0, __deck.fadeTo - __deck.fadeFrom >= 300, g.fading, __deck.bad.join()].join('|')")
+  assert_contains "$out" "|mate-0|wardroom|true|true|0|" "a mate whose crew all finish has its mast struck whole, its crew fade out over a moment rather than vanish, and it walks below to the wardroom"
+
+  chrome-devtools-axi resize 1280 720 >/dev/null 2>&1
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  page_js "if (document.querySelector('#flModalKey').hidden) document.querySelector('#flKeyBtn').click(); return 1" >/dev/null
+  sleep 0.8
+  out=$(page_js "const key = document.querySelector('#flModalKey'); const cv = document.querySelector('#flDeckModal canvas.dk-cv'); const g = FmFleet.geometry(); const top = cv.getBoundingClientRect().top + (g.wl + g.top) * g.css; return [key.hidden, top >= key.getBoundingClientRect().bottom, g.problems.length].join('|')")
+  assert_contains "$out" "false|true|0" "with the key open the full fleet frames the whole ship below it"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
 
   chrome-devtools-axi open "about:blank" >/dev/null 2>&1
   chrome-devtools-axi open "${url}#motion=reduced&tod=dusk" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }

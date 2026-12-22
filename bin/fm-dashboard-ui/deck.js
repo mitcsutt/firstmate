@@ -30,6 +30,9 @@
   // walking between the wardroom and the deck.
   const FX_MS = 1800;
   const MAST_MS = 900;
+  const GHOST_MS = 600;
+  // A mate walks the decks at WALK and climbs ladders at CLIMB art pixels a second.
+  const WALK = 70; const CLIMB = 40;
 
   /* ---------- the sky follows the browser's local time ---------- */
   const PHASES = [[5.5, 'night'], [7.5, 'dawn'], [17.5, 'day'], [20, 'dusk'], [24, 'night']];
@@ -108,21 +111,38 @@
   const pen = (ctx) => (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x + 1, y + 1, w, h); };
 
   // Mates and the captain, on a 20 x 22 grid. pose: ease (no crew), direct (crew running), signal
-  // (a crew member needs the captain). fr picks the frame; blink shuts the eyes.
+  // (a crew member needs the captain), walk and climb (between the wardroom and the deck). fr picks
+  // the frame; blink shuts the eyes.
   function drawMate(ctx, L, pose, fr, blink) {
     const r = pen(ctx);
-    r(7, 16, 3, 4, L.pants); r(10, 16, 3, L.peg ? 3 : 4, L.pants); r(9, 16, 1, 1, '#00000033');
-    r(7, 20, 3, 2, BOOT); if (L.peg) r(11, 19, 1, 3, WOODC); else r(10, 20, 3, 2, BOOT);
+    const up = fr % 2;
+    if (pose === 'walk' && !up) {
+      r(7, 16, 3, 2, L.pants); r(6, 18, 3, 2, L.pants); r(5, 20, 3, 2, BOOT);
+      r(10, 16, 3, 2, L.pants); if (L.peg) { r(11, 18, 2, 1, L.pants); r(13, 19, 1, 3, WOODC); } else { r(11, 18, 3, 2, L.pants); r(12, 20, 3, 2, BOOT); }
+    } else if (pose === 'climb') {
+      r(7, 16, 3, up ? 2 : 4, L.pants); r(7, up ? 18 : 20, 3, 2, BOOT);
+      r(10, 16, 3, up ? 3 : 1, L.pants); if (L.peg) r(11, up ? 19 : 17, 1, 3, WOODC); else r(10, up ? 19 : 17, 3, 2, BOOT);
+    } else {
+      r(7, 16, 3, 4, L.pants); r(10, 16, 3, L.peg ? 3 : 4, L.pants);
+      r(7, 20, 3, 2, BOOT); if (L.peg) r(11, 19, 1, 3, WOODC); else r(10, 20, 3, 2, BOOT);
+    }
+    r(9, 16, 1, 1, '#00000033');
     r(6, 9, 8, 7, L.coat); r(12, 9, 2, 7, L.shade); r(9, 9, 2, 6, '#efe8d8'); r(9, 10, 1, 1, '#d8cdb5'); r(10, 12, 1, 1, '#d8cdb5');
     r(5, 14, 1, 4, L.coat); r(14, 14, 1, 4, L.shade); r(6, 9, 1, 6, L.light + '55');
     r(6, 15, 8, 1, '#3a2a1c'); r(9, 15, 2, 1, GOLD);
     if (L.epaulette) { r(5, 9, 2, 1, GOLD); r(13, 9, 2, 1, GOLD); r(8, 11, 1, 1, GOLD); r(8, 13, 1, 1, GOLD); }
     if (pose === 'signal') { const f = fr % 2; r(5, 7, 2, 3, L.coat); r(4, 5, 2, 2, L.coat); r(4, 4, 2, 1, L.skinC); r(3, 0, 1, 13, '#6b4a2b'); r(0, f, 3, 1, ST.blocked); r(0, 1 + f, 3, 1, ST.blocked); r(1, 2 + f, 2, 1, '#d9483c'); }
+    else if (pose === 'climb' && !up) { r(4, 5, 2, 6, L.coat); r(4, 4, 2, 1, L.skinC); }
+    else if (pose === 'walk' && !up) { r(4, 10, 2, 4, L.coat); r(3, 13, 2, 1, L.coat); r(3, 14, 2, 1, L.skinC); }
     else { r(4, 10, 2, 5, L.coat); r(4, 15, 2, 1, L.skinC); }
     const hook = L.extra === 2;
     if (pose === 'direct') {
       if (!(fr % 2)) { r(14, 10, 4, 2, L.shade); if (hook) r(18, 10, 1, 1, STEEL); else r(18, 10, 1, 2, L.skinC); }
       else { r(14, 9, 2, 2, L.shade); r(16, 7, 2, 2, L.shade); if (hook) r(18, 6, 1, 1, STEEL); else r(18, 6, 1, 2, L.skinC); }
+    } else if (pose === 'climb' && up) {
+      r(14, 5, 2, 6, L.shade); if (hook) r(14, 3, 1, 2, STEEL); else r(14, 4, 2, 1, L.skinC);
+    } else if (pose === 'walk' && !up) {
+      r(14, 10, 2, 4, L.shade); r(15, 13, 2, 1, L.shade); if (hook) r(16, 14, 1, 2, STEEL); else r(15, 14, 2, 1, L.skinC);
     } else {
       r(14, 10, 2, 5, L.shade);
       if (hook) { r(15, 15, 1, 2, STEEL); r(14, 17, 1, 1, STEEL); } else r(14, 15, 2, 1, L.skinC);
@@ -384,8 +404,8 @@
   // that line (a sprite's outline row overlaps the plank's top edge, as boots on planks).
   const SPR = { crew: [15, 18], mate: [22, 24], berth: [22, 13], crate: [13, 12] };
   const DIMS = {
-    band: { deck: -22, qd: 7, pd: 14, rise: 5, mast: 56, miz: 40, staff: 24, nest: 20, yards: [[24, 32, 15]], mizYard: [17, 24, 12], nestCap: 1, climbCap: 1, deckCap: 3, fmCap: 2, holdCap: 3, minCol: 48, minQW: 50, minPW: 56, bow: 24, sprit: 16, spread: 9, below: 7, berthRows: 2 },
-    modal: { deck: -26, qd: 9, pd: 18, rise: 7, mast: 82, miz: 58, staff: 32, nest: 20, yards: [[24, 32, 15], [44, 40, 15]], mizYard: [22, 28, 15], nestCap: 2, climbCap: 2, deckCap: 6, fmCap: 4, holdCap: 4, minCol: 56, minQW: 58, minPW: 62, bow: 30, sprit: 20, spread: 12, below: 10, berthRows: 2 },
+    band: { deck: -22, qd: 7, pd: 14, rise: 5, mast: 56, miz: 40, staff: 24, nest: 20, yards: [[24, 32, 15]], mizYard: [17, 24, 12], nestCap: 1, climbCap: 1, deckCap: 3, fmCap: 2, holdCap: 3, minCol: 48, minQW: 50, minPW: 56, bow: 24, sprit: 16, spread: 9, below: 7, berthRows: 1, berthCap: 3 },
+    modal: { deck: -26, qd: 9, pd: 18, rise: 7, mast: 82, miz: 58, staff: 32, nest: 20, yards: [[24, 32, 15], [44, 40, 15]], mizYard: [22, 28, 15], nestCap: 2, climbCap: 2, deckCap: 6, fmCap: 4, holdCap: 4, minCol: 56, minQW: 58, minPW: 62, bow: 30, sprit: 20, spread: 12, below: 10, berthRows: 2, berthCap: 4 },
   };
   const FLOOR = -4;
   const SIDE = 6;
@@ -445,17 +465,21 @@
       const natural = Math.max(D.minCol, 30 + (deckShown.length + (hidden.length ? 1 : 0)) * 13 + 4, 6 + holdShown.length * 15);
       const w = Math.round(natural * g);
       const mx = x0 + Math.round(26 * g);
+      // While a mast is raised or struck its whole rig scales with it, so every part stays above the deck.
       const truck = L.deck - Math.round(D.mast * g);
-      const nestY = truck + D.nest;
+      const nestY = truck + Math.round(D.nest * g);
+      const even = (v) => 2 * Math.max(1, Math.round((v * g) / 2));
+      const nestW = (v) => Math.max(1, Math.round(v * g));
       const lv = live(workers);
       const m = {
         id, home: hm.id, hm, look, kind, label: kind === 'own' ? "Firstmate's crew" : hm.label, x: mx, x0, x1: x0 + w, w, g, deck: L.deck, foot: FLOOR, truck,
         sail: g < 1 ? 'furl' : sailState(lv), alarm: z.nest.some((w2) => !w2.dim), down: !hm.reachable, nestY,
         flag: { x: mx + 2, y: truck, w: 9, h: 5 },
-        yards: D.yards.map(([off, yw, sh]) => ({ y: truck + off, w: yw, h: sh })),
-        nest: { y: nestY, x0: mx - 6 - (z.nest.length > 1 ? 6 : 0), x1: mx + 8 + (z.nest.length > 1 ? 6 : 0) },
-        shrouds: [-1, 1].map((sd) => ({ sd, top: [sd < 0 ? mx - 1 : mx + 2, nestY + 1], foot: [sd < 0 ? mx - D.spread : mx + 1 + D.spread, L.deck] })),
+        yards: D.yards.map(([off, yw, sh]) => ({ y: truck + Math.round(off * g), w: even(yw), h: Math.round(sh * g) })),
+        nest: { y: nestY, x0: mx - nestW(6 + (z.nest.length > 1 ? 6 : 0)), x1: mx + nestW(8 + (z.nest.length > 1 ? 6 : 0)) },
+        shrouds: [-1, 1].map((sd) => ({ sd, top: [sd < 0 ? mx - 1 : mx + 2, nestY + 1], foot: [sd < 0 ? mx - Math.round(D.spread * g) : mx + 1 + Math.round(D.spread * g), L.deck] })),
       };
+      if (!hm.reachable) m.fog = { x0: x0 - 3, x1: x0 + w + 3, y0: truck - 3, y1: L.deck - SPR.mate[1] - 3 };
       L.masts.push(m);
       if (g < 1) return m;
       if (kind !== 'own') L.chars.push(mateChar(hm, look, x0 + 3, L.deck, 'deck', m));
@@ -533,37 +557,45 @@
     // The poop deck: the captain alone, a level above everyone, by the wheel and the bell, under their
     // own ensign. Under it the wardroom, where second mates with no crew sleep in their own hammocks.
     const px = qx + QW; L.poopX = px;
-    const perRow = Math.max(2, Math.min(4, Math.ceil(resting.length / D.berthRows)));
-    const PW = Math.max(D.minPW, 8 + perRow * 21 + 4);
+    const perRow = Math.max(2, Math.min(D.berthCap, Math.ceil(resting.length / D.berthRows)));
+    const PW = Math.max(D.minPW, 20 + perRow * 24);
     const sx = px + PW; L.sternX = sx;
     const wheelX = px + 8;
-    L.wheel = { x: wheelX, hub: [wheelX, L.pd - 9], r: 5, post: { x: wheelX, top: L.pd - 8, foot: L.pd - 5 }, binnacle: { x0: wheelX - 2, x1: wheelX + 2, top: L.pd - 5, foot: L.pd } };
+    L.wheel = { x: wheelX, hub: [wheelX, L.pd - 14], r: 5, post: { x: wheelX, top: L.pd - 13, foot: L.pd - 6 }, binnacle: { x0: wheelX - 2, x1: wheelX + 2, top: L.pd - 6, foot: L.pd } };
     L.chars.push({ key: 'captain', kind: 'captain', sprite: 'mate', look: CAPTAIN, pose: 'ease', x: px + 15, y: L.pd - SPR.mate[1] + 1, w: SPR.mate[0], h: SPR.mate[1], line: L.pd, zone: 'poop' });
     L.bell = { x: px + 42, post: { x: px + 45, top: L.pd - 13, foot: L.pd }, y: L.pd - 12 };
     const staffX = sx - 4;
     L.staff = { x: staffX, top: L.pd - D.staff, foot: L.pd + 3, deck: L.pd };
     L.ensign = { x: staffX + 1, y: L.pd - D.staff, w: 11, h: 7 };
     L.lantern = { x: sx - 1, y: L.pd - 7, bracket: L.pd - 3 };
-    const wr = { x0: px + 3, x1: sx - 4, y0: L.pd + 3, y1: FLOOR, perRow, lamp: [px + 3 + Math.floor((sx - 7 - px) / 2), L.pd + 5] };
+    // The wardroom: a lamp and a sea chest forward, hammocks in columns slung from the deckhead (and, in
+    // a second row, from a batten below the first), and a ladder aft up through a hatch to the poop.
+    const wr = { x0: px + 3, x1: sx - 4, y0: L.pd + 3, y1: FLOOR, perRow, lamp: [px + 6, L.pd + 6], berthX: px + 12 };
+    const by0 = wr.y0 + (L.band ? 5 : 3);
+    wr.batten = D.berthRows > 1 ? by0 + SPR.berth[1] + 1 : null;
     L.wardroom = wr;
+    L.ladders = [
+      { at: 'wardroom', x: wr.x1 - 3, top: L.pd, foot: FLOOR },
+      { at: 'poop', x: px - 3, top: L.pd, foot: L.qd },
+      { at: 'quarter', x: qx - 3, top: L.qd, foot: L.deck },
+    ];
     const slots = perRow * D.berthRows;
     const shownRest = resting.length > slots ? resting.slice(0, slots - 1) : resting;
     shownRest.forEach((hm, i) => {
       const col = i % perRow; const row = Math.floor(i / perRow);
-      const bx = wr.x0 + 3 + col * 21; const by = wr.y0 + 4 + row * 13;
-      L.chars.push({ key: `home:${hm.id}`, kind: 'mate', sprite: 'berth', home: hm.id, hm, look: lookOf(hm), pose: 'rest', x: bx, y: by, w: SPR.berth[0], h: SPR.berth[1], line: null, zone: 'wardroom', ropes: [[bx + 1, wr.y0, by + 1], [bx + SPR.berth[0] - 2, wr.y0, by + 1]] });
+      const bx = wr.berthX + col * 24; const by = row ? wr.batten + 2 : by0; const hang = row ? wr.batten : wr.y0;
+      L.chars.push({ key: `home:${hm.id}`, kind: 'mate', sprite: 'berth', home: hm.id, hm, look: lookOf(hm), pose: 'rest', x: bx, y: by, w: SPR.berth[0], h: SPR.berth[1], line: null, zone: 'wardroom', hang, zTop: row ? wr.batten + 1 : wr.y0 + 1, ropes: [[bx + 1, hang, by + 1], [bx + SPR.berth[0] - 2, hang, by + 1]] });
     });
     if (resting.length > shownRest.length) {
-      const i = shownRest.length; const col = i % perRow; const row = Math.floor(i / perRow);
-      const homesMore = resting.slice(shownRest.length);
-      L.chars.push({ key: 'more:wardroom', kind: 'crate', sprite: 'crate', more: 'wardroom', homes: homesMore, x: wr.x0 + 6 + col * 21, y: FLOOR - SPR.crate[1] + 1 - (row ? 0 : 13), w: SPR.crate[0], h: SPR.crate[1], line: row ? FLOOR : FLOOR - 13, zone: 'wardroom' });
+      const col = shownRest.length % perRow;
+      L.chars.push({ key: 'more:wardroom', kind: 'crate', sprite: 'crate', more: 'wardroom', homes: resting.slice(shownRest.length), x: wr.berthX + 4 + col * 24, y: FLOOR - SPR.crate[1] + 1, w: SPR.crate[0], h: SPR.crate[1], line: FLOOR, zone: 'wardroom' });
     }
 
     // Bowsprit and stays: the bowsprit leaves the stem; each stay runs from a masthead to a real point.
     L.sprit = { stem: [stemX + 3, L.deck - D.rise + 1], tip: [1, L.deck - D.rise - 12] };
     const heads = L.masts.filter((m) => m.g > 0.05);
     let prev = L.sprit.tip;
-    for (const m of heads) { L.stays.push([prev[0], prev[1], m.x, m.truck + 3]); prev = [m.x + 1, m.nestY]; }
+    for (const m of heads) { L.stays.push([prev[0], prev[1], m.x, m.truck + Math.round(3 * m.g)]); prev = [m.x + 1, m.nestY]; }
     L.stays.push([prev[0], prev[1], miz.x, miz.truck + 3]);
     L.jib = homes.some((h) => live(h.workers).some((w) => w.state === 'working' || w.state === 'blocked'));
     L.w = sx + L.ensign.w + 2;
@@ -579,19 +611,22 @@
   }
 
   // How the layout fits a room of cssW x cssH CSS pixels: the largest whole number k of device pixels
-  // per art pixel that fits the whole ship with room above its highest part and sea below it.
-  function frame(L, cssW, cssH, dpr, pin) {
+  // per art pixel that fits the whole ship with room above its highest part and sea below it. inset is
+  // CSS pixels at the top that something (the full view's key) covers: the sky runs on under it, the
+  // ship stays below it.
+  function frame(L, cssW, cssH, dpr, pin, inset = 0) {
     const backW = Math.max(1, Math.round(cssW * dpr)); const backH = Math.max(1, Math.round(cssH * dpr));
+    const coverH = Math.max(0, Math.min(backH - 1, Math.round(inset * dpr)));
     const needW = L.w + 2 * SIDE; const needH = -L.top + TOP_PAD + L.below;
     const kMax = Math.max(1, Math.floor((L.band ? 5 : 6) * dpr));
-    let k = pin && pin.k ? pin.k : Math.max(1, Math.min(kMax, Math.floor(Math.min(backW / needW, backH / needH))));
+    const k = pin && pin.k ? pin.k : Math.max(1, Math.min(kMax, Math.floor(Math.min(backW / needW, (backH - coverH) / needH))));
     const visW = Math.floor(backW / k); const visH = Math.floor(backH / k);
     const bw = Math.ceil(backW / k); const bh = Math.ceil(backH / k);
+    const cover = Math.ceil(coverH / k);
     const ox = Math.round((visW - L.w) / 2);
-    const spare = visH - needH;
+    const spare = visH - cover - needH;
     const wl = pin && pin.wl != null ? pin.wl : Math.round(visH - L.below - Math.max(0, spare) * 0.4);
-    k = Math.max(1, k);
-    return { k, bw, bh, ox, wl, backW, backH, dpr, visW, visH, fits: spare >= 0 && needW <= visW, css: k / dpr };
+    return { k, bw, bh, ox, wl, backW, backH, dpr, visW, visH, cover, fits: spare >= 0 && needW <= visW, css: k / dpr };
   }
 
   // Every attachment the ship relies on, as numbers a test can assert: an empty list means sound.
@@ -609,16 +644,39 @@
     if (L.ensign.x !== L.staff.x + 1 || L.ensign.y !== L.staff.top) bad.push('the ensign is not at the head of its staff');
     const wh = L.wheel;
     if (wh.binnacle.foot !== L.pd || wh.post.foot !== wh.binnacle.top || wh.post.top > wh.hub[1] + 1 || wh.post.x !== wh.hub[0]) bad.push('the wheel hub is not on a post standing on the poop deck');
+    if (wh.binnacle.top - (wh.hub[1] + wh.r) < 3 || wh.binnacle.top >= L.pd - 4) bad.push('the wheel hides its post, or its binnacle sits below the rail');
+    for (const m of L.masts) {
+      if (m.g <= 0.05) continue;
+      if (m.truck >= m.deck) bad.push(`${m.label}: masthead ${m.truck} is not above its deck`);
+      for (const y of m.yards) if (y.y <= m.truck || y.y + y.h >= m.deck) bad.push(`${m.label}: yard or sail at ${y.y} leaves its mast at g ${m.g}`);
+      if (m.nestY <= m.truck || m.nestY >= m.deck) bad.push(`${m.label}: nest leaves its mast at g ${m.g}`);
+      if (m.fog && m.fog.y1 >= m.deck - SPR.mate[1]) bad.push(`${m.label}: fog reaches down over the crew`);
+    }
+    for (const [x0, y0, x1, y1] of L.stays) if (y0 >= L.deck || y1 >= L.deck) bad.push(`a stay from ${x0},${y0} to ${x1},${y1} runs below the deck`);
+    const berths = L.chars.filter((c) => c.sprite === 'berth');
+    const wr = L.wardroom; const lamp = { x0: wr.lamp[0] - 1, x1: wr.lamp[0] + 1, y0: wr.lamp[1], y1: wr.lamp[1] + 3 };
+    const meets = (a, b) => a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+    const box = (c) => ({ x0: c.x, x1: c.x + c.w - 1, y0: c.y, y1: c.y + c.h - 1 });
+    for (const [i, a] of berths.entries()) {
+      if (meets(box(a), lamp)) bad.push(`${a.key}: hammock covers the wardroom lamp`);
+      if (a.x < wr.x0 || a.x + a.w > wr.x1 || a.y + a.h > FLOOR) bad.push(`${a.key}: hammock outside the wardroom`);
+      for (const b of berths.slice(i + 1)) if (meets(box(a), box(b))) bad.push(`${a.key} and ${b.key}: hammocks touch`);
+      for (const b of berths) if (b !== a) for (const [rx, ry, rb] of a.ropes) if (meets({ x0: rx, x1: rx, y0: ry, y1: rb }, box(b))) bad.push(`${a.key}: a rope passes through ${b.key}`);
+    }
+    for (const ld of L.ladders) {
+      if (ld.foot <= ld.top) bad.push(`the ${ld.at} ladder does not run down from its top`);
+      for (const b of berths) if (meets({ x0: ld.x - 1, x1: ld.x + 1, y0: ld.top, y1: ld.foot }, box(b))) bad.push(`the ${ld.at} ladder runs through ${b.key}`);
+    }
     if (L.bell.post.foot !== L.pd) bad.push('the bell post does not stand on the poop deck');
     for (const c of L.chars) {
       if (c.zone === 'climb') { if ((c.line - c.shroud.top[1]) % 4) bad.push(`${c.key}: climber not on a ratline`); continue; }
       if (c.line != null && c.y + c.h - 1 !== c.line) bad.push(`${c.key}: feet at ${c.y + c.h - 1}, deck at ${c.line}`);
       if (c.beam != null && c.y !== c.beam) bad.push(`${c.key}: hammock not slung from the beam`);
-      if (c.ropes) for (const [, ry] of c.ropes) if (ry !== L.wardroom.y0) bad.push(`${c.key}: berth ropes do not reach the wardroom ceiling`);
+      if (c.ropes) for (const [, ry] of c.ropes) if (ry !== c.hang || (ry !== L.wardroom.y0 && ry !== L.wardroom.batten)) bad.push(`${c.key}: berth ropes do not reach the deckhead or the batten`);
       if (c.x < 0 || c.x + c.w > L.w) bad.push(`${c.key}: outside the ship at x ${c.x}`);
     }
     if (F) {
-      if (F.wl + L.top < 4) bad.push(`the top of the ship is ${F.wl + L.top} art pixels from the frame's top`);
+      if (F.wl + L.top < 4 + (F.cover || 0)) bad.push(`the top of the ship is ${F.wl + L.top - (F.cover || 0)} art pixels below the frame's top or what covers it`);
       if (F.ox < 0 || F.ox + L.w > F.visW) bad.push('the ship is wider than the frame');
       if (F.wl + L.below > F.visH + 1) bad.push('the sea below the ship is cut off');
     }
@@ -631,7 +689,7 @@
   const MASTC = '#3d2a1a'; const MAST2 = '#2a1c10'; const ROPEC = '#5e4a33'; const LAMP = '#ffd27a'; const LAMP2 = '#fff3cf';
   const TOD = {
     day: { sky: [[79, 155, 224], [120, 182, 236], [168, 211, 244], [207, 232, 247]], sea: [[47, 120, 184], [37, 99, 158], [27, 76, 126]], foam: '#e8f6ff', tint: null, light: 0.12, stars: 0, cloud: '#ffffff', cloud2: '#dfeefa' },
-    dawn: { sky: [[38, 48, 94], [141, 90, 134], [240, 165, 130], [247, 207, 154]], sea: [[64, 82, 126], [46, 61, 99], [31, 43, 72]], foam: '#ffd9c0', tint: ['#4a2f5e', 0.18], light: 0.6, stars: 0.25, cloud: '#f7d3c4', cloud2: '#d9a3a0' },
+    dawn: { sky: [[46, 66, 122], [124, 110, 170], [226, 150, 168], [250, 214, 182]], sea: [[72, 98, 148], [54, 76, 120], [38, 56, 92]], foam: '#f6dce6', tint: ['#4c3a72', 0.15], light: 0.6, stars: 0.25, cloud: '#f7d3c4', cloud2: '#d9a3a0' },
     dusk: { sky: [[30, 33, 80], [107, 58, 114], [217, 122, 90], [240, 168, 112]], sea: [[48, 66, 110], [33, 47, 84], [22, 32, 60]], foam: '#ffc8a8', tint: ['#2c1a40', 0.26], light: 0.8, stars: 0.4, cloud: '#f4b9a2', cloud2: '#b8788a' },
     night: { sky: [[6, 10, 20], [10, 17, 32], [15, 26, 46], [22, 36, 60]], sea: [[20, 38, 62], [14, 28, 47], [9, 19, 34]], foam: '#9fb6d6', tint: ['#08112a', 0.48], light: 1, stars: 1, cloud: '#2a3550', cloud2: '#202a42' },
   };
@@ -652,6 +710,13 @@
     }
   }
   const atX = (s, y) => Math.round(s.top[0] + ((s.foot[0] - s.top[0]) * (y - s.top[1])) / (s.foot[1] - s.top[1]));
+  function shroud(g2, sh) {
+    line(g2, sh.top[0], sh.top[1], sh.foot[0], sh.foot[1], ROPEC);
+    const inner = { top: sh.top, foot: [sh.foot[0] - sh.sd * 3, sh.foot[1]] };
+    line(g2, sh.top[0], sh.top[1], inner.foot[0], inner.foot[1], ROPEC);
+    for (let y = sh.top[1] + 4; y < sh.foot[1] - 1; y += 4) { const a = atX(sh, y); const b = atX(inner, y); if (Math.abs(a - b) > 1) R(g2, Math.min(a, b) + 1, y, Math.abs(a - b) - 1, 1, '#4a3a28'); }
+    R(g2, sh.foot[0] - 1, sh.foot[1] - 1, 3, 1, W[1]);
+  }
 
   function hullTop(L, x) {
     if (x < L.mainX0) return L.deck - Math.round(((L.mainX0 - x) / (L.mainX0 - L.stemX)) ** 1.4 * L.rise);
@@ -711,10 +776,11 @@
     const sb = document.createElement('canvas'); const s = sb.getContext('2d');
     const hullC = document.createElement('canvas'); const hc = hullC.getContext('2d');
     const backC = document.createElement('canvas'); const bc = backC.getContext('2d');
+    const fogC = document.createElement('canvas'); const fc = fogC.getContext('2d');
     const T = changeTracker();
     const st = {
       fleet: null, homes: [], sel: null, looks: new Map(), L: null, F: null, back: [0, 0], dpr: 1, running: false, raf: 0, last: 0, visible: true,
-      grow: new Map(), leaving: new Map(), trav: new Map(), open: new Map(), fade: null, hullDirty: true, backDirty: true, sky: null, hover: null, maxMasts: null,
+      grow: new Map(), leaving: new Map(), trav: new Map(), open: new Map(), ghosts: [], seen: new Map(), walkBad: 0, fade: null, hullDirty: true, backDirty: true, sky: null, hover: null, maxMasts: null,
       stats: { frames: 0, ms: [], builds: [], since: performance.now() },
     };
     const motion = () => !opts.reduced();
@@ -733,12 +799,13 @@
       const dpr = st.back[0] / cw || st.dpr;
       const base = { mode: opts.mode, grow: st.grow, leaving: st.leaving, looks: st.looks };
       let L = layout(st.homes, { ...base, maxMasts: st.maxMasts });
-      let F = frame(L, cw, ch, dpr, pin);
+      const inset = opts.inset ? opts.inset() : 0;
+      let F = frame(L, cw, ch, dpr, pin, inset);
       // Past the smallest readable scale, the least busy mates fold into a "+N mates" crate.
       const kMin = Math.max(1, Math.round(dpr * (cw < 600 ? 1 : 1.5)));
       if (!pin) {
         let n = L.masts.length;
-        while ((F.k < kMin || !F.fits) && n > 1) { n -= 1; L = layout(st.homes, { ...base, maxMasts: n }); F = frame(L, cw, ch, dpr); }
+        while ((F.k < kMin || !F.fits) && n > 1) { n -= 1; L = layout(st.homes, { ...base, maxMasts: n }); F = frame(L, cw, ch, dpr, null, inset); }
       }
       st.L = L; st.F = F; st.hullDirty = true;
       // One canvas pixel per art pixel, scaled k whole device pixels by the compositor, so a frame uploads the art, not a device-size image.
@@ -753,13 +820,12 @@
       const F = st.F; const P = TOD[st.sky.phase];
       backC.width = F.bw; backC.height = F.bh;
       const wl = F.wl; const n = 10;
-      // Bands of the sky's ramp, with a checked row between bands: pixel art has no smooth gradients.
+      // Flat bands of the sky's ramp: pixel art has no smooth gradients.
       const stop = (t) => { const k = t * (P.sky.length - 1); const i = Math.min(P.sky.length - 2, Math.floor(k)); return mixc(P.sky[i], P.sky[i + 1], k - i); };
       const bandH = Math.max(2, Math.ceil(wl / n));
       for (let b = 0; b < n; b++) {
         const y0 = b * bandH; if (y0 > wl) break;
         R(bc, 0, y0, F.bw, Math.min(bandH, wl + 1 - y0), rgb(stop(b / (n - 1))));
-        if (b && bandH > 3) { bc.fillStyle = rgb(stop((b - 1) / (n - 1))); for (let x = (b & 1); x < F.bw; x += 2) bc.fillRect(x, y0, 1, 1); }
       }
       if (P.stars) for (let i = 0; i < F.bw / 6; i++) { const x = (i * 97 + 13) % F.bw; const y = (i * 53 + 7) % Math.max(1, wl - 14); bc.globalAlpha = P.stars * (i % 3 ? 0.55 : 1); R(bc, x, y, 1, 1, i % 4 ? '#c9d6f0' : '#fff6d8'); }
       bc.globalAlpha = 1;
@@ -818,6 +884,8 @@
       }
       // the deck planks run over the masts, so each mast passes through its deck
       for (const m of masts) if (m.g > 0.02) { R(g2, m.x - 1, m.deck, 4, 1, W[5]); R(g2, m.x - 1, m.deck + 1, 4, 1, W[4]); R(g2, m.x, m.deck + 2, 2, 1, W[1]); }
+      // and on down through the cutaway hold to its step on the floor
+      for (const m of masts) if (m.g > 0.02) { R(g2, m.x, L.holdTop, 1, FLOOR - L.holdTop, '#3a2717'); R(g2, m.x + 1, L.holdTop, 1, FLOOR - L.holdTop, '#24170d'); R(g2, m.x - 1, FLOOR - 2, 4, 2, W[1]); R(g2, m.x - 1, FLOOR - 2, 4, 1, W[2]); }
       // stanchions between holds, the quarterdeck's face, the wardroom's bulkheads
       for (const h of L.holds) { R(g2, h.x1, L.holdTop, 2, FLOOR - L.holdTop, W[1]); R(g2, h.x1, L.holdTop, 1, FLOOR - L.holdTop, W[2]); }
       R(g2, L.quarterX - 1, L.qd, 2, L.deck - L.qd + 3, W[1]); R(g2, L.poopX - 1, L.pd, 2, L.qd - L.pd + 3, W[1]);
@@ -826,11 +894,13 @@
       for (let x = L.stemX + 10; x < L.mainX0 - 2; x += 8) R(g2, x, L.deck + 5, 3, 2, W[0]);
       R(g2, L.stemX + 6, L.deck + 1, 2, 2, W[0]);
       for (let x = L.quarterX + 5; x < L.poopX - 5; x += 9) R(g2, x, L.qd + 4, 4, 3, W[0]);
-      // the wardroom: a rug, a chart on the wall, a sea chest
-      const wr = L.wardroom; const mid = (wr.x0 + wr.x1) >> 1;
+      // the wardroom: a rug, a chart on the forward bulkhead under the lamp, a sea chest, a batten
+      const wr = L.wardroom;
       R(g2, wr.x0 + 2, FLOOR - 1, wr.x1 - wr.x0 - 4, 1, '#8a3a2e'); for (let x = wr.x0 + 3; x < wr.x1 - 2; x += 3) R(g2, x, FLOOR - 1, 1, 1, '#c9a04a');
-      R(g2, mid - 4, wr.y0 + 2, 9, 6, '#c9a04a'); R(g2, mid - 3, wr.y0 + 3, 7, 4, '#d9c9a0'); R(g2, mid - 2, wr.y0 + 4, 3, 1, '#7a6a4a'); R(g2, mid + 1, wr.y0 + 5, 2, 1, '#a8402e');
-      R(g2, wr.x1 - 9, FLOOR - 5, 7, 4, '#6b4529'); R(g2, wr.x1 - 9, FLOOR - 5, 7, 1, '#a8743f'); R(g2, wr.x1 - 6, FLOOR - 4, 1, 1, GOLD);
+      const cy = wr.lamp[1] + 7;
+      if (cy + 6 < FLOOR - 6) { R(g2, wr.x0, cy, 7, 6, '#c9a04a'); R(g2, wr.x0 + 1, cy + 1, 5, 4, '#d9c9a0'); R(g2, wr.x0 + 2, cy + 2, 2, 1, '#7a6a4a'); R(g2, wr.x0 + 3, cy + 3, 2, 1, '#a8402e'); }
+      R(g2, wr.x0 + 1, FLOOR - 5, 7, 4, '#6b4529'); R(g2, wr.x0 + 1, FLOOR - 5, 7, 1, '#a8743f'); R(g2, wr.x0 + 4, FLOOR - 4, 1, 1, GOLD);
+      if (wr.batten != null) { R(g2, wr.berthX - 2, wr.batten, wr.perRow * 24 + 2, 1, W[2]); R(g2, wr.berthX - 2, wr.batten + 1, wr.perRow * 24 + 2, 1, W[0]); }
       // stern windows in a gold frame, a carved taffrail, a gilded figurehead at the stem
       for (let y = L.pd + 6; y < L.pd + 14; y += 4) { R(g2, L.sternX - 4, y - 1, 4, 5, GOLD); R(g2, L.sternX - 3, y, 2, 3, W[0]); }
       R(g2, L.sternX - 6, L.pd, 6, 1, GOLD); R(g2, L.sternX - 2, L.pd - 2, 2, 2, GOLD); R(g2, L.sternX - 1, L.pd - 3, 1, 1, GOLD);
@@ -848,25 +918,25 @@
       rail(L.quarterX + 1, L.poopX - 1, () => L.qd);
       rail(L.poopX + 1, L.sternX - 2, () => L.pd);
       // shrouds and ratlines, from below each top to the deck
-      for (const m of masts) {
-        if (m.g < 0.99) continue;
-        for (const sh of m.shrouds) {
-          line(g2, sh.top[0], sh.top[1], sh.foot[0], sh.foot[1], ROPEC);
-          const inner = { top: sh.top, foot: [sh.foot[0] - sh.sd * 3, sh.foot[1]] };
-          line(g2, sh.top[0], sh.top[1], inner.foot[0], inner.foot[1], ROPEC);
-          for (let y = sh.top[1] + 4; y < sh.foot[1] - 1; y += 4) { const a = atX(sh, y); const b = atX(inner, y); if (Math.abs(a - b) > 1) R(g2, Math.min(a, b) + 1, y, Math.abs(a - b) - 1, 1, '#4a3a28'); }
-          R(g2, sh.foot[0] - 1, sh.foot[1] - 1, 3, 1, W[1]);
-        }
-      }
+      // the far shrouds, behind the sails; the near ones are drawn over the sails each frame
+      for (const m of masts) if (m.g > 0.05) shroud(g2, m.shrouds[0]);
       // stays
       for (const [x0, y0, x1, y1] of L.stays) line(g2, x0, y0, x1, y1, ROPEC);
       // yards
-      for (const m of masts) { if (m.g < 0.99) continue; for (const y of m.yards) { R(g2, m.x + 1 - y.w / 2, y.y, y.w, 1, MASTC); R(g2, m.x + 1 - y.w / 2, y.y, 1, 1, W[3]); R(g2, m.x + y.w / 2, y.y, 1, 1, W[3]); } }
+      for (const m of masts) { if (m.g <= 0.05) continue; for (const y of m.yards) { R(g2, m.x + 1 - y.w / 2, y.y, y.w, 1, MASTC); R(g2, m.x + 1 - y.w / 2, y.y, 1, 1, W[3]); R(g2, m.x + y.w / 2, y.y, 1, 1, W[3]); } }
       // the ensign staff steps into the taffrail; the binnacle and wheel post, the bell post
       R(g2, L.staff.x, L.staff.top, 1, L.staff.foot - L.staff.top, MASTC); R(g2, L.staff.x, L.staff.top - 1, 1, 1, GOLD);
       const wh = L.wheel;
-      R(g2, wh.binnacle.x0, wh.binnacle.top, wh.binnacle.x1 - wh.binnacle.x0 + 1, wh.binnacle.foot - wh.binnacle.top, W[2]); R(g2, wh.binnacle.x0, wh.binnacle.top, wh.binnacle.x1 - wh.binnacle.x0 + 1, 1, W[4]);
-      R(g2, wh.post.x, wh.post.top, 1, wh.post.foot - wh.post.top, W[1]);
+      const bn = wh.binnacle; const bw2 = bn.x1 - bn.x0 + 1;
+      R(g2, wh.post.x, wh.post.top, 1, wh.post.foot - wh.post.top, W[1]); R(g2, wh.post.x + 1, wh.post.top + 1, 1, wh.post.foot - wh.post.top - 1, W[0]);
+      R(g2, bn.x0, bn.top + 2, bw2, bn.foot - bn.top - 2, W[2]); R(g2, bn.x0, bn.top + 2, 1, bn.foot - bn.top - 2, W[3]); R(g2, bn.x0 - 1, bn.foot - 1, bw2 + 2, 1, W[1]);
+      R(g2, bn.x0, bn.top, bw2, 2, '#c9902e'); R(g2, bn.x0 + 1, bn.top, 2, 1, '#f6e08a');
+      // ladders down from the poop and the quarterdeck, and from the poop through a hatch into the wardroom
+      for (const ld of L.ladders) {
+        R(g2, ld.x - 1, ld.top, 1, ld.foot - ld.top, W[2]); R(g2, ld.x + 1, ld.top, 1, ld.foot - ld.top, W[1]);
+        for (let y = ld.top + 2; y < ld.foot; y += 3) R(g2, ld.x, y, 1, 1, W[4]);
+      }
+      const hatch = L.ladders[0]; R(g2, hatch.x - 2, L.pd - 1, 5, 1, W[1]); R(g2, hatch.x - 2, L.pd - 2, 5, 1, W[3]);
       const bp = L.bell.post; R(g2, bp.x, bp.top, 1, bp.foot - bp.top, W[1]); R(g2, bp.x - 4, bp.top, 5, 1, W[1]);
       // the stern lantern's bracket
       R(g2, L.lantern.x - 2, L.lantern.bracket, 3, 1, MAST2); R(g2, L.lantern.x, L.lantern.bracket - 2, 1, 2, MAST2);
@@ -911,14 +981,14 @@
     function ensign(g2, e, t, mo) {
       for (let c = 0; c < e.w; c++) {
         const dy = mo ? Math.round(Math.sin(t / 220 - c * 0.6) * (c / (e.w - 1)) * 1.5) : 0;
-        R(g2, e.x + c, e.y + dy, 1, e.h, c === e.w - 1 ? GOLD : '#1d1f3a');
+        R(g2, e.x + c, e.y + dy, 1, e.h, c === e.w - 1 ? GOLD : '#2d3778');
         R(g2, e.x + c, e.y + dy, 1, 1, GOLD); R(g2, e.x + c, e.y + dy + e.h - 1, 1, 1, GOLD);
         if (c === 5) { R(g2, e.x + c, e.y + dy + 2, 1, 3, GOLD); R(g2, e.x + c, e.y + dy + 3, 1, 1, '#fff3c8'); }
         if (c === 4 || c === 6) R(g2, e.x + c, e.y + dy + 3, 1, 1, GOLD);
       }
     }
     function frameFor(c, t, mo) {
-      const seed = c.look.seed != null ? c.look.seed : seedOf(c.key);
+      const seed = c.look && c.look.seed != null ? c.look.seed : seedOf(c.key);
       if (!mo) return { fr: KEYFRAME[c.pose] || 0, v: 0, dy: 0 };
       const breath = Math.floor(t / 1300 + seed * 7) % 2 === 1 ? 1 : 0;
       const blink = ((t / 3700 + seed * 11) % 1) < 0.04 ? 2 : 0;
@@ -937,7 +1007,7 @@
       if (!c.id) return null;
       const f = T.fx.get(c.id); if (!f) return null;
       const p = (t - f.at) / FX_MS; if (p < 0 || p >= 1) return null;
-      if (f.kind === 'board') { const q = clamp01(p / 0.35); return { dy: -Math.round((1 - easeOut(q)) * 8), a: q }; }
+      if (f.kind === 'board') { const q = clamp01((t - Math.max(f.at, st.seen.get(c.key) ?? f.at)) / (FX_MS * 0.35)); return { dy: -Math.round((1 - easeOut(q)) * 8), a: q }; }
       if (f.kind === 'done') {
         const q = (p * 3) % 1; const n = Math.floor(p * 3);
         const dy = q < 0.15 ? 1 : q < 0.5 ? -Math.round(easeOut((q - 0.15) / 0.35) * 4) : q < 0.8 ? -Math.round((1 - (q - 0.5) / 0.3) ** 2 * 4) : 0;
@@ -954,12 +1024,69 @@
     }
     function pxGlyph(g2, x, y, kind, a) {
       g2.globalAlpha = a;
-      if (kind === 'z') { R(g2, x, y, 3, 1, '#dfe7f5'); R(g2, x + 1, y + 1, 1, 1, '#dfe7f5'); R(g2, x, y + 2, 3, 1, '#dfe7f5'); }
+      if (kind === 'z') { R(g2, x, y, 4, 1, '#dfe7f5'); R(g2, x + 2, y + 1, 1, 1, '#dfe7f5'); R(g2, x + 1, y + 2, 1, 1, '#dfe7f5'); R(g2, x, y + 3, 4, 1, '#dfe7f5'); }
       g2.globalAlpha = 1;
     }
     function marks(g2, c, col) {
       const x0 = c.x - 1; const y0 = c.y - 1; const x1 = c.x + c.w; const y1 = c.y + c.h;
       for (const [x, y, sx, sy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) { R(g2, x, y, 1, 1, col); R(g2, x + sx, y, 1, 1, col); R(g2, x, y + sy, 1, 1, col); }
+    }
+
+    // ---- a mate walking between the wardroom and their mast ----
+    // The route runs over the decks and up or down the ladders, never through the hull: from the
+    // hammock to the wardroom floor, aft to its ladder, up through the hatch to the poop, forward and
+    // down the poop ladder, along the quarterdeck, down its ladder, then forward to the mast; going to
+    // rest is the same route the other way.
+    const stand = (line) => line - SPR.mate[1] + 1;
+    function route(L, tr) {
+      const ld = Object.fromEntries(L.ladders.map((l) => [l.at, l]));
+      const on = (l) => l.x - 10;
+      const wr = L.wardroom;
+      const mast = L.masts.find((m) => m.id === tr.id);
+      const here = L.chars.find((c) => c.key === tr.key);
+      const aft = [
+        { x: on(ld.quarter), y: stand(L.deck), pose: 'walk' }, { x: on(ld.quarter), y: stand(L.qd), pose: 'climb' },
+        { x: on(ld.poop), y: stand(L.qd), pose: 'walk' }, { x: on(ld.poop), y: stand(L.pd), pose: 'climb' },
+        { x: on(ld.wardroom), y: stand(L.pd), pose: 'walk' }, { x: on(ld.wardroom), y: stand(FLOOR), pose: 'climb' },
+      ];
+      const lift = Math.max(wr.y0 + 1, stand(FLOOR) - 6);
+      if (tr.dir === 'wake') {
+        const to = here || (mast && { x: mast.x0 + 3 }); if (!to) return null;
+        const bx = wr.berthX + tr.rel;
+        return [
+          { x: bx, y: lift }, { x: bx, y: stand(FLOOR), pose: 'climb' },
+          { x: on(ld.wardroom), y: stand(FLOOR), pose: 'walk' }, { x: on(ld.wardroom), y: stand(L.pd), pose: 'climb' },
+          { x: on(ld.poop), y: stand(L.pd), pose: 'walk' }, { x: on(ld.poop), y: stand(L.qd), pose: 'climb' },
+          { x: on(ld.quarter), y: stand(L.qd), pose: 'walk' }, { x: on(ld.quarter), y: stand(L.deck), pose: 'climb' },
+          { x: to.x, y: stand(L.deck), pose: 'walk' },
+        ];
+      }
+      if (!here) return null;
+      const from = mast ? mast.x0 + 3 : tr.x;
+      return [{ x: from, y: stand(L.deck) }, ...aft, { x: here.x, y: stand(FLOOR), pose: 'walk' }, { x: here.x, y: lift, pose: 'climb' }];
+    }
+    function walkerAt(L, tr, t) {
+      const pts = route(L, tr); if (!pts) return null;
+      let e = (t - tr.t0) / 1000; if (e < 0) e = 0;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1]; const b = pts[i];
+        const len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+        const dt = len / (b.pose === 'walk' ? WALK : CLIMB);
+        if (e > dt) { e -= dt; continue; }
+        const q = dt ? e / dt : 1; const d = q * len;
+        const x = Math.round(a.x + (b.x - a.x) * q); const y = Math.round(a.y + (b.y - a.y) * q);
+        const pose = b.pose;
+        return { x, y, pose, fr: Math.floor(d / (pose === 'walk' ? 5 : 4)) % 2, stray: stray(L, x, y) };
+      }
+      return null;
+    }
+    // Where a walker may be: standing on a deck or the wardroom floor, on a ladder, or in the wardroom.
+    function stray(L, x, y) {
+      const cx = x + 10; const feet = y + SPR.mate[1] - 1; const wr = L.wardroom;
+      const decks = [[L.deck, L.mainX0, L.quarterX], [L.qd, L.quarterX, L.poopX], [L.pd, L.poopX, L.sternX], [FLOOR, wr.x0, wr.x1]];
+      if (decks.some(([ly, a, b]) => feet === ly && cx >= a - 4 && cx <= b + 4)) return false;
+      if (L.ladders.some((ld) => Math.abs(cx - ld.x) <= 1 && feet >= ld.top - 1 && feet <= ld.foot + 1)) return false;
+      return !(cx > wr.x0 && cx < wr.x1 && feet > wr.y0 && feet <= FLOOR);
     }
 
     function drawShip(t, mo) {
@@ -971,9 +1098,9 @@
       const masts = [...L.masts, L.mizzen];
       // sails, eased toward full, reefed or furled; flags at each truck
       for (const m of masts) {
-        if (m.g < 0.99) continue;
+        if (m.g <= 0.05) continue;
         const want = m.sail === 'full' ? 1 : m.sail === 'reef' ? 0.55 : 0;
-        const k = `${m.id}`; let o = st.open.get(k); if (o == null || !mo) o = want;
+        const k = `${m.id}`; let o = st.open.get(k); if (o == null) o = m.g < 1 ? 0 : want; if (!mo) o = want;
         o += (want - o) * (mo ? 0.06 : 1); if (Math.abs(want - o) < 0.01) o = want; st.open.set(k, o);
         const belly = m.sail === 'full' ? (mo ? 2 + Math.round((Math.sin(t / 1400 + m.x) + 1) / 2) : 2) : 0;
         const stripe = m.gold ? GOLD : m.down ? '#8a909c' : m.look.coat;
@@ -981,6 +1108,7 @@
         const busy = m.sail === 'full';
         flag(s, m.flag, m.alarm ? '#ff5a4c' : m.gold ? GOLD : m.down ? '#8a909c' : m.look.coat, busy || m.alarm, t + m.x * 13, mo, !!m.gold);
       }
+      for (const m of masts) if (m.g > 0.05) shroud(s, m.shrouds[1]);
       ensign(s, L.ensign, t, mo);
       // the jib, set from the bowsprit to the forestay while anyone works
       if (L.jib && L.stays.length) {
@@ -1015,6 +1143,7 @@
       const hidden = new Set(st.trav.keys());
       for (const c of L.chars) {
         if (hidden.has(c.key)) continue;
+        if (!st.seen.has(c.key)) st.seen.set(c.key, t);
         const fx = mo ? fxFor(c, t) : null;
         const { fr, v, dy } = frameFor(c, t, mo);
         let x = c.x; let y = c.y + dy + (fx ? fx.dy : 0);
@@ -1026,7 +1155,7 @@
         if (fx && fx.ring != null) { const rr = 3 + Math.round(fx.ring * 12); s.globalAlpha = 1 - fx.ring; for (let k = 0; k < 16; k++) { const a = (k / 16) * Math.PI * 2; R(s, Math.round(c.x + c.w / 2 + Math.cos(a) * rr), Math.round(c.y + c.h / 2 + Math.sin(a) * rr), 1, 1, '#ff6b5e'); } s.globalAlpha = 1; }
         if (fx && fx.sparkle != null) for (let k = 0; k < 4; k++) { const q = fx.sparkle; const sx2 = c.x + 2 + k * 3; const sy2 = c.y - 2 - Math.round(q * 10) - (k % 2) * 2; s.globalAlpha = 1 - q; R(s, sx2, sy2, 1, 1, '#ffe28a'); s.globalAlpha = 1; }
         if (c.sprite === 'berth' || c.pose === 'hammock') {
-          const q = mo ? (t / 2600 + seedOf(c.key)) % 1 : 0.3; const top = c.sprite === 'berth' ? L.wardroom.y0 + 1 : L.holdTop + 1;
+          const q = mo ? (t / 2600 + seedOf(c.key)) % 1 : 0.3; const top = c.sprite === 'berth' ? c.zTop : L.holdTop + 1;
           const gy = c.y + (c.sprite === 'berth' ? 0 : 6) - Math.round(q * 6);
           if (gy > top) pxGlyph(s, c.x + (c.sprite === 'berth' ? 4 : 2) + Math.round(q * 3), gy, 'z', (1 - q) * 0.9);
         }
@@ -1034,49 +1163,58 @@
       }
       // the crow's-nest baskets, over the legs of whoever stands in them
       for (const m of masts) {
-        if (m.g < 0.99) continue;
+        if (m.g <= 0.05) continue;
         const n = m.nest; R(s, n.x0, n.y - 4, n.x1 - n.x0, 4, W[2]); R(s, n.x0, n.y - 4, n.x1 - n.x0, 1, W[4]); R(s, n.x0, n.y - 1, n.x1 - n.x0, 1, W[1]);
         for (let x = n.x0 + 2; x < n.x1 - 1; x += 3) R(s, x, n.y - 3, 1, 2, W[1]);
       }
-      // walkers between the wardroom and their mast
-      for (const [key, tr] of st.trav) {
-        const p = clamp01((t - tr.t0) / tr.dur);
-        const mast = L.masts.find((m) => `home:${m.id}` === key);
-        const to = L.chars.find((c) => c.key === key) || (mast && { x: mast.x0 + 3, y: L.deck - SPR.mate[1] + 1 });
-        const pts = tr.pts(L, to);
-        if (p >= 1 || !pts) { st.trav.delete(key); continue; }
-        const q = easeInOut(p);
-        let total = 0; const seg = [];
-        for (let i = 1; i < pts.length; i++) { const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(d); total += d; }
-        let d = q * total; let i = 0; while (i < seg.length - 1 && d > seg[i]) { d -= seg[i]; i++; }
-        const f = seg[i] ? d / seg[i] : 1; const a = pts[i]; const b = pts[i + 1] || a;
-        const hop = mo ? -Math.round(Math.abs(Math.sin(p * Math.PI * 7))) : 0;
-        s.drawImage(frameOf('mate', tr.look, 'ease', 0, 0), Math.round(a[0] + (b[0] - a[0]) * f), Math.round(a[1] + (b[1] - a[1]) * f) + hop);
-      }
-      // fog drifting round a mate that is not answering
-      for (const m of L.masts) {
-        if (!m.down || m.g < 0.99) continue;
-        const cx = (m.x0 + m.x1) / 2; const span = m.deck - m.truck; const half = (m.x1 - m.x0) / 2;
-        for (let i = 0; i < 7; i++) {
-          const ph = (mo ? t / 5200 : 0) + i * 0.83;
-          const py = Math.round(m.truck + 6 + ((span - 4) * ((i * 0.37 + 0.1) % 1)));
-          const px = Math.round(cx + Math.sin(ph) * half * 0.55 + ((i % 3) - 1) * 6);
-          const r = 5 + (i % 3) * 2;
-          s.globalAlpha = 0.38; disc(s, px, py, r, '#aeb8c6'); disc(s, px + r - 1, py + 1, r - 2, '#aeb8c6'); disc(s, px - r + 2, py + 1, r - 2, '#aeb8c6');
-          s.globalAlpha = 0.34; disc(s, px - 1, py - 1, r - 2, '#dfe5ec');
-        }
+      // crew who have gone fade where they stood, following their mast if it is still moving
+      for (const gh of st.ghosts) {
+        const p = (t - gh.t0) / GHOST_MS; if (p >= 1) continue;
+        const m = gh.mast && L.masts.find((x) => x.id === gh.mast);
+        const dx = m ? m.x0 - gh.x0 : 0;
+        s.globalAlpha = (1 - p) * (gh.c.dim ? 0.25 : 1);
+        s.drawImage(spriteOf(gh.c, 0, 0), gh.c.x + dx, gh.c.y - Math.round(easeOut(p) * 2));
         s.globalAlpha = 1;
+      }
+      st.ghosts = st.ghosts.filter((gh) => t - gh.t0 < GHOST_MS);
+      // mates walking between the wardroom and their mast, over the decks and up and down the ladders
+      st.walkBad = 0;
+      for (const [key, tr] of st.trav) {
+        const w = walkerAt(L, tr, t);
+        if (!w) { st.trav.delete(key); continue; }
+        if (w.stray) st.walkBad += 1;
+        s.drawImage(frameOf('mate', tr.look, w.pose, w.fr, 0), w.x, w.y);
+      }
+      // Banks of fog drift through the rigging of a mate that is not answering, above the crew's heads:
+      // drawn solid into their own layer and laid over once, so banks merge rather than stack.
+      for (const m of L.masts) {
+        if (!m.fog || m.g < 0.99) continue;
+        const fz = m.fog; const fw = fz.x1 - fz.x0; const fh = fz.y1 - fz.y0;
+        if (fogC.width !== fw || fogC.height !== fh) { fogC.width = fw; fogC.height = fh; } else fc.clearRect(0, 0, fw, fh);
+        const n = Math.max(3, Math.round(fh / 9));
+        for (let i = 0; i < n; i++) {
+          const bw = Math.round(fw * (0.5 + ((i * 0.29) % 0.35)));
+          const span = fw + bw;
+          const bx = Math.floor((((mo ? t : 20000) / 1000) * (1.6 + (i % 3) * 0.7) * (i % 2 ? -1 : 1) + i * 37) % span + span) % span - bw;
+          const by = Math.round(((i + 0.5) / n) * (fh - 6)) + 1;
+          R(fc, bx + 3, by - 2, Math.round(bw * 0.55), 2, '#e4e9ef'); R(fc, bx + Math.round(bw * 0.4), by - 3, Math.round(bw * 0.3), 1, '#e4e9ef');
+          R(fc, bx, by, bw, 3, '#c9d1db'); R(fc, bx + 2, by + 3, bw - 4, 1, '#a9b4c2');
+        }
+        s.globalAlpha = 0.72; s.drawImage(fogC, fz.x0, fz.y0); s.globalAlpha = 1;
       }
       // time of day as a shift of the whole ship's palette, then the lights, which it does not dim
       if (P.tint) { s.setTransform(1, 0, 0, 1, 0, 0); s.globalCompositeOperation = 'source-atop'; s.globalAlpha = P.tint[1]; R(s, 0, 0, F.bw, F.bh, P.tint[0]); s.globalAlpha = 1; s.globalCompositeOperation = 'source-over'; s.setTransform(1, 0, 0, 1, F.ox, F.wl); }
       const lit = P.light;
+      // A lamp lights only its own room: its glow stops at the room's walls, deck and floor.
+      const room = (x0, y0, x1, y1, paint) => { s.save(); s.beginPath(); s.rect(x0, y0, x1 - x0, y1 - y0); s.clip(); paint(); s.restore(); };
       const flick = (k) => (mo ? 0.88 + 0.12 * Math.sin(t / 130 + k * 3.1) : 1);
       for (const [i, h] of L.holds.entries()) {
         const col = h.stopped ? '#f2c14e' : LAMP; const a = h.down ? 0.15 : Math.max(0.35, lit) * flick(i);
         R(s, h.lamp[0] - 1, h.lamp[1], 3, 3, h.down ? '#6b5a3a' : col); R(s, h.lamp[0], h.lamp[1] + 1, 1, 1, LAMP2);
-        glow(s, h.lamp[0], h.lamp[1] + 1, h.stopped ? 7 : 5, col, a);
+        room(h.x0, h.y0, h.x1, h.y1, () => glow(s, h.lamp[0], h.lamp[1] + 1, h.stopped ? 7 : 5, col, a));
       }
-      const wl2 = L.wardroom.lamp; R(s, wl2[0] - 1, wl2[1], 3, 4, LAMP); R(s, wl2[0], wl2[1] + 1, 1, 2, LAMP2); glow(s, wl2[0], wl2[1] + 2, 11, LAMP, Math.max(0.45, lit) * flick(9));
+      const wr = L.wardroom; const wl2 = wr.lamp; R(s, wl2[0] - 1, wl2[1], 3, 4, LAMP); R(s, wl2[0], wl2[1] + 1, 1, 2, LAMP2);
+      room(wr.x0, wr.y0, wr.x1, FLOOR, () => glow(s, wl2[0], wl2[1] + 2, 11, LAMP, Math.max(0.45, lit) * flick(9)));
       R(s, L.lantern.x - 1, L.lantern.y, 3, 4, LAMP); R(s, L.lantern.x, L.lantern.y + 1, 1, 2, LAMP2); glow(s, L.lantern.x, L.lantern.y + 2, 6, LAMP, lit * flick(5));
       for (let y = L.pd + 6; y < L.pd + 14; y += 4) { R(s, L.sternX - 3, y, 2, 3, lit > 0.3 ? LAMP : '#9fc3dd'); glow(s, L.sternX - 2, y + 1, 3, LAMP, lit * 0.8); }
       for (let x = L.quarterX + 5; x < L.poopX - 5; x += 9) { R(s, x, L.qd + 4, 4, 3, lit > 0.3 ? LAMP : '#9fc3dd'); glow(s, x + 2, L.qd + 5, 3, LAMP, lit * 0.6); }
@@ -1113,7 +1251,7 @@
         if (P.stars && mo) for (let i = 0; i < 6; i++) { const x = (i * 211 + 37) % F.bw; const y = (i * 71 + 5) % Math.max(1, F.wl - 16); if (Math.floor(t / 700 + i * 1.7) % 4 === 0) R(g, x, y, 1, 1, '#ffffff'); }
       }
       // the ship rides the swell by one art pixel and carries everyone on it
-      const bob = mo ? Math.round((Math.sin(t / 1500) + 1) / 2) : 0;
+      const bob = mo ? Math.round((Math.sin(t / 520) + 1) / 2) : 0;
       drawShip(t, mo);
       g.drawImage(sb, 0, bob);
       // the sea over the hull's foot and its broken reflection
@@ -1136,7 +1274,11 @@
         for (let x = -gap + off; x < F.bw; x += gap) R(g, x + ((Math.floor((x - off) / gap) * 7) % 5), y + ((Math.floor((x - off) / gap) & 1) ? 1 : 0), len, 1, P.foam);
       }
       // the sun's or moon's path on the water
-      if (st.orb) for (let y = F.wl + 2; y < F.bh; y += 2) { const w = 2 + ((y * 7) % 4); g.globalAlpha = 0.35; R(g, st.orb[0] - (w >> 1) + (mo ? Math.round(Math.sin(t / 500 + y)) : 0), y, w, 1, st.sky.body === 'sun' ? '#fff3c8' : '#e9e3c9'); }
+      if (st.orb) for (let y = F.wl + 2; y < F.bh; y++) {
+        if ((y * 5 + (mo ? Math.floor(t / 420) : 0)) % 7 < 3) continue;
+        const d = (y - F.wl) / Math.max(1, F.bh - F.wl); const w = 1 + ((y * 3) % 3) + Math.round(d * 5);
+        g.globalAlpha = 0.34 * (1 - d * 0.55); R(g, st.orb[0] - (w >> 1) + (mo ? Math.round(Math.sin(t / 700 + y * 0.9)) : 0), y, w, 1, st.sky.body === 'sun' ? '#fff3c8' : '#e9e3c9');
+      }
       g.globalAlpha = 1;
       // foam at the bow and a wake astern while anyone works
       if (L.jib) {
@@ -1151,7 +1293,10 @@
         if (p >= 1 || !mo) st.fade = null;
         else { ctx.globalAlpha = 1 - p; ctx.drawImage(st.fade.img, 0, 0, (st.fade.img.width * st.fade.k) / F.k, (st.fade.img.height * st.fade.k) / F.k); ctx.globalAlpha = 1; }
       }
-      if (counted) { const ms = performance.now() - t0; st.stats.frames += 1; st.stats.ms.push(ms); if (st.stats.ms.length > 900) st.stats.ms.shift(); }
+      if (counted) {
+        const ms = performance.now() - t0; st.stats.frames += 1; st.stats.ms.push(ms); if (st.stats.ms.length > 900) st.stats.ms.shift();
+        (st.stats.at ||= []).push(t); if (st.stats.at.length > 120) st.stats.at.shift();
+      }
     }
 
     // ---- the buttons over the canvas: focus, clicks, names on hover ----
@@ -1252,35 +1397,37 @@
         for (const id of before) if (!nowAboard.has(id) && !st.leaving.has(id)) { const m = prevL.masts.find((x) => x.id === id); st.leaving.set(id, { ...m.hm, workers: [] }); st.grow.set(id, 0.999); }
         for (const id of nowAboard) st.leaving.delete(id);
         st.mastT0 = now;
-        // A waking mate climbs out of the wardroom and walks forward to the mast; one going to rest walks back.
-        const berthOf = (L, id) => L && L.chars.find((c) => c.key === `home:${id}` && c.zone === 'wardroom');
+        // A waking mate climbs out of their hammock and walks forward to the mast; one going to rest walks back.
         for (const id of woke) {
-          const b = berthOf(prevL, id); if (!b) continue;
-          const from = [b.x, b.y - 12]; const door = [prevL.poopX - 6, prevL.qd - SPR.mate[1] + 1];
-          st.trav.set(`home:${id}`, { t0: now, dur: 1500, look: b.look, pts: (L, to) => (to ? [from, [door[0], from[1]], door, [L.quarterX - 4, door[1]], [L.quarterX - 8, L.deck - SPR.mate[1] + 1], [to.x, to.y]] : null) });
+          const b = prevL.chars.find((c) => c.key === `home:${id}` && c.zone === 'wardroom'); if (!b) continue;
+          st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'wake', t0: now, look: b.look, rel: b.x - prevL.wardroom.berthX });
         }
         for (const id of slept) {
           const m = prevL.chars.find((c) => c.key === `home:${id}` && c.zone === 'deck'); if (!m) continue;
-          const from = [m.x, m.y];
-          st.trav.set(`home:${id}`, { t0: now + 150, dur: 1500, look: m.look, pts: (L, to) => (to ? [from, [L.quarterX - 8, from[1]], [L.quarterX - 4, L.qd - SPR.mate[1] + 1], [L.poopX - 6, L.qd - SPR.mate[1] + 1], [L.poopX - 6, to.y - 12], [to.x, to.y - 12], [to.x, to.y]] : null) });
+          st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'rest', t0: now + 150, look: m.look, x: m.x });
         }
-      } else { st.grow.clear(); st.leaving.clear(); st.trav.clear(); }
-      if (st.grow.size && prevF) {
-        // Keep the scale and waterline still while masts move, then settle once they have.
-        const end = layout(homes, { mode: opts.mode, looks: st.looks, maxMasts: st.maxMasts });
-        const Fe = frame(end, st.css[0], st.css[1], prevF.backW / st.css[0]);
-        st.pin = { k: Math.min(prevF.k, Fe.k), wl: null };
-        const Ls = layout(homes, { mode: opts.mode, looks: st.looks, grow: new Map([...st.grow].map(([id]) => [id, 1])), leaving: st.leaving });
-        const Fs = frame(Ls, st.css[0], st.css[1], prevF.backW / st.css[0], { k: st.pin.k });
-        st.pin.wl = Math.min(Fs.wl, frame(end, st.css[0], st.css[1], prevF.backW / st.css[0], { k: st.pin.k }).wl);
-        relayout(st.pin);
-      } else { st.pin = null; relayout(); }
+      } else { st.grow.clear(); st.leaving.clear(); st.trav.clear(); st.ghosts = []; }
+      if (st.grow.size && prevF) { st.pin = pinFor(prevF.k); relayout(st.pin); } else { st.pin = null; relayout(); }
+      if (mo) {
+        const keys = new Set(st.L.chars.map((c) => c.key));
+        for (const c of prevL.chars) if (c.kind === 'crew' && !keys.has(c.key)) st.ghosts.push({ c, t0: now, mast: c.mast && c.mast.id, x0: c.mast ? c.mast.x0 : 0 });
+        for (const k of st.seen.keys()) if (!keys.has(k)) st.seen.delete(k);
+      }
       buildOverlay();
       if (!st.running) draw(performance.now());
       st.stats.builds.push(performance.now() - t0);
       if (!motion()) { stop(); draw(performance.now()); } else start();
     }
 
+    // While masts are raised or struck the scale and waterline hold still: the largest whole scale at
+    // which both the fleet that is leaving and the one arriving fit, worked out again on a resize.
+    function pinFor(prevK) {
+      const [cw, ch] = st.css; const dpr = st.back[0] / cw || st.dpr; const inset = opts.inset ? opts.inset() : 0;
+      const end = layout(st.homes, { mode: opts.mode, looks: st.looks, maxMasts: st.maxMasts });
+      const widest = layout(st.homes, { mode: opts.mode, looks: st.looks, grow: new Map([...st.grow].map(([id]) => [id, 1])), leaving: st.leaving });
+      const k = Math.min(frame(end, cw, ch, dpr, null, inset).k, frame(widest, cw, ch, dpr, null, inset).k, prevK || Infinity);
+      return { k, wl: Math.max(frame(widest, cw, ch, dpr, { k }, inset).wl, frame(end, cw, ch, dpr, { k }, inset).wl) };
+    }
     // Masts ease between no width and their own; when every mast has settled the scale may change,
     // and the old frame fades out over the new one rather than jumping.
     function stepMasts() {
@@ -1327,8 +1474,12 @@
       measure();
       if (box) st.back = [box.inlineSize, box.blockSize];
       if (!st.fleet || scene.parentNode !== root) return;
-      relayout(st.grow.size ? st.pin : null); buildOverlay(); draw(performance.now());
+      refit();
     });
+    function refit() {
+      if (!st.fleet || scene.parentNode !== root) return;
+      relayout(st.grow.size ? (st.pin = pinFor()) : null); buildOverlay(); draw(performance.now());
+    }
     try { ro.observe(scene, { box: 'device-pixel-content-box' }); } catch { ro.observe(scene); }
     const io = new IntersectionObserver((es) => { st.visible = es[0].isIntersecting; if (st.visible) start(); else stop(); });
     io.observe(root);
@@ -1345,7 +1496,7 @@
     }, 60000);
 
     return {
-      st, setData, start, stop,
+      st, setData, start, stop, refit,
       attached: () => scene.parentNode === root,
       closePopup: () => closePopup(root),
       geometry() {
@@ -1356,14 +1507,17 @@
           masts: settled.length, sails: Object.fromEntries([...settled, L.mizzen].map((m) => [m.kind === 'own' ? 'own' : m.kind === 'mizzen' ? 'mizzen' : m.id, m.sail])),
           resting: L.resting.length, zones: Object.fromEntries(L.chars.map((c) => [c.key, c.zone])),
           raising: [...st.grow.keys()].filter((id) => !st.leaving.has(id)), striking: [...st.leaving.keys()], walking: [...st.trav.keys()],
+          walkers: [...st.trav].map(([key, tr]) => { const w = walkerAt(L, tr, performance.now()); return w && { key, x: w.x, y: w.y, pose: w.pose, stray: w.stray }; }).filter(Boolean),
+          strays: st.walkBad, fading: st.ghosts.length, cover: F.cover,
           problems: check(L, F), scroll: [scene.scrollWidth, scene.clientWidth, scene.scrollHeight, scene.clientHeight, root.scrollWidth, root.clientWidth],
         };
       },
       stats() {
         const a = [...st.stats.ms].sort((x, y) => x - y);
         const secs = (performance.now() - st.stats.since) / 1000;
-        const F = st.F || {};
-        return { frames: st.stats.frames, seconds: +secs.toFixed(1), fps: +(st.stats.frames / secs).toFixed(1), drawAvgMs: +(a.reduce((x, y) => x + y, 0) / (a.length || 1)).toFixed(3), drawP95Ms: +(a[Math.floor(a.length * 0.95)] || 0).toFixed(3), drawMaxMs: +(a[a.length - 1] || 0).toFixed(3), builds: st.stats.builds.length, buildAvgMs: +(st.stats.builds.reduce((x, y) => x + y, 0) / (st.stats.builds.length || 1)).toFixed(2), running: st.running, animated: st.running ? (st.L ? st.L.chars.length : 0) : 0, characters: st.L ? st.L.chars.length : 0, scale: F.k, css: F.css, compact: band, canvas: `${F.bw}x${F.bh}@${F.k}` };
+        const F = st.F || {}; const at = st.stats.at || [];
+        const fps = at.length > 1 ? (at.length - 1) / ((at[at.length - 1] - at[0]) / 1000) : 0;
+        return { frames: st.stats.frames, seconds: +secs.toFixed(1), fps: +fps.toFixed(1), drawAvgMs: +(a.reduce((x, y) => x + y, 0) / (a.length || 1)).toFixed(3), drawP95Ms: +(a[Math.floor(a.length * 0.95)] || 0).toFixed(3), drawMaxMs: +(a[a.length - 1] || 0).toFixed(3), builds: st.stats.builds.length, buildAvgMs: +(st.stats.builds.reduce((x, y) => x + y, 0) / (st.stats.builds.length || 1)).toFixed(2), running: st.running, animated: st.running ? (st.L ? st.L.chars.length : 0) : 0, characters: st.L ? st.L.chars.length : 0, scale: F.k, css: F.css, compact: band, canvas: `${F.bw}x${F.bh}@${F.k}` };
       },
       resetStats() { st.stats = { frames: 0, ms: [], builds: [], since: performance.now() }; },
     };
@@ -1535,6 +1689,7 @@
       start() { cur().start(); },
       stop() { ship.stop(); must.stop(); },
       closePopup: () => closePopup(root),
+      refit() { if (style === 'ship') ship.refit(); },
       geometry: () => (style === 'ship' ? ship.geometry() : null),
       stats() { return { ...cur().stats(), style }; },
       resetStats() { ship.resetStats(); must.resetStats(); },

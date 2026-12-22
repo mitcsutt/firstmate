@@ -97,6 +97,8 @@
     onHome: (id) => { if (F.homes.size === 1 && F.homes.has(id)) F.homes.clear(); else { F.homes.clear(); F.homes.add(id); } update(); },
     onMore: () => setModal(true),
     onCaptain: () => nextNeed(),
+    // The full view's key floats over the top of the scene; the Ship frames itself below it.
+    inset: () => { const k = $('#flModalKey'); return mode === 'modal' && !k.hidden ? k.offsetTop + k.offsetHeight + 8 : 0; },
   });
 
   /* ---------- header strip and pop-up, on every tab ---------- */
@@ -414,6 +416,7 @@
     modal = window.Harbour.create($('#flSceneModal canvas'), $('#flSceneModal .fl-scene__ov'), sceneOpts('modal'));
     deckBand = window.Deck.create($('#flDeckBand'), deckOpts('band'));
     deckModal = window.Deck.create($('#flDeckModal'), deckOpts('modal'));
+    new ResizeObserver(() => deckModal.refit()).observe($('#flModalKey'));
     wire();
   }
 
