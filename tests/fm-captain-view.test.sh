@@ -289,6 +289,40 @@ test_inbox_answer_refusal_queues_nothing() {
   pass "inbox answer refusal queues nothing"
 }
 
+test_later_answers_to_a_settled_hold_still_reach_firstmate() {
+  local home out notes n
+  home=$(make_home view-shared-task)
+  run_captain "$home" hold web-followups --title "Web follow-ups" --reason "which?" --repo web >/dev/null || fail "hold"
+  out=$(run_inbox_answer "$home" --request-id dash-Q1 --source "the dashboard (Q1)" web-followups "alice: first") \
+    || fail "the first answer settles the hold: $out"
+  for n in 2 3 4; do
+    out=$(run_inbox_answer "$home" --request-id "dash-Q$n" --source "the dashboard (Q$n)" web-followups "alice: answer $n") \
+      || fail "answer $n to the already settled hold must still be delivered: $out"
+    out=$(run_inbox_answer "$home" --json --request-id "dash-Q$n" --source "the dashboard (Q$n)" web-followups "alice: answer $n") \
+      || fail "a retry of answer $n must replay: $out"
+  done
+  notes=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' | wc -l | tr -d ' ')
+  [ "$notes" = 4 ] || fail "every answer must queue exactly one note, got $notes"
+  for n in 2 3 4; do
+    grep -l "the dashboard (Q$n)" "$home"/state/inbox/*.note | xargs grep -q "alice: answer $n" \
+      || fail "the note for ask Q$n must name the ask and carry its answer"
+  done
+  [ "$(grep -c 'Resolution recorded' "$home/data/backlog.md" 2>/dev/null || true)" -le 1 ] \
+    || fail "a late answer must not re-settle the hold"
+  [ "$(grep -c 'inbox:' "$home/state/.wake-queue" || true)" = 4 ] || fail "each answer must wake firstmate once"
+  pass "later answers to a settled hold still reach firstmate"
+}
+
+test_a_refused_hold_answer_is_not_turned_into_a_note() {
+  local home out notes
+  home=$(make_home view-no-fallback)
+  out=$(run_inbox_answer "$home" --request-id nf-1 no-such-task "words" 2>&1) \
+    && fail "an unknown task must stay refused: $out"
+  notes=$(find "$home/state/inbox" -maxdepth 1 -name '*.note' 2>/dev/null | wc -l | tr -d ' ')
+  [ "$notes" = 0 ] || fail "an unknown task must queue no note"
+  pass "a refused hold answer is not turned into a note"
+}
+
 test_inbox_answer_reaches_a_secondmate_home_and_releases() {
   local main mate out
   main=$(make_home view-inbox-main)
@@ -321,4 +355,6 @@ fm_test_run \
   test_inbox_answer_closes_the_hold_and_wakes_once \
   test_inbox_answer_is_idempotent \
   test_inbox_answer_refusal_queues_nothing \
+  test_later_answers_to_a_settled_hold_still_reach_firstmate \
+  test_a_refused_hold_answer_is_not_turned_into_a_note \
   test_inbox_answer_reaches_a_secondmate_home_and_releases

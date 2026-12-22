@@ -512,6 +512,22 @@ cmd_note() {
   queue_note text "$body" "" "$request_id" "$json"
 }
 
+# True when the keyed intake refused only because the hold is already settled:
+# every row was skipped as closed or no longer held for the captain.
+answer_hold_already_settled() {
+  local out=$1 line seen=0
+  while IFS= read -r line; do
+    case "$line" in
+      'answers: '*|'') ;;
+      'skipped: '*' (already closed)'|'skipped: '*' (not held for the captain)') seen=1 ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$out
+EOF
+  [ "$seen" -eq 1 ]
+}
+
 cmd_answer() {
   local usage_text='usage: fm-inbox.sh answer --request-id <id> [--home <home>] [--release] [--label <label>] [--source <text>] [--json] [--] <task> (<text>... | -)'
   local request_id='' home='' mode='' label='' source='a captain answer from a surface' json=0
@@ -566,7 +582,14 @@ cmd_answer() {
   else
     printf '%s\n' "$out"
   fi
-  [ "$rc" -eq 0 ] || die "the answer for $task was not accepted; nothing was queued for firstmate"
+  if [ "$rc" -ne 0 ]; then
+    if answer_hold_already_settled "$out"; then
+      body="Captain answered $task from $source (request $request_id)${home:+ in home $home}, but the task is no longer held for the captain, so its hold was left untouched; decide what this answer means${mode:+ (it asked to release)}: $answer"
+      queue_note text "$body" "" "$request_id" "$json"
+      return $?
+    fi
+    die "the answer for $task was not accepted; nothing was queued for firstmate"
+  fi
   body="Captain answered held task $task from $source (request $request_id)${home:+ in home $home}${mode:+, released}: $answer"
   queue_note text "$body" "" "$request_id" "$json"
 }

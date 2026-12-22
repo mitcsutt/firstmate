@@ -472,6 +472,15 @@ function checkKindFit(rec, f, flags) {
 
 // Applies the fields a caller supplied onto a record; absent fields are kept.
 // flags: creating and reclassify allow a kind change; notAReview skips the review-wording guard.
+// Only the first answer to a held task settles it, so a second open ask linked
+// to the same task would have its answer refused by the keyed intake.
+function refuseSecondLinkedAsk(asksDir, rec) {
+  const other = listAsks(asksDir).find((r) => r.id !== rec.id && r.task === rec.task
+    && (r.task_home || null) === (rec.task_home || null) && (r.status === 'open' || r.status === 'sleeping'));
+  if (!other) return;
+  throw new AskError(`${other.id} is already open on held task ${rec.task}, and only one ask can answer a held task. File this one without --task (it reaches firstmate as a plain note), or hold a separate task for it first (fm-captain-hold.sh hold <new-task-id> ...) and pass that id.`);
+}
+
 export function applyFields(rec, f, now = new Date(), flags = {}) {
   if (f.title !== undefined) rec.title = oneLine(f.title, 'title');
   if (f.key !== undefined) rec.key = slug(f.key);
@@ -522,6 +531,7 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
   if (f.checked_at !== undefined) rec.checked_at = f.checked_at === null || f.checked_at === '' ? null : isoTime(f.checked_at, now);
   if (f.task !== undefined) rec.task = f.task === null ? null : oneLine(f.task, 'task');
   if (f.task_home !== undefined) rec.task_home = f.task_home === null ? null : path.resolve(f.task_home);
+  if (flags.oneAskPerTask && rec.task && (f.task !== undefined || f.task_home !== undefined)) refuseSecondLinkedAsk(flags.oneAskPerTask, rec);
   if (f.release !== undefined) rec.release = Boolean(f.release);
   if (f.subject !== undefined) {
     if (!SUBJECTS.has(f.subject)) throw new AskError(`subject must be pr, prready, plan, design, branch or other: ${f.subject}`);
@@ -944,18 +954,21 @@ export function main(argv, env = process.env) {
   switch (cmd) {
     case 'add': {
       const { f, flags } = parseFieldArgs(rest);
+      flags.oneAskPerTask = asks;
       emit(addAsk(asks, f.ready_branch === undefined ? f : readyBranchFields(f), new Date(), flags), flags.json);
       return 0;
     }
     case 'update': {
       const [id, ...more] = rest;
       const { f, flags } = parseFieldArgs(more);
+      flags.oneAskPerTask = asks;
       emit(updateAsk(asks, id, f, new Date(), flags), flags.json);
       return 0;
     }
     case 'reopen': {
       const [id, ...more] = rest;
       const { f, flags } = parseFieldArgs(more);
+      flags.oneAskPerTask = asks;
       reopenAsk(asks, id);
       emit(Object.keys(f).length ? updateAsk(asks, id, f, new Date(), flags) : readAsk(asks, id), flags.json);
       return 0;

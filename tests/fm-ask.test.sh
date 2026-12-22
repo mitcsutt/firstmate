@@ -220,6 +220,27 @@ test_a_ready_branch_is_a_question_with_landing_first() {
   pass "a ready branch is a question with landing first"
 }
 
+test_a_held_task_takes_one_open_ask_at_a_time() {
+  local home out
+  home=$(make_home one-ask-per-task)
+  ask "$home" add --kind question --title "First" --task web-followups >/dev/null || fail "first linked ask"
+  out=$(ask "$home" add --kind question --title "Second" --task web-followups 2>&1)
+  expect_code 1 "$?" "a second open ask on the same task is refused"
+  assert_contains "$out" "Q1 is already open on held task web-followups" "the refusal names the open ask"
+  assert_contains "$out" "without --task" "the refusal says how to file it instead"
+  [ ! -e "$home/state/asks/Q2.json" ] || fail "a refused add writes no record"
+  ask "$home" add --kind question --title "Unlinked" >/dev/null || fail "an unlinked ask is unaffected"
+  ask "$home" add --kind question --title "Other task" --task alice-task >/dev/null || fail "another task is unaffected"
+  out=$(ask "$home" update Q3 --task web-followups 2>&1)
+  expect_code 1 "$?" "linking an existing ask to a task with an open ask is refused"
+  ask "$home" update Q1 --title "First, retitled" >/dev/null || fail "updating the linked ask itself still works"
+  ask "$home" update Q1 --task web-followups >/dev/null || fail "re-saving its own link still works"
+  ask "$home" close Q1 --outcome 'done' >/dev/null || fail "close the first ask"
+  ask "$home" add --kind question --title "Second again" --task web-followups >/dev/null \
+    || fail "a task can be linked again once its earlier ask is closed"
+  pass "a held task takes one open ask at a time"
+}
+
 test_signoff_answers_per_item_and_settles_when_every_item_has_one() {
   local home out
   home=$(make_home signoff-answer)
@@ -444,6 +465,7 @@ test_reclassify_turns_a_prose_command_into_an_action() {
 }
 
 fm_test_run \
+  test_a_held_task_takes_one_open_ask_at_a_time \
   test_command_asks_must_read_as_runnable_shell_commands \
   test_action_asks_carry_place_steps_and_a_link \
   test_reclassify_turns_a_prose_command_into_an_action \
