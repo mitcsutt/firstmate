@@ -377,6 +377,7 @@
     const tgt = e.target;
     const typing = tgt.matches?.('input, textarea, select, [contenteditable]');
     if (e.key === 'Escape') {
+      if (decky() && scene().closePopup()) { e.preventDefault(); e.stopPropagation(); return; }
       if (F.open) { e.preventDefault(); e.stopPropagation(); closeDrawer(); } else if (F.modal) { e.preventDefault(); e.stopPropagation(); setModal(false); } else if (F.pop) { e.preventDefault(); e.stopPropagation(); F.pop = false; renderPop(); $('#flStrip').focus(); }
       return;
     }
@@ -421,6 +422,7 @@
     init, update,
     get state() { return { style: F.style, modal: F.modal, open: F.open, pop: F.pop, homes: [...F.homes], states: [...F.states], project: F.project, camera: F.modal ? modal.camera() : F.cam, bandOpen: D ? bandOpen() : null }; },
     stats: () => scene().stats(),
+    geometry: () => (decky() ? scene().geometry() : null),
     resetStats: () => scene().resetStats(),
   };
 })();
