@@ -31,6 +31,7 @@
   const FX_MS = 1800;
   const MAST_MS = 900;
   const GHOST_MS = 600;
+  const EASE_MS = 450;
   // A mate walks the decks at WALK and climbs ladders at CLIMB art pixels a second.
   const WALK = 70; const CLIMB = 40;
 
@@ -356,7 +357,7 @@
       const h3 = el('h3', null, [txt('span', null, mateName(hm)), txt('small', null, role)]); h3.id = id;
       pop.append(h3);
       if (hm.scope) pop.append(txt('p', 'dk-pop__m', hm.scope));
-      const status = !hm.reachable ? `Not answering${hm.observed_at ? `, last seen ${opts.ago(hm.observed_at)} ago` : ''}. ${hm.reason || ''}`.trim()
+      const status = !hm.reachable ? `Not answering${hm.observed_at ? `, last seen ${opts.ago(hm.observed_at)} ago` : ''}. ${hm.reason && !/not answering/i.test(hm.reason) ? hm.reason : ''}`.trim()
         : hm.filteredOut ? 'Its work is filtered out.' : !ws.length ? (hm.kind === 'main' ? 'No crew aboard, at ease on the quarterdeck.' : 'No crew aboard, asleep in the wardroom.') : `${sentence(lv) || 'All filtered out'}.`;
       pop.append(txt('p', `dk-pop__s${hm.reachable ? '' : ' is-down'}`, status));
       if (ws.length) {
@@ -558,24 +559,27 @@
     // own ensign. Under it the wardroom, where second mates with no crew sleep in their own hammocks.
     const px = qx + QW; L.poopX = px;
     const perRow = Math.max(2, Math.min(D.berthCap, Math.ceil(resting.length / D.berthRows)));
-    const PW = Math.max(D.minPW, 20 + perRow * 24);
+    const PW = Math.max(D.minPW + 22, 25 + perRow * 24);
     const sx = px + PW; L.sternX = sx;
-    const wheelX = px + 8;
+    // The hatch is at the forward end of the poop, so a mate coming up from the wardroom steps straight
+    // to the poop ladder; the wheel, the captain and the bell stand aft of it.
+    const hatchX = px + 14;
+    const wheelX = hatchX + 19;
     L.wheel = { x: wheelX, hub: [wheelX, L.pd - 14], r: 5, post: { x: wheelX, top: L.pd - 13, foot: L.pd - 6 }, binnacle: { x0: wheelX - 2, x1: wheelX + 2, top: L.pd - 6, foot: L.pd } };
-    L.chars.push({ key: 'captain', kind: 'captain', sprite: 'mate', look: CAPTAIN, pose: 'ease', x: px + 15, y: L.pd - SPR.mate[1] + 1, w: SPR.mate[0], h: SPR.mate[1], line: L.pd, zone: 'poop' });
-    L.bell = { x: px + 42, post: { x: px + 45, top: L.pd - 13, foot: L.pd }, y: L.pd - 12 };
+    L.chars.push({ key: 'captain', kind: 'captain', sprite: 'mate', look: CAPTAIN, pose: 'ease', x: wheelX + 7, y: L.pd - SPR.mate[1] + 1, w: SPR.mate[0], h: SPR.mate[1], line: L.pd, zone: 'poop' });
+    L.bell = { x: wheelX + 34, post: { x: wheelX + 37, top: L.pd - 13, foot: L.pd }, y: L.pd - 12 };
     const staffX = sx - 4;
     L.staff = { x: staffX, top: L.pd - D.staff, foot: L.pd + 3, deck: L.pd };
     L.ensign = { x: staffX + 1, y: L.pd - D.staff, w: 11, h: 7 };
     L.lantern = { x: sx - 1, y: L.pd - 7, bracket: L.pd - 3 };
-    // The wardroom: a lamp and a sea chest forward, hammocks in columns slung from the deckhead (and, in
-    // a second row, from a batten below the first), and a ladder aft up through a hatch to the poop.
-    const wr = { x0: px + 3, x1: sx - 4, y0: L.pd + 3, y1: FLOOR, perRow, lamp: [px + 6, L.pd + 6], berthX: px + 12 };
+    // The wardroom: a lamp, a chart and a sea chest forward by the ladder up through the hatch, and
+    // hammocks in columns slung from the deckhead (and, in a second row, from a batten below the first).
+    const wr = { x0: px + 3, x1: sx - 4, y0: L.pd + 3, y1: FLOOR, perRow, lamp: [px + 6, L.pd + 6], berthX: px + 17 };
     const by0 = wr.y0 + (L.band ? 5 : 3);
     wr.batten = D.berthRows > 1 ? by0 + SPR.berth[1] + 1 : null;
     L.wardroom = wr;
     L.ladders = [
-      { at: 'wardroom', x: wr.x1 - 3, top: L.pd, foot: FLOOR },
+      { at: 'wardroom', x: hatchX, top: L.pd, foot: FLOOR },
       { at: 'poop', x: px - 3, top: L.pd, foot: L.qd },
       { at: 'quarter', x: qx - 3, top: L.qd, foot: L.deck },
     ];
@@ -626,7 +630,7 @@
     const ox = Math.round((visW - L.w) / 2);
     const spare = visH - cover - needH;
     const wl = pin && pin.wl != null ? pin.wl : Math.round(visH - L.below - Math.max(0, spare) * 0.4);
-    return { k, bw, bh, ox, wl, backW, backH, dpr, visW, visH, cover, fits: spare >= 0 && needW <= visW, css: k / dpr };
+    return { k, bw, bh, ox, wl, backW, backH, dpr, visW, visH, cover, fits: needW <= visW && wl + L.top - TOP_PAD >= cover && wl + L.below <= visH, css: k / dpr };
   }
 
   // Every attachment the ship relies on, as numbers a test can assert: an empty list means sound.
@@ -780,7 +784,7 @@
     const T = changeTracker();
     const st = {
       fleet: null, homes: [], sel: null, looks: new Map(), L: null, F: null, back: [0, 0], dpr: 1, running: false, raf: 0, last: 0, visible: true,
-      grow: new Map(), leaving: new Map(), trav: new Map(), open: new Map(), ghosts: [], seen: new Map(), walkBad: 0, fade: null, hullDirty: true, backDirty: true, sky: null, hover: null, maxMasts: null,
+      grow: new Map(), leaving: new Map(), trav: new Map(), mastAt: new Map(), open: new Map(), ghosts: [], seen: new Map(), walkBad: 0, walkHit: 0, fade: null, hullDirty: true, backDirty: true, sky: null, hover: null, hold: null, fold: null, room: null,
       stats: { frames: 0, ms: [], builds: [], since: performance.now() },
     };
     const motion = () => !opts.reduced();
@@ -792,27 +796,69 @@
       if (!st.deviceBox) st.back = [Math.round(r.width * st.dpr), Math.round(r.height * st.dpr)];
       st.css = [r.width, r.height];
     }
-    function relayout(pin) {
-      if (!st.fleet) return;
+    // The layouts a change of fleet passes through, each raised mast at every quarter of its height as
+    // each struck one comes down, and where it ends; with no change, just the fleet as it is.
+    function course(n) {
+      const base = { mode: opts.mode, looks: st.looks, maxMasts: n };
+      const end = layout(st.homes, base);
+      if (!st.grow.size) return [end];
+      const at = (e) => new Map([...st.grow.keys()].map((id) => [id, Math.max(0.001, st.leaving.has(id) ? 1 - e : e)]));
+      return [...[0, 0.25, 0.5, 0.75, 1].map((e) => layout(st.homes, { ...base, grow: at(e), leaving: st.leaving })), end];
+    }
+    // The scale and waterline the ship is drawn at. A new room size picks them afresh: the largest whole
+    // scale at which every step of any change in progress fits. A change of fleet keeps them while the
+    // ship still fits, so the ship never jumps in size or place as masts come and go; only when it no
+    // longer fits does it take a smaller scale. Past the smallest readable scale, the least busy mates
+    // fold into a "+N mates" crate.
+    function reframe(fresh) {
+      const [cw, ch] = st.css || [0, 0];
+      if (!st.fleet || cw < 10 || ch < 10) return;
+      const dpr = st.back[0] / cw || st.dpr; const inset = opts.inset ? opts.inset() : 0;
+      const fit = (Ls, k) => {
+        const kk = k || Math.min(...Ls.map((L) => frame(L, cw, ch, dpr, null, inset).k));
+        const wl = Math.max(...Ls.map((L) => frame(L, cw, ch, dpr, { k: kk }, inset).wl));
+        return { k: kk, wl, fits: Ls.every((L) => frame(L, cw, ch, dpr, { k: kk, wl }, inset).fits) };
+      };
+      const kMin = Math.max(1, Math.round(dpr * (cw < 600 ? 1 : 1.5)));
+      let n = st.grow.size ? st.fold : null;
+      let f = fit(course(n));
+      if (!st.grow.size) {
+        let m = course(null)[0].masts.length;
+        while ((f.k < kMin || !f.fits) && m > 1) { m -= 1; n = m; f = fit(course(n)); }
+      }
+      const was = st.hold;
+      let next = { k: f.k, wl: f.wl };
+      if (!fresh && was && was.k <= f.k) {
+        const Ls = course(n);
+        if (Ls.every((L) => frame(L, cw, ch, dpr, was, inset).fits)) next = was;
+        else { const g = fit(Ls, was.k); if (g.fits) next = { k: was.k, wl: g.wl }; }
+      }
+      st.hold = next; st.fold = n;
+    }
+    // When a change of fleet or of what covers the scene moves the ship, the canvas and its buttons
+    // ease from where the ship was drawn to where it is now rather than jumping.
+    function easeFrom(Fo, Lo) {
+      const F = st.F; const L = st.L; if (!F || !Fo || !motion()) return;
+      if (Fo.k === F.k && Fo.wl === F.wl && Fo.ox === F.ox) return;
+      const dpr = F.backW / (st.css[0] || 1);
+      const c0 = [((Fo.ox + Lo.w / 2) * Fo.k) / dpr, (Fo.wl * Fo.k) / dpr]; const c1 = [((F.ox + L.w / 2) * F.k) / dpr, (F.wl * F.k) / dpr];
+      const origin = `${c1[0].toFixed(2)}px ${c1[1].toFixed(2)}px`;
+      const from = { transformOrigin: origin, transform: `translate(${(c0[0] - c1[0]).toFixed(2)}px, ${(c0[1] - c1[1]).toFixed(2)}px) scale(${Fo.k / F.k})` };
+      for (const e of [cv, ov]) e.animate([from, { transformOrigin: origin, transform: 'none' }], { duration: EASE_MS, easing: 'ease-in-out' });
+    }
+    function relayout() {
+      if (!st.fleet || !st.hold) return;
       const [cw, ch] = st.css || [0, 0];
       if (cw < 10 || ch < 10) return;
       const dpr = st.back[0] / cw || st.dpr;
-      const base = { mode: opts.mode, grow: st.grow, leaving: st.leaving, looks: st.looks };
-      let L = layout(st.homes, { ...base, maxMasts: st.maxMasts });
-      const inset = opts.inset ? opts.inset() : 0;
-      let F = frame(L, cw, ch, dpr, pin, inset);
-      // Past the smallest readable scale, the least busy mates fold into a "+N mates" crate.
-      const kMin = Math.max(1, Math.round(dpr * (cw < 600 ? 1 : 1.5)));
-      if (!pin) {
-        let n = L.masts.length;
-        while ((F.k < kMin || !F.fits) && n > 1) { n -= 1; L = layout(st.homes, { ...base, maxMasts: n }); F = frame(L, cw, ch, dpr, null, inset); }
-      }
+      const L = layout(st.homes, { mode: opts.mode, grow: st.grow, leaving: st.leaving, looks: st.looks, maxMasts: st.fold });
+      const F = frame(L, cw, ch, dpr, st.hold, opts.inset ? opts.inset() : 0);
       st.L = L; st.F = F; st.hullDirty = true;
       // One canvas pixel per art pixel, scaled k whole device pixels by the compositor, so a frame uploads the art, not a device-size image.
       if (cv.width !== F.bw || cv.height !== F.bh) { cv.width = F.bw; cv.height = F.bh; }
       cv.style.width = `${(F.bw * F.k) / dpr}px`; cv.style.height = `${(F.bh * F.k) / dpr}px`;
       if (buf.width !== F.bw || buf.height !== F.bh) { buf.width = F.bw; buf.height = F.bh; sb.width = F.bw; sb.height = F.bh; st.backDirty = true; }
-      if (st.backKey !== `${F.bw}x${F.bh}:${F.wl}`) st.backDirty = true;
+      if (st.backKey !== `${F.bw}x${F.bh}:${F.wl}:${F.cover}`) st.backDirty = true;
     }
 
     // ---- the sky and sea behind everything, cached until the size, hour or phase changes ----
@@ -820,17 +866,20 @@
       const F = st.F; const P = TOD[st.sky.phase];
       backC.width = F.bw; backC.height = F.bh;
       const wl = F.wl; const n = 10;
-      // Flat bands of the sky's ramp: pixel art has no smooth gradients.
+      // Bands of the sky's ramp, each edge broken into a two-row dither so the steps read as a gradient
+      // rather than stripes: pixel art has no smooth gradients.
       const stop = (t) => { const k = t * (P.sky.length - 1); const i = Math.min(P.sky.length - 2, Math.floor(k)); return mixc(P.sky[i], P.sky[i + 1], k - i); };
       const bandH = Math.max(2, Math.ceil(wl / n));
       for (let b = 0; b < n; b++) {
         const y0 = b * bandH; if (y0 > wl) break;
-        R(bc, 0, y0, F.bw, Math.min(bandH, wl + 1 - y0), rgb(stop(b / (n - 1))));
+        const c = rgb(stop(b / (n - 1)));
+        R(bc, 0, y0, F.bw, Math.min(bandH, wl + 1 - y0), c);
+        if (b && bandH > 3) for (const [dy, step] of [[1, 2], [2, 4]]) for (let x = dy & 1; x < F.bw; x += step) R(bc, x, y0 - dy, 1, 1, c);
       }
       if (P.stars) for (let i = 0; i < F.bw / 6; i++) { const x = (i * 97 + 13) % F.bw; const y = (i * 53 + 7) % Math.max(1, wl - 14); bc.globalAlpha = P.stars * (i % 3 ? 0.55 : 1); R(bc, x, y, 1, 1, i % 4 ? '#c9d6f0' : '#fff6d8'); }
       bc.globalAlpha = 1;
       // The sun or moon, where the hour puts it.
-      const sx = Math.round(F.bw * (0.06 + st.sky.x * 0.88)); const sy = Math.round(8 + (1 - st.sky.y) * Math.max(8, wl * 0.45));
+      const sx = Math.round(F.bw * (0.06 + st.sky.x * 0.88)); const sy = Math.round(F.cover + 8 + (1 - st.sky.y) * Math.max(8, (wl - F.cover) * 0.45));
       st.orb = [sx, sy];
       if (st.sky.body === 'moon') { glow(bc, sx, sy, 7, '#e9e3c9', 0.5); R(bc, sx - 3, sy - 4, 7, 9, '#e9e3c9'); R(bc, sx - 4, sy - 3, 9, 7, '#e9e3c9'); R(bc, sx + 1, sy - 3, 2, 5, '#cfc7a6'); R(bc, sx - 2, sy + 1, 2, 2, '#d8d0b2'); }
       else { const c = st.sky.phase === 'day' ? '#ffe28a' : '#ffb36b'; glow(bc, sx, sy, 9, c, 0.7); R(bc, sx - 4, sy - 5, 9, 11, c); R(bc, sx - 5, sy - 4, 11, 9, c); R(bc, sx - 3, sy - 4, 3, 2, '#fff3c8'); }
@@ -838,7 +887,7 @@
       const depth = F.bh - wl;
       for (let y = wl; y < F.bh; y++) { const t = (y - wl) / Math.max(1, depth); R(bc, 0, y, F.bw, 1, rgb(t < 0.3 ? P.sea[0] : t < 0.65 ? P.sea[1] : P.sea[2])); }
       for (const [t0, a] of [[0.3, 0], [0.65, 1]]) { const y = wl + Math.round(t0 * depth); bc.fillStyle = rgb(P.sea[a]); for (let x = 0; x < F.bw; x += 2) bc.fillRect(x + (y & 1), y, 1, 1); }
-      st.backKey = `${F.bw}x${F.bh}:${wl}`; st.backDirty = false;
+      st.backKey = `${F.bw}x${F.bh}:${wl}:${F.cover}`; st.backDirty = false;
     }
 
     // ---- the ship's still parts, cached until the layout changes ----
@@ -1034,9 +1083,9 @@
 
     // ---- a mate walking between the wardroom and their mast ----
     // The route runs over the decks and up or down the ladders, never through the hull: from the
-    // hammock to the wardroom floor, aft to its ladder, up through the hatch to the poop, forward and
-    // down the poop ladder, along the quarterdeck, down its ladder, then forward to the mast; going to
-    // rest is the same route the other way.
+    // hammock to the wardroom floor, forward to its ladder, up through the hatch at the forward end of
+    // the poop, down the poop ladder, along the quarterdeck, down its ladder, then forward to the mast;
+    // going to rest is the same route the other way. Walkers pass behind anyone standing on the way.
     const stand = (line) => line - SPR.mate[1] + 1;
     function route(L, tr) {
       const ld = Object.fromEntries(L.ladders.map((l) => [l.at, l]));
@@ -1052,7 +1101,7 @@
       const lift = Math.max(wr.y0 + 1, stand(FLOOR) - 6);
       if (tr.dir === 'wake') {
         const to = here || (mast && { x: mast.x0 + 3 }); if (!to) return null;
-        const bx = wr.berthX + tr.rel;
+        const bx = Math.min(wr.berthX + tr.rel, wr.x1 - SPR.mate[0]);
         return [
           { x: bx, y: lift }, { x: bx, y: stand(FLOOR), pose: 'climb' },
           { x: on(ld.wardroom), y: stand(FLOOR), pose: 'walk' }, { x: on(ld.wardroom), y: stand(L.pd), pose: 'climb' },
@@ -1062,31 +1111,64 @@
         ];
       }
       if (!here) return null;
-      const from = mast ? mast.x0 + 3 : tr.x;
+      const from = mast ? (tr.x = Math.min(mast.x0 + 3, on(ld.quarter))) : tr.x;
       return [{ x: from, y: stand(L.deck) }, ...aft, { x: here.x, y: stand(FLOOR), pose: 'walk' }, { x: here.x, y: lift, pose: 'climb' }];
     }
-    function walkerAt(L, tr, t) {
-      const pts = route(L, tr); if (!pts) return null;
-      let e = (t - tr.t0) / 1000; if (e < 0) e = 0;
+    const legMs = (a, b) => (1000 * (Math.abs(b.x - a.x) + Math.abs(b.y - a.y))) / (b.pose === 'walk' ? WALK : CLIMB);
+    const routeMs = (pts) => pts.slice(1).reduce((n, b, i) => n + legMs(pts[i], b), 0);
+    // Where a walker is e ms after setting off, or null once they have arrived.
+    function along(pts, e) {
       for (let i = 1; i < pts.length; i++) {
-        const a = pts[i - 1]; const b = pts[i];
-        const len = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
-        const dt = len / (b.pose === 'walk' ? WALK : CLIMB);
+        const a = pts[i - 1]; const b = pts[i]; const dt = legMs(a, b);
         if (e > dt) { e -= dt; continue; }
-        const q = dt ? e / dt : 1; const d = q * len;
-        const x = Math.round(a.x + (b.x - a.x) * q); const y = Math.round(a.y + (b.y - a.y) * q);
-        const pose = b.pose;
-        return { x, y, pose, fr: Math.floor(d / (pose === 'walk' ? 5 : 4)) % 2, stray: stray(L, x, y) };
+        const q = dt ? e / dt : 1; const d = q * (Math.abs(b.x - a.x) + Math.abs(b.y - a.y));
+        return { x: Math.round(a.x + (b.x - a.x) * q), y: Math.round(a.y + (b.y - a.y) * q), pose: b.pose, fr: Math.floor(d / (b.pose === 'walk' ? 5 : 4)) % 2 };
       }
       return null;
     }
-    // Where a walker may be: standing on a deck or the wardroom floor, on a ladder, or in the wardroom.
+    // A mate who has not set off yet is still in their place: asleep in the hammock, or at their post.
+    function walkerAt(L, tr, t) {
+      const pts = route(L, tr); if (!pts) return null;
+      if (t < tr.t0) return { x: pts[0].x, y: pts[0].y, pose: 'wait', fr: 0, stray: false, hit: false };
+      const w = along(pts, t - tr.t0); if (!w) return null;
+      return { ...w, stray: stray(L, w.x, w.y), hit: hits(L, w.x, w.y) };
+    }
+    // Mates on the way never pass through each other: each sets off at the first moment its whole walk
+    // stays clear of everyone already walking, waking mates first, forward berth first, then those going
+    // to rest, aftmost first.
+    function schedule(L, fresh) {
+      const plan = (tr) => { const pts = route(L, tr) || []; return { tr, pts, ms: routeMs(pts) }; };
+      const placed = [...st.trav.values()].filter((tr) => !fresh.includes(tr)).map(plan);
+      const meet = (p, t0, q) => {
+        const a = Math.max(t0, q.tr.t0); const b = Math.min(t0 + p.ms, q.tr.t0 + q.ms);
+        for (let t = a; t <= b; t += 40) {
+          const u = along(p.pts, t - t0); const v = along(q.pts, t - q.tr.t0);
+          if (u && v && Math.abs(u.x - v.x) < 20 && Math.abs(u.y - v.y) < SPR.mate[1]) return true;
+        }
+        return false;
+      };
+      for (const tr of fresh) {
+        const p = plan(tr); let t0 = tr.t0;
+        while (t0 < tr.t0 + 20000 && placed.some((q) => meet(p, t0, q))) t0 += 100;
+        tr.t0 = t0; tr.ms = p.ms; placed.push(p);
+      }
+    }
+    // Where a walker may be: standing on a deck or the wardroom floor, on a ladder, or in the wardroom,
+    // and never reaching past the stern windows or the stem.
     function stray(L, x, y) {
       const cx = x + 10; const feet = y + SPR.mate[1] - 1; const wr = L.wardroom;
+      if (x + 2 < L.stemX || x + SPR.mate[0] - 2 > L.sternX - 5) return true;
       const decks = [[L.deck, L.mainX0, L.quarterX], [L.qd, L.quarterX, L.poopX], [L.pd, L.poopX, L.sternX], [FLOOR, wr.x0, wr.x1]];
       if (decks.some(([ly, a, b]) => feet === ly && cx >= a - 4 && cx <= b + 4)) return false;
       if (L.ladders.some((ld) => Math.abs(cx - ld.x) <= 1 && feet >= ld.top - 1 && feet <= ld.foot + 1)) return false;
       return !(cx > wr.x0 && cx < wr.x1 && feet > wr.y0 && feet <= FLOOR);
+    }
+    // Whether a walker touches the captain, the wheel or the bell, which stand clear of the way.
+    function hits(L, x, y) {
+      const a = { x0: x + 2, x1: x + SPR.mate[0] - 3, y0: y, y1: y + SPR.mate[1] - 1 };
+      const cap = L.chars.find((c) => c.kind === 'captain'); const wh = L.wheel; const b = L.bell;
+      const boxes = [{ x0: cap.x + 2, x1: cap.x + cap.w - 3, y0: cap.y, y1: cap.y + cap.h - 1 }, { x0: wh.hub[0] - 7, x1: wh.hub[0] + 7, y0: wh.hub[1] - 7, y1: L.pd }, { x0: b.x - 4, x1: b.post.x, y0: b.post.top, y1: L.pd }];
+      return boxes.some((o) => a.x0 <= o.x1 && o.x0 <= a.x1 && a.y0 <= o.y1 && o.y0 <= a.y1);
     }
 
     function drawShip(t, mo) {
@@ -1139,6 +1221,23 @@
         for (const [rx, ry, rb] of c.ropes) line(s, rx, ry, rx + sw, rb, ROPEC);
       }
       R(s, L.wardroom.lamp[0], L.wardroom.y0, 1, L.wardroom.lamp[1] - L.wardroom.y0, MAST2);
+      // mates walking between the wardroom and their mast, over the decks and up and down the ladders,
+      // behind anyone standing on the way
+      st.walkBad = 0; const waiting = [];
+      for (const [key, tr] of st.trav) {
+        const w = walkerAt(L, tr, t);
+        if (!w) { st.trav.delete(key); continue; }
+        if (w.pose === 'wait') { waiting.push([tr, w]); continue; }
+        if (w.stray) st.walkBad += 1;
+        if (w.hit) st.walkHit += 1;
+        s.drawImage(frameOf('mate', tr.look, w.pose, w.fr, 0), w.x, w.y);
+      }
+      for (const [tr, w] of waiting) {
+        if (tr.dir === 'rest') { s.drawImage(frameOf('mate', tr.look, 'ease', 0, 0), w.x, w.y); continue; }
+        const sw = mo ? Math.round(Math.sin(t / 1900 + seedOf(tr.key) * 6) * 1) : 0; const hang = tr.hang;
+        for (const rx of [w.x + 1, w.x + SPR.berth[0] - 2]) line(s, rx, hang, rx + sw, tr.bed + 1, ROPEC);
+        s.drawImage(frameOf('berth', tr.look, 'rest', mo ? Math.floor(t / 2100) % 2 : 0, 0), w.x + sw, tr.bed);
+      }
       // everyone, with what just changed played once
       const hidden = new Set(st.trav.keys());
       for (const c of L.chars) {
@@ -1177,28 +1276,22 @@
         s.globalAlpha = 1;
       }
       st.ghosts = st.ghosts.filter((gh) => t - gh.t0 < GHOST_MS);
-      // mates walking between the wardroom and their mast, over the decks and up and down the ladders
-      st.walkBad = 0;
-      for (const [key, tr] of st.trav) {
-        const w = walkerAt(L, tr, t);
-        if (!w) { st.trav.delete(key); continue; }
-        if (w.stray) st.walkBad += 1;
-        s.drawImage(frameOf('mate', tr.look, w.pose, w.fr, 0), w.x, w.y);
-      }
       // Banks of fog drift through the rigging of a mate that is not answering, above the crew's heads:
-      // drawn solid into their own layer and laid over once, so banks merge rather than stack.
+      // drawn solid into their own layer and laid over once, so banks merge rather than stack. Fog is a
+      // flat cold grey, darker than any cloud, and no sliver of a bank narrower than 4 px is drawn.
       for (const m of L.masts) {
         if (!m.fog || m.g < 0.99) continue;
         const fz = m.fog; const fw = fz.x1 - fz.x0; const fh = fz.y1 - fz.y0;
         if (fogC.width !== fw || fogC.height !== fh) { fogC.width = fw; fogC.height = fh; } else fc.clearRect(0, 0, fw, fh);
         const n = Math.max(3, Math.round(fh / 9));
+        const bank = (x, y, w, h, c) => { const x0 = Math.max(0, x); const x1 = Math.min(fw, x + w); if (x1 - x0 >= 4) R(fc, x0, y, x1 - x0, h, c); };
         for (let i = 0; i < n; i++) {
           const bw = Math.round(fw * (0.5 + ((i * 0.29) % 0.35)));
           const span = fw + bw;
           const bx = Math.floor((((mo ? t : 20000) / 1000) * (1.6 + (i % 3) * 0.7) * (i % 2 ? -1 : 1) + i * 37) % span + span) % span - bw;
           const by = Math.round(((i + 0.5) / n) * (fh - 6)) + 1;
-          R(fc, bx + 3, by - 2, Math.round(bw * 0.55), 2, '#e4e9ef'); R(fc, bx + Math.round(bw * 0.4), by - 3, Math.round(bw * 0.3), 1, '#e4e9ef');
-          R(fc, bx, by, bw, 3, '#c9d1db'); R(fc, bx + 2, by + 3, bw - 4, 1, '#a9b4c2');
+          bank(bx + 3, by - 2, Math.round(bw * 0.55), 2, '#c3c9d1'); bank(bx + Math.round(bw * 0.4), by - 3, Math.round(bw * 0.3), 1, '#c3c9d1');
+          bank(bx, by, bw, 3, '#a7afba'); bank(bx + 2, by + 3, bw - 4, 1, '#8892a0');
         }
         s.globalAlpha = 0.72; s.drawImage(fogC, fz.x0, fz.y0); s.globalAlpha = 1;
       }
@@ -1396,19 +1489,26 @@
         for (const id of nowAboard) if (!before.has(id)) st.grow.set(id, 0.001);
         for (const id of before) if (!nowAboard.has(id) && !st.leaving.has(id)) { const m = prevL.masts.find((x) => x.id === id); st.leaving.set(id, { ...m.hm, workers: [] }); st.grow.set(id, 0.999); }
         for (const id of nowAboard) st.leaving.delete(id);
-        st.mastT0 = now;
+        st.mastT0 = now; for (const id of st.leaving.keys()) st.mastAt.delete(id);
         // A waking mate climbs out of their hammock and walks forward to the mast; one going to rest walks back.
         for (const id of woke) {
           const b = prevL.chars.find((c) => c.key === `home:${id}` && c.zone === 'wardroom'); if (!b) continue;
-          st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'wake', t0: now, look: b.look, rel: b.x - prevL.wardroom.berthX });
+          st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'wake', t0: now, look: b.look, rel: b.x - prevL.wardroom.berthX, bed: b.y, hang: b.hang, fresh: true });
         }
         for (const id of slept) {
           const m = prevL.chars.find((c) => c.key === `home:${id}` && c.zone === 'deck'); if (!m) continue;
-          st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'rest', t0: now + 150, look: m.look, x: m.x });
+          st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'rest', t0: now + 150, look: m.look, x: m.x, fresh: true });
         }
-      } else { st.grow.clear(); st.leaving.clear(); st.trav.clear(); st.ghosts = []; }
-      if (st.grow.size && prevF) { st.pin = pinFor(prevF.k); relayout(st.pin); } else { st.pin = null; relayout(); }
+      } else { st.grow.clear(); st.leaving.clear(); st.mastAt.clear(); st.trav.clear(); st.ghosts = []; }
+      reframe(!prevF); relayout();
+      if (prevF && prevL) easeFrom(prevF, prevL);
       if (mo) {
+        const fresh = [...st.trav.values()].filter((tr) => tr.fresh);
+        // planned on the ship as it stands once the masts have finished moving, which is where mates cross
+        const settled = layout(st.homes, { mode: opts.mode, looks: st.looks, maxMasts: st.fold, leaving: st.leaving, grow: new Map([...st.grow.keys()].map((id) => [id, st.leaving.has(id) ? 0.001 : 1])) });
+        schedule(settled, [...fresh.filter((tr) => tr.dir === 'wake').sort((a, b) => a.rel - b.rel), ...fresh.filter((tr) => tr.dir === 'rest').sort((a, b) => b.x - a.x)]);
+        // a waking mate's mast goes up as they reach it, not seconds before
+        for (const tr of fresh) { delete tr.fresh; if (tr.dir === 'wake' && st.grow.has(tr.id)) st.mastAt.set(tr.id, Math.max(now, tr.t0 + tr.ms - MAST_MS)); }
         const keys = new Set(st.L.chars.map((c) => c.key));
         for (const c of prevL.chars) if (c.kind === 'crew' && !keys.has(c.key)) st.ghosts.push({ c, t0: now, mast: c.mast && c.mast.id, x0: c.mast ? c.mast.x0 : 0 });
         for (const k of st.seen.keys()) if (!keys.has(k)) st.seen.delete(k);
@@ -1419,33 +1519,23 @@
       if (!motion()) { stop(); draw(performance.now()); } else start();
     }
 
-    // While masts are raised or struck the scale and waterline hold still: the largest whole scale at
-    // which both the fleet that is leaving and the one arriving fit, worked out again on a resize.
-    function pinFor(prevK) {
-      const [cw, ch] = st.css; const dpr = st.back[0] / cw || st.dpr; const inset = opts.inset ? opts.inset() : 0;
-      const end = layout(st.homes, { mode: opts.mode, looks: st.looks, maxMasts: st.maxMasts });
-      const widest = layout(st.homes, { mode: opts.mode, looks: st.looks, grow: new Map([...st.grow].map(([id]) => [id, 1])), leaving: st.leaving });
-      const k = Math.min(frame(end, cw, ch, dpr, null, inset).k, frame(widest, cw, ch, dpr, null, inset).k, prevK || Infinity);
-      return { k, wl: Math.max(frame(widest, cw, ch, dpr, { k }, inset).wl, frame(end, cw, ch, dpr, { k }, inset).wl) };
-    }
-    // Masts ease between no width and their own; when every mast has settled the scale may change,
-    // and the old frame fades out over the new one rather than jumping.
+    // Masts ease between no width and their own.
     function stepMasts() {
       if (!st.grow.size) return false;
-      const p = clamp01((performance.now() - st.mastT0) / MAST_MS); const e = easeInOut(p);
+      const now = performance.now(); let done = true;
       for (const id of [...st.grow.keys()]) {
+        const p = clamp01((now - (st.mastAt.get(id) ?? st.mastT0)) / MAST_MS); const e = easeInOut(p);
+        if (p < 1) done = false;
         if (st.leaving.has(id)) st.grow.set(id, 1 - e); else st.grow.set(id, Math.max(0.001, e));
       }
-      if (p >= 1) {
-        st.grow.clear(); st.leaving.clear();
-        const old = st.F;
-        const snap = document.createElement('canvas'); snap.width = cv.width; snap.height = cv.height; snap.getContext('2d').drawImage(cv, 0, 0);
-        st.pin = null; relayout();
-        if (old && (old.k !== st.F.k || old.wl !== st.F.wl)) st.fade = { img: snap, k: old.k, t0: performance.now() };
+      if (done) {
+        st.grow.clear(); st.leaving.clear(); st.mastAt.clear();
+        const oldF = st.F; const oldL = st.L;
+        reframe(false); relayout(); easeFrom(oldF, oldL);
         buildOverlay();
         return true;
       }
-      relayout(st.pin); placeButtons();
+      relayout(); placeButtons();
       return true;
     }
 
@@ -1476,9 +1566,15 @@
       if (!st.fleet || scene.parentNode !== root) return;
       refit();
     });
+    // A new room size picks the scale afresh; when only what covers the scene changed (the full view's
+    // key opening or closing), the ship eases to its new place.
     function refit() {
       if (!st.fleet || scene.parentNode !== root) return;
-      relayout(st.grow.size ? (st.pin = pinFor()) : null); buildOverlay(); draw(performance.now());
+      const room = `${st.back[0]}x${st.back[1]}`; const same = room === st.room; st.room = room;
+      const oldF = st.F; const oldL = st.L;
+      reframe(true); relayout();
+      if (same) easeFrom(oldF, oldL);
+      buildOverlay(); draw(performance.now());
     }
     try { ro.observe(scene, { box: 'device-pixel-content-box' }); } catch { ro.observe(scene); }
     const io = new IntersectionObserver((es) => { st.visible = es[0].isIntersecting; if (st.visible) start(); else stop(); });
@@ -1507,8 +1603,8 @@
           masts: settled.length, sails: Object.fromEntries([...settled, L.mizzen].map((m) => [m.kind === 'own' ? 'own' : m.kind === 'mizzen' ? 'mizzen' : m.id, m.sail])),
           resting: L.resting.length, zones: Object.fromEntries(L.chars.map((c) => [c.key, c.zone])),
           raising: [...st.grow.keys()].filter((id) => !st.leaving.has(id)), striking: [...st.leaving.keys()], walking: [...st.trav.keys()],
-          walkers: [...st.trav].map(([key, tr]) => { const w = walkerAt(L, tr, performance.now()); return w && { key, x: w.x, y: w.y, pose: w.pose, stray: w.stray }; }).filter(Boolean),
-          strays: st.walkBad, fading: st.ghosts.length, cover: F.cover,
+          walkers: [...st.trav].map(([key, tr]) => { const w = walkerAt(L, tr, performance.now()); return w && { key, x: w.x, y: w.y, pose: w.pose, stray: w.stray, hit: w.hit }; }).filter(Boolean),
+          strays: st.walkBad, walkHits: st.walkHit, fading: st.ghosts.length, cover: F.cover,
           problems: check(L, F), scroll: [scene.scrollWidth, scene.clientWidth, scene.scrollHeight, scene.clientHeight, root.scrollWidth, root.clientWidth],
         };
       },

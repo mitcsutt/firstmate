@@ -1991,8 +1991,8 @@ deck_mate() {  # <mate home> <workers JSON array>; republishes that mate's summa
     mv "$1/state/next.json" "$1/state/home-summary.json"
 }
 
-deck_watch() {  # starts recording, every 30 ms, which masts are raised and struck on the band, anything out of place, who walks and how long departed crew fade
-  page_js "clearInterval(window.__deckT); window.__deck = { raised: [], struck: [], bad: [], walked: 0, fadeFrom: 0, fadeTo: 0 }; window.__deckT = setInterval(() => { const g = FmFleet.geometry(); if (!g) return; for (const id of g.raising) if (!__deck.raised.includes(id)) __deck.raised.push(id); for (const id of g.striking) if (!__deck.struck.includes(id)) __deck.struck.push(id); for (const p of g.problems) if (!__deck.bad.includes(p)) __deck.bad.push(p); for (const w of g.walkers) if (w.stray && !__deck.bad.includes(w.key + ' off the decks')) __deck.bad.push(w.key + ' off the decks'); if (g.strays && !__deck.bad.includes('strays')) __deck.bad.push('strays'); __deck.walked = Math.max(__deck.walked, g.walkers.length); if (g.fading) { __deck.fadeFrom = __deck.fadeFrom || performance.now(); __deck.fadeTo = performance.now(); } }, 30); return 1" >/dev/null
+deck_watch() {  # starts recording, every 30 ms, which masts are raised and struck on the band, anything out of place (a walker off the decks or through the captain, wheel or bell), who walks and how long departed crew fade
+  page_js "clearInterval(window.__deckT); window.__deck = { raised: [], struck: [], bad: [], walked: 0, fadeFrom: 0, fadeTo: 0 }; window.__deckT = setInterval(() => { const g = FmFleet.geometry(); if (!g) return; for (const id of g.raising) if (!__deck.raised.includes(id)) __deck.raised.push(id); for (const id of g.striking) if (!__deck.struck.includes(id)) __deck.struck.push(id); for (const p of g.problems) if (!__deck.bad.includes(p)) __deck.bad.push(p); for (const w of g.walkers) if (w.stray && !__deck.bad.includes(w.key + ' off the decks')) __deck.bad.push(w.key + ' off the decks'); if (g.strays && !__deck.bad.includes('strays')) __deck.bad.push('strays'); if (g.walkHits && !__deck.bad.includes('walked through the captain, wheel or bell')) __deck.bad.push('walked through the captain, wheel or bell'); __deck.walked = Math.max(__deck.walked, g.walkers.length); if (g.fading) { __deck.fadeFrom = __deck.fadeFrom || performance.now(); __deck.fadeTo = performance.now(); } }, 30); return 1" >/dev/null
 }
 
 deck_settled() {  # <mast count>; true once the band has that many masts and none is moving
@@ -2063,6 +2063,57 @@ test_page_ship_sails_sky_and_size_follow_the_fleet() {
   assert_contains "$out" "false|0|0|0|dusk" "reduced motion keeps the sky still and changes the fleet with no mast animation"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "the Ship's sails, sky, size and masts follow the fleet"
+}
+
+deck_scale() {  # starts recording, on every frame, each scale the ship is drawn at and whether walking mates ever overlap
+  page_js "cancelAnimationFrame(window.__ksT); window.__ks = []; window.__met = 0; const f = () => { const g = FmFleet.geometry(); if (g) { if (__ks[__ks.length - 1] !== g.k) __ks.push(g.k); const ws = g.walkers.filter((w) => w.pose !== 'wait'); for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) if (Math.abs(ws[i].x - ws[j].x) < 16 && Math.abs(ws[i].y - ws[j].y) < 22) __met++; } window.__ksT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+}
+
+deck_quiet() {  # <mate> <zone>; true once that mate is in that zone and nothing on the ship moves
+  deck_geo "g.zones['home:$1'] + ' moving=' + (g.raising.length + g.striking.length + g.walking.length)" | grep -q "$2 moving=0"
+}
+
+test_ship_holds_its_scale_through_a_change() {
+  local home url out size view w h
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-scale-$$"
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS="--force-device-scale-factor=2"
+  home=$(deck_home deck-scale 3)
+  deck_mate "$TMP_ROOT/deck-scale-mate-2" '[]' || fail "rest mate-2"
+  url=$(deck_open "$home" ship)
+  for size in modal:1440:900 modal:1920:1080 band:1920:1080 band:900:800 band:1440:900; do
+    IFS=: read -r view w h <<<"$size"
+    chrome-devtools-axi resize "$w" "$h" >/dev/null 2>&1
+    sleep 0.5
+    if [ "$view" = modal ]; then page_js "if (!FmFleet.state.modal) document.querySelector('#flExpand').click(); return 1" >/dev/null; else chrome-devtools-axi press Escape >/dev/null 2>&1; fi
+    sleep 0.8
+    deck_watch
+    deck_scale
+    # each pair rests one mate before waking the other: published apart, the ship in between is never wider than at either end
+    deck_mate "$TMP_ROOT/deck-scale-mate-1" '[]' || fail "rest mate-1"
+    deck_mate "$TMP_ROOT/deck-scale-mate-2" '[{"id":"m2-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""},{"id":"m2-b","kind":"ship","project":"acme/web","title":"Second job","state":"working","detail":""}]' || fail "wake mate-2"
+    wait_for deck_quiet mate-1 wardroom || wait_for deck_quiet mate-1 wardroom || fail "$size: mate-1 goes below and mate-2 comes up: $(deck_geo "JSON.stringify(g.zones)")"
+    sleep 1.2
+    deck_mate "$TMP_ROOT/deck-scale-mate-2" '[]' || fail "rest mate-2"
+    deck_mate "$TMP_ROOT/deck-scale-mate-1" '[{"id":"m1-a","kind":"ship","project":"acme/web","title":"Back again","state":"working","detail":""}]' || fail "wake mate-1"
+    wait_for deck_quiet mate-2 wardroom || wait_for deck_quiet mate-2 wardroom || fail "$size: mate-2 goes below and mate-1 comes up"
+    sleep 1.2
+    out=$(page_js "return [devicePixelRatio, FmFleet.state.modal, __ks.length, __met, __deck.bad.join(), __ks.join('>')].join('|')")
+    assert_contains "$out" "2|$([ "$view" = modal ] && echo true || echo false)|1|0||" "at ${w}x$h in the $view view a mate waking and another resting, and back, never change the ship's scale, and walking mates never pass through each other"
+  done
+
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  sleep 0.8
+  deck_watch
+  page_js "cancelAnimationFrame(window.__ksT); window.__ks = []; const b = document.querySelector('#flDeckBand'); const f = () => { const g = FmFleet.geometry(); if (g) { if (__ks[__ks.length - 1] !== g.k) __ks.push(g.k); if (g.raising.length && !window.__shrink) { let n = 0; window.__shrink = setInterval(() => { b.style.width = (b.getBoundingClientRect().width - 40) + 'px'; if (++n === 12) clearInterval(__shrink); }, 50); } } window.__ksT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+  deck_mate "$TMP_ROOT/deck-scale-mate-2" '[{"id":"m2-c","kind":"ship","project":"acme/web","title":"Up again","state":"working","detail":""}]' || fail "wake mate-2 again"
+  deck_mate "$TMP_ROOT/deck-scale-mate-1" '[]' || fail "rest mate-1 again"
+  wait_for deck_quiet mate-1 wardroom || wait_for deck_quiet mate-1 wardroom || fail "mate-2 comes up and mate-1 goes below while the band shrinks"
+  out=$(page_js "const ks = __ks; return [ks.length > 1, ks.every((k, i) => !i || k < ks[i - 1]), __deck.bad.join(), ks.join('>')].join('|')")
+  assert_contains "$out" "true|true||" "shrinking the band while one mast is raised and another struck steps the ship down one scale at a time, never back up"
+  page_js "document.querySelector('#flDeckBand').style.width = ''; return 1" >/dev/null
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the Ship holds its scale through every change of fleet and steps only when the room changes"
 }
 
 add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 sign-off, Q5 wait, Q6 legacy record with no kind
@@ -2163,6 +2214,7 @@ fm_test_run \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \
+  test_ship_holds_its_scale_through_a_change \
   test_fleet_is_built_from_each_homes_published_summary \
   test_an_idle_mate_stays_on_deck_and_only_a_down_one_greys_out \
   test_reviews_have_their_own_order_count_and_press_wording \
