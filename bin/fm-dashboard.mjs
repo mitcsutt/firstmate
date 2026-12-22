@@ -96,7 +96,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
-  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, parseUntil, readAsk, recordAnswer, recordSignoffAnswer, signoffCoverage, validId,
+  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, migrateBranchSignoffs, mutateAsk, parseUntil, readAsk, recordAnswer, recordSignoffAnswer, signoffCoverage, validId,
   wakeSignoff, withLock, isItemized,
 } from './fm-ask.mjs';
 
@@ -1200,6 +1200,11 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
 
   function refresh() {
     let snap;
+    try {
+      migrateBranchSignoffs(dirs.asks, now());
+    } catch (err) {
+      process.stderr.write(`fm-dashboard: branch sign-off migration failed: ${err.message}\n`);
+    }
     try {
       snap = snapshot();
     } catch (err) {

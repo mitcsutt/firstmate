@@ -51,6 +51,9 @@
 #                                hold instead of closing it; on a question whose
 #                                options carry --verb, only the go option lifts it
 #   --source <who>, --source-ref <id>   a question or sign-off a source filed (below)
+#   --ready-branch <branch>      a ready local branch: files the question "Land
+#                                <branch> on main: <title>" with Land it on main (go)
+#                                and Needs changes; pass --task <held task> --release
 #
 # Misfiling is refused: a question, command or `signoff --subject other` whose title
 # starts "Review"/"Re-review" or whose options say "Reviewed" is a review (pass

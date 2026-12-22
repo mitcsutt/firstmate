@@ -37,7 +37,8 @@ If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; i
   | A quick call firstmate is blocked on, including a yes on a drafted reply, post or ticket change | `question` | Needs your answer |
   | An exact command the captain must run | `command` | Needs your answer |
   | A review a teammate asked the captain for (their TRD, PR or doc) | `review --requested-by <who>`, plus `--urgent <why>` when someone is chasing | Your queue: To review |
-  | Finished firstmate work waiting on a go-ahead (report, design, branch, draft PR, a retest) | `signoff` (see "Sign-offs") | Your queue: To sign off |
+  | A local-only ready branch waiting on the captain's word to land | `question` via `--ready-branch <branch>` (see "Sign-offs") | Needs your answer |
+  | Finished firstmate work waiting on a go-ahead (report, design, draft PR, a retest) | `signoff` (see "Sign-offs") | Your queue: To sign off |
   | Waiting on anyone other than the captain | `wait --waiting-on <who>` | Waiting on others |
 
   `bin/fm-ask.sh` refuses an ask that reads as another kind, such as a review filed as a question or a wait on the captain; file it under the kind the refusal names rather than rewording it to get past the check.
@@ -75,8 +76,10 @@ If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; i
 ### Sign-offs
 
 Finished work that waits on the captain's go-ahead is a sign-off, never a question.
-That covers a scout report that recommends building, a design round, a local-only ready branch, and a PR whose merge needs the captain's word.
-File it at the point you would otherwise tell the captain in chat that it is ready, with `bin/fm-ask.sh add --kind signoff --subject pr|prready|plan|design|branch --title <title> --item <label> ...`.
+That covers a scout report that recommends building, a design round, and a PR whose merge needs the captain's word.
+A local-only ready branch is the exception: the captain can land it now, so file it as a question with `bin/fm-ask.sh add --ready-branch <branch> --title <title> --task <held task> --release`, which puts `Land it on main` first and `Needs changes` second under "Needs your answer".
+The dashboard turns an open `branch` sign-off with no answer into that same question once; a held or answered one stays a sign-off.
+File it at the point you would otherwise tell the captain in chat that it is ready, with `bin/fm-ask.sh add --kind signoff --subject pr|prready|plan|design --title <title> --item <label> ...`.
 `bin/fm-ask.sh --help` owns the item fields, and the subject fills in the four buttons and what each says happens next.
 Give each item its link, path or branch, put the key points as `--context` bullets and any cross-repo order as a `Merge order:` line, and pass `--task <held task> --release` when a captain hold backs it.
 A sign-off sits under "Your queue", "To sign off" on the page, with its own count, and never counts as a question.
@@ -91,7 +94,7 @@ What each button means:
 | `Make it live`, `Make all N live` | Mark each draft PR ready on GitHub in merge order, waiting for every earlier PR first, and let a PR that is failing checks go live once they pass. This never merges: with merge authority off, file a `prready` sign-off once it is green. |
 | `Merge it` | The captain's explicit word to merge that PR, so merge it through `bin/fm-pr-merge.sh`, which refuses a PR whose base is not the repository's default branch. The mergeable-PR check (`config/pr-mergeable`) files the same word as a question under "Needs your answer" naming its held task: its `Merge it` answer releases the hold, so run `bin/fm-pr-merge.sh <that task> <PR url>`; any other answer closes the task and nothing merges. |
 | `Approve: build it`, `Go with this design` | Release the held item and dispatch, or promote the scout, under the normal delivery mode. |
-| `Land it on main` | The captain's explicit word to land that local-only branch, so use `bin/fm-merge-local.sh`. Nothing is pushed. |
+| `Land it on main` | The captain's explicit word to land that local-only branch, so use `bin/fm-merge-local.sh`. Nothing is pushed. On a ready-branch question it arrives as the keyed answer that releases its held task; any other answer closes the task and nothing lands. |
 | A hold button (`Looks good, keep in draft` and its kin) | Record the sign-off and change nothing. The ask sleeps with no wake time, and the page offers the go button from "On hold". |
 | `Needs changes…`, `Another round…` | Steer or relaunch the worker with the note. File a new sign-off when the fix is ready. |
 | `Not needed…`, `Throw it away…` | The captain has confirmed. Close the PR on GitHub (never its branch), close the backlog item, or, for `Throw it away…`, delete that branch: that is the explicit authority to discard it. |

@@ -1204,6 +1204,37 @@ test_the_server_keeps_serving_while_an_answer_is_delivered() {
   pass "the server keeps serving while an answer is delivered, and refuses a second one meanwhile"
 }
 
+test_an_open_branch_sign_off_becomes_a_land_question_once() {
+  local home url code rev
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "branch sign-off migration # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home branch-migrate)
+  add_notifier "$home"
+  run_captain "$home" hold land-a --title "Land fm/footer" --reason "Land it?" --repo sample >/dev/null || fail "hold"
+  ask "$home" add --kind signoff --subject branch --title "Footer links" --context "- tests pass" --task land-a --release \
+    --item "Footer links" --item-branch fm/footer >/dev/null || fail "add open"
+  ask "$home" add --kind signoff --subject branch --title "Held branch" --item fm/held --item-branch fm/held >/dev/null || fail "add held"
+  ask "$home" answer Q2 --via chat --choice "Looks good, hold" >/dev/null || fail "hold Q2"
+  ask "$home" add --kind signoff --subject branch --title "Landed branch" --item fm/landed --item-branch fm/landed >/dev/null || fail "add answered"
+  ask "$home" answer Q3 --via chat --choice "Land it on main" >/dev/null || fail "answer Q3"
+  url=$(start "$home") || fail "start: $url"
+  wait_for state_has "$url" '"title":"Land fm/footer on main: Footer links"' || fail "the page shows the land question"
+  assert_equals "question|Land fm/footer on main: Footer links|land-a|true|Land it on main:go Needs changes:changes" \
+    "$(field "$home" Q1 '[.kind, .title, .task, (.release | tostring), ([.options[] | "\(.label):\(.verb)"] | join(" "))] | join("|")')" "an open branch sign-off becomes the land question"
+  assert_contains "$(field "$home" Q1 .context)" "Footer links: fm/footer" "and keeps what it lands"
+  assert_equals "signoff signoff" "$(field "$home" Q2 .kind) $(field "$home" Q3 .kind)" "held and answered sign-offs stay as they are"
+  rev=$(field "$home" Q1 .revision)
+  ask "$home" add --kind question --title "Nudge a refresh" --option Ok >/dev/null || fail "nudge"
+  sleep 1.5
+  assert_equals "$rev" "$(field "$home" Q1 .revision)" "a later refresh changes nothing"
+  code=$(post "$url" "{\"id\":\"Q1\",\"revision\":$rev,\"action\":\"answer\",\"choice\":\"Land it on main\"}")
+  assert_equals 200 "$code" "land: $(cat "$POST_OUT")"
+  assert_contains "$(note_of "$home" Q1)" ", released: Land it on main" "landing releases the held task"
+  pass "an open branch sign-off becomes the land question once; held and answered ones stay"
+}
+
 test_a_sign_off_press_shows_sending_at_once_and_sends_once() {
   local home url out
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
@@ -1213,14 +1244,14 @@ test_a_sign_off_press_shows_sending_at_once_and_sends_once() {
   fi
   home=$(make_home signoff-pending)
   add_notifier "$home"
-  run_captain "$home" hold land-it --title "Land fm/sample" --reason "Land it?" --repo sample >/dev/null || fail "hold"
-  ask "$home" add --kind signoff --subject branch --title "Sample branch" --task land-it --release \
-    --item "fm/sample" --item-branch fm/sample >/dev/null || fail "add"
+  run_captain "$home" hold plan-it --title "Sample plan" --reason "Build it?" --repo sample >/dev/null || fail "hold"
+  ask "$home" add --kind signoff --subject plan --title "Sample plan" --task plan-it --release \
+    --item "Sample plan" --item-path "$home/plan.md" >/dev/null || fail "add"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-pending-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1
-  out=$(page_eval "(() => { const c = () => document.getElementById('Q1'); const go = () => [...c().querySelectorAll('button')].find((b) => /^Land it on main/.test(b.innerText)); go().click(); go().click(); c().querySelectorAll('button.abtn').forEach((b) => b.click()); const b = go(); return [b.innerText.replace(/\\s+/g, ' '), b.getAttribute('aria-busy'), [...c().querySelectorAll('button.abtn')].every((x) => x.disabled)].join('|'); })()")
+  out=$(page_eval "(() => { const c = () => document.getElementById('Q1'); const go = () => [...c().querySelectorAll('button')].find((b) => /^Approve: build it/.test(b.innerText)); go().click(); go().click(); c().querySelectorAll('button.abtn').forEach((b) => b.click()); const b = go(); return [b.innerText.replace(/\\s+/g, ' '), b.getAttribute('aria-busy'), [...c().querySelectorAll('button.abtn')].every((x) => x.disabled)].join('|'); })()")
   assert_contains "$out" "Sending to Firstmate…|true|true" "the pressed button says it is sending and every action waits"
   wait_for state_has "$url" '"status":"answered"' || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the answer lands"; }
   sleep 0.5
@@ -1236,7 +1267,7 @@ test_signoffs_have_their_own_count_order_and_never_alert() {
   home=$(dash_home signoff-order)
   ask "$home" add --kind question --title "A question" --option A >/dev/null || fail "add question"
   add_stack "$home" || fail "add stack"
-  ask "$home" add --kind signoff --subject branch --title "Token rule" --item "fm/token-rule" --item-branch fm/token-rule >/dev/null || fail "add branch"
+  ask "$home" add --kind signoff --subject plan --title "Token rule" --item "Token rule plan" --item-path "$home/plan.md" >/dev/null || fail "add plan"
   ask "$home" add --kind signoff --subject design --title "Held design" --item "Mockup" --item-path "$home/m.html" >/dev/null || fail "add design"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q4","revision":1,"action":"answer","choice":"Like it, not yet"}')
@@ -1437,8 +1468,8 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   home=$(dash_home signoff-page)
   ask "$home" add --kind question --title "Keep the export on?" --option Yes --option No >/dev/null || fail "add question"
   add_stack "$home" || fail "add stack"
-  ask "$home" add --kind signoff --subject branch --title "One token rule" --context "Every command reads the same token." \
-    --chip "tests pass" --item "fm/token-rule" --item-branch fm/token-rule --item-commits 3 >/dev/null || fail "add branch"
+  ask "$home" add --kind signoff --subject design --title "One token rule" --context "Every command reads the same token." \
+    --chip "tests pass" --item "Token mockup" --item-path "$home/mockup.html" >/dev/null || fail "add design"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-signoff-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
@@ -1452,7 +1483,7 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   assert_contains "$out" "Firstmate takes them out of draft in merge order. You are still asked before each merges." "every button says what happens next"
   assert_contains "$out" "Looks good, keep in draft" "the hold button"
   out=$(page_eval "[...document.querySelectorAll('#Q3 .acts .abtn')].map((b) => b.firstChild.textContent).join(' | ')")
-  assert_contains "$out" "Land it on main | Looks good, hold | Needs changes… | Throw it away…" "a branch has its own words"
+  assert_contains "$out" "Go with this design | Like it, not yet | Another round… | Not needed…" "a design has its own words"
   out=$(page_eval "document.querySelector('#grp-signoff').innerText")
   assert_not_contains "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" "review" "the sign-off group never calls finished work a review"
   page_eval "document.querySelector('#Q2 .so__items .it:nth-child(2) .tick').click()" >/dev/null
@@ -1784,7 +1815,7 @@ add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 
       --item "acme/web 6079" --item-repo acme/web --item-number 6079 --item-url https://github.com/acme/web/pull/6079 >/dev/null &&
     ask "$1" add --kind review --title "Review TRD ABC-123" --requested-by Alice --urgent "Alice asked for it before Friday" \
       --item "ABC-123 TRD" --item-url https://example.com/abc-123 >/dev/null &&
-    ask "$1" add --kind signoff --subject branch --title "One token rule" --item fm/token-rule --item-branch fm/token-rule >/dev/null &&
+    ask "$1" add --kind signoff --subject plan --title "One token rule" --item "Token rule plan" --item-path "$1/plan.md" >/dev/null &&
     ask "$1" add --kind wait --title "Carol reviews" --waiting-on Carol >/dev/null || return 1
   jq 'del(.kind) | .id = "Q6" | .n = 6 | .key = "legacy" | .title = "Legacy ask with no kind"' "$1/state/asks/Q1.json" > "$1/state/asks/Q6.json"
 }
@@ -1854,6 +1885,7 @@ fm_test_run \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
   test_a_merge_question_releases_its_task_only_on_the_merge_option \
   test_the_server_keeps_serving_while_an_answer_is_delivered \
+  test_an_open_branch_sign_off_becomes_a_land_question_once \
   test_a_sign_off_press_shows_sending_at_once_and_sends_once \
   test_signoffs_have_their_own_count_order_and_never_alert \
   test_signoff_row_requests_reach_firstmate_without_answering \

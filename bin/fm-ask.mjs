@@ -142,6 +142,56 @@ export const SIGNOFF_ACTIONS = {
     ITEM_DROP,
   ],
 };
+// A ready local branch is a question the captain can act on now: landing it comes first.
+export const LAND_OPTIONS = [
+  act('go', 'Land it on main', 'Firstmate fast-forwards your local main to this branch. Nothing is pushed.', 'firstmate'),
+  act('changes', 'Needs changes', 'Your note goes to Firstmate. Nothing lands; it asks again when the fix is ready.', 'firstmate'),
+];
+
+// The fields of `add --ready-branch <branch>`: that question, titled for the branch.
+export function readyBranchFields(f) {
+  const { ready_branch: branch, ...rest } = f;
+  if (rest.kind && rest.kind !== 'question') throw new AskError('--ready-branch files a question; leave out --kind');
+  if (rest.options) throw new AskError('--ready-branch sets its own options; leave out --option');
+  if (!rest.title) throw new AskError('--ready-branch needs --title');
+  return {
+    ...rest,
+    kind: 'question',
+    title: `Land ${branch} on main: ${rest.title}`,
+    key: rest.key ?? `land-${branch}`,
+    source_ref: rest.source_ref ?? branch,
+    options: LAND_OPTIONS,
+  };
+}
+
+// Rewrites each open branch sign-off with no answered item into that question, in place, so its
+// id and held task stay; a held or answered one is left as it is. Returns the ids it moved.
+export function migrateBranchSignoffs(asksDir, now = new Date()) {
+  const moved = [];
+  for (const r of listAsks(asksDir)) {
+    const items = r.items || [];
+    if (r.kind !== 'signoff' || r.subject !== 'branch' || r.status !== 'open' || !items.length || items.some((it) => it.answer)) continue;
+    mutateAsk(asksDir, r.id, (cur) => {
+      const names = cur.items.map((it) => it.branch || it.label);
+      const named = cur.items.filter((it) => it.branch && it.label !== it.branch).map((it) => `- ${it.label}: ${it.branch}`);
+      const links = cur.items.filter((it) => it.url).map((it) => ({ label: it.label, url: it.url }));
+      delete cur.subject;
+      delete cur.items;
+      delete cur.urgent;
+      return applyFields(cur, {
+        kind: 'question',
+        title: `Land ${names.join(', ')} on main: ${cur.title}`,
+        context: [cur.context, ...named].filter(Boolean).join('\n') || null,
+        ...(links.length ? { links: [...(cur.links || []), ...links] } : {}),
+        source_ref: names.join(', '),
+        options: LAND_OPTIONS,
+      }, now, { reclassify: true });
+    }, now);
+    moved.push(r.id);
+  }
+  return moved;
+}
+
 // A review's three actions. "Not yet" parks it (no wake time); the page can put it back.
 export const REVIEW_ACTIONS = [
   act('go', 'Done', 'You posted the review; Firstmate updates the ticket and takes it off your list.', 'captain'),
@@ -795,6 +845,7 @@ function parseFieldArgs(args) {
       case '--subject': f.subject = take(i, a); i += 1; break;
       case '--source': f.source = take(i, a); i += 1; break;
       case '--source-ref': f.source_ref = take(i, a); i += 1; break;
+      case '--ready-branch': f.ready_branch = take(i, a); i += 1; break;
       case '--item':
         lastItem = { label: take(i, a) };
         (f.items ??= []).push(lastItem);
@@ -860,7 +911,7 @@ export function main(argv, env = process.env) {
   switch (cmd) {
     case 'add': {
       const { f, flags } = parseFieldArgs(rest);
-      emit(addAsk(asks, f, new Date(), flags), flags.json);
+      emit(addAsk(asks, f.ready_branch === undefined ? f : readyBranchFields(f), new Date(), flags), flags.json);
       return 0;
     }
     case 'update': {
