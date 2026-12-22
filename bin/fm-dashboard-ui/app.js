@@ -276,10 +276,16 @@ const activeTray = () => S.tray.filter((t) => t.stage !== 'undone');
 /* ================= records -> page objects ================= */
 function normOpts(opts) { return (opts || []).map((o) => ({ ...o, raw: o.label, label: normLabel(o.label, whoOf(o).who) })); }
 const isOpen = FmOrder.isOpen;
+// A command ask shown as a do-this card words its terminal answers like the action form; the stored label is still what is sent.
+function doThisOpts(r, opts) {
+  if (r.kind !== 'command' || !FmOrder.isDoThis(r)) return opts;
+  const word = (o) => (/^(i ran it|ran it|done)\b/i.test(o.raw) ? 'Done' : /^(don[’']?t run|do not run|not running)/i.test(o.raw) ? 'Could not do it' : null);
+  return opts.map((o) => ({ ...o, label: word(o) || o.label }));
+}
 function askFrom(r) {
   return {
     id: r.id, kind: r.kind, title: voice(r.title), links: r.links || [], chips: r.chips || [], since: r.since, context: r.context,
-    options: normOpts(r.options), command: r.command, place: r.place || null, steps: r.steps || [], created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
+    options: doThisOpts(r, normOpts(r.options)), command: r.command, place: r.place || null, steps: r.steps || [], created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
     revision: r.revision, task: r.task || null, outcome: r.outcome || null,
   };
 }

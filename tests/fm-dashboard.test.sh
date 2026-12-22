@@ -1874,12 +1874,12 @@ test_page_shows_your_queue_with_reviews_first_and_urgent_marked() {
 }
 
 test_page_shows_browser_steps_as_do_this_and_commands_as_terminal() {
-  local home url out link
+  local home url out link opts
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
   home=$(dash_home doth)
   ask "$home" add --kind action --title "Retry the CI job" --place Buildkite --step "Open the build" --step "Press Retry on the failed apply job" --link "Build 9368=https://buildkite.com/acme/web/builds/9368" >/dev/null || fail "add action"
-  ask "$home" add --kind command --title "Run the audit" --command "bin/audit.sh --all" --option "I ran it" >/dev/null || fail "add command"
-  ask "$home" add --kind command --title "Old prose ask" --command "true" --link "Build=https://buildkite.com/acme/web/builds/1" >/dev/null || fail "add legacy"
+  ask "$home" add --kind command --title "Run the audit" --command "bin/audit.sh --all" --option "I ran it" --option "Don't run it" >/dev/null || fail "add command"
+  ask "$home" add --kind command --title "Old prose ask" --command "true" --link "Build=https://buildkite.com/acme/web/builds/1" --option "I ran it" --option "Don't run it" >/dev/null || fail "add legacy"
   jq '.command = "Retry the failed job in the Buildkite UI"' "$home/state/asks/Q3.json" > "$home/state/asks/Q3.tmp" && mv "$home/state/asks/Q3.tmp" "$home/state/asks/Q3.json"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-doth-$$"
@@ -1888,9 +1888,12 @@ test_page_shows_browser_steps_as_do_this_and_commands_as_terminal() {
   page_eval "document.querySelector('.seg [data-mode=\"all\"]').click()" >/dev/null
   sleep 1
   out=$(page_eval "[...document.querySelectorAll('.q')].map((q) => q.dataset.id + ':' + (q.querySelector('.cmd__h')?.textContent || '').trim().replace(/Open.*/, '') + ':' + [...q.querySelectorAll('.do__steps li')].map((l) => l.textContent).join('/')).join(' | ')")
+  opts=$(page_eval "[...document.querySelectorAll('.q')].map((q) => q.dataset.id + '=' + [...q.querySelectorAll('.opt__label')].map((l) => l.textContent).join(',')).join(' | ')")
   link=$(page_eval "['target', 'rel', 'href'].map((n) => document.querySelector('.cmd--do a.btn').getAttribute(n)).join(' ')")
   chrome-devtools-axi stop >/dev/null 2>&1
   assert_contains "$out" "Q1:Do this in Buildkite:Open the build/Press Retry on the failed apply job" "an action card says where and lists its steps"
+  assert_contains "$opts" "Q3=Done,Could not do it" "a legacy prose command's answers read like the action form"
+  assert_contains "$opts" "Q2=I ran it,Don't run it" "a real command keeps its own answers"
   assert_contains "$link" "_blank noopener https://buildkite.com/acme/web/builds/9368" "the open button opens a new tab without the opener"
   assert_contains "$out" "Q2:Run this in your terminalCopy:" "a real command keeps the terminal card"
   assert_contains "$out" "Q3:Do this in buildkite.com:Retry the failed job in the Buildkite UI" "a legacy prose command renders as a do-this card"
