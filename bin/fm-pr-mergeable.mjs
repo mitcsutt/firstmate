@@ -15,15 +15,19 @@
 // threads the captain already answered (asked as "resolve them, then merge"). A
 // thread whose last comment is the reviewer's keeps the PR out.
 //
-// ONE QUESTION PER PR. A sign-off ask (subject prready, source github-mergeable,
-// source_ref <repo>#<number>) with one item carrying the head it was filed for.
-// Deduped on (PR URL, head): the same head never asks twice, an open ask from any
-// other source suppresses a new one, a new head updates an unanswered ask in
+// ONE QUESTION PER PR. A question ask (source github-mergeable, source_ref
+// <repo>#<number>@<head>, the PR as its first link) under Needs your answer,
+// because the captain can act on it now. Its first option (verb go) is the merge
+// Firstmate makes; the second (verb changes) sends a note and merges nothing.
+// Deduped on (PR URL, head): the same head never asks twice, an open sign-off from
+// any other source suppresses a new one, a new head updates an unanswered ask in
 // place, and a new head after the captain answered files a fresh one unless it
 // is only a base-branch merge onto the answered head. A PR that stops being
 // mergeable has its ask closed; the same head turning mergeable again reopens
 // that ask without a second wake line. An open wait ask naming the PR is closed
-// when the question is filed.
+// when the question is filed. Every run first turns any still-unanswered open
+// sign-off this check filed earlier (subject prready) into the same question in
+// place, keeping its id and held task; an answered or held one is left alone.
 //
 // MERGE PATH. Each question also gets a captain-held backlog task carrying the
 // PR URL (bin/fm-captain-hold.sh hold) and data/<task>/merge-question.json, so
@@ -62,10 +66,12 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  SIGNOFF_ACTIONS, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, reopenAsk, signoffCoverage,
+  addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, reopenAsk, signoffCoverage,
 } from './fm-ask.mjs';
 
 const SOURCE = 'github-mergeable';
+const MERGE = { verb: 'go', label: 'Merge it', detail: 'Firstmate merges it now.', who: 'firstmate' };
+const CHANGES = { verb: 'changes', label: 'Needs changes', detail: 'Your note goes to Firstmate. Nothing merges; it asks again after new commits.', who: 'firstmate' };
 const RULES_TTL = 24 * 3600;
 const BLIND_REPEAT = 3600;
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -161,7 +167,42 @@ export function ownerGroups(text, files) {
 // True when CODEOWNERS (text) assigns an owner to at least one of `files`.
 export const codeownersOwnAny = (text, files) => ownerGroups(text, files).length > 0;
 
-const mergeOnlyOn = (p, head) => Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
+// Read both this check's questions and the sign-offs it filed before them.
+const legacy = (r) => r.kind === 'signoff';
+const headOf = (r) => (legacy(r) ? (r.items || [])[0]?.head : String(r.source_ref || '').split('@')[1]) || null;
+const urlOf = (r) => (legacy(r) ? (r.items || [])[0]?.url : (r.links || [])[0]?.url) || null;
+const isAnswered = (r) => (legacy(r) ? Boolean((r.items || [])[0]?.answer) : Boolean(r.answer) && r.answer.action !== 'later');
+
+// Turns this check's unanswered open prready sign-offs into merge questions in
+// place: same id, key and held task, so re-running finds nothing left to move.
+export function migrateSignoffs(asksDir, now = new Date()) {
+  const moved = [];
+  for (const r of listAsks(asksDir)) {
+    if (r.kind !== 'signoff' || r.subject !== 'prready' || r.source !== SOURCE || r.status !== 'open') continue;
+    const it = (r.items || [])[0];
+    const pr = r.source_ref || (it && it.repo && it.number ? `${it.repo}#${it.number}` : null);
+    if (!it || it.answer || !it.url || !pr) continue;
+    mutateAsk(asksDir, r.id, (cur) => {
+      const go = (cur.options || []).find((o) => o.verb === 'go') || MERGE;
+      const head = cur.items[0].head;
+      delete cur.subject;
+      delete cur.items;
+      delete cur.urgent;
+      return applyFields(cur, {
+        kind: 'question',
+        title: `Merge ${pr}: ${cur.title}`,
+        links: [{ label: pr, url: it.url }],
+        source: SOURCE,
+        source_ref: head ? `${pr}@${head}` : pr,
+        options: [{ ...MERGE, label: go.label, detail: go.detail || MERGE.detail }, CHANGES],
+      }, now, { reclassify: true });
+    }, now);
+    moved.push(r.id);
+  }
+  return moved;
+}
+
+const mergeOnlyOn = (p, head) =>Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
 
 function readJson(file, fallback) {
   try {
@@ -194,6 +235,7 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
   let st = readJson(stateFile, null);
   if (!st || st.schema !== 'fm-pr-mergeable.v1' || typeof st.prs !== 'object') st = { schema: 'fm-pr-mergeable.v1', attempt_at: 0, prs: {}, rules: {}, blind: null };
   st.rules ||= {};
+  migrateSignoffs(dirs.asks, iso);
   if (st.attempt_at && now - st.attempt_at < interval) return 0;
   st.attempt_at = now;
   fs.mkdirSync(dirs.asks, { recursive: true });
@@ -339,26 +381,39 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
       if (v.how === 'update') bullets.push('It is behind its base branch: Firstmate updates the branch, then merges.');
       else if (v.how === 'resolve') bullets.push(`${v.threads} answered review thread${v.threads === 1 ? ' is' : 's are'} still open: resolve ${v.threads === 1 ? 'it' : 'them'} on GitHub, then merge.`);
       else bullets.push('It is up to date with its base branch.');
-      const options = SIGNOFF_ACTIONS.prready.map((o) => ({ ...o, recommended: false }));
+      const options = [{ ...MERGE }, { ...CHANGES }];
       if (v.how === 'update') Object.assign(options[0], { label: 'Update the branch, then merge', detail: 'Firstmate updates the branch, then merges it once the checks pass.' });
       else if (v.how === 'resolve') Object.assign(options[0], { label: 'Merge it once resolved', detail: 'Resolve the answered threads on GitHub; Firstmate then merges it.' });
       return {
-        title: p.title,
+        title: `Merge ${ref(p)}: ${p.title}`,
         context: bullets.map((b) => `- ${b}`).join('\n'),
-        items: [{ label: p.title, url: p.url, repo: p.repo, number: p.number, head: p.head }],
-        source_ref: ref(p),
+        links: [{ label: ref(p), url: p.url }],
+        source: SOURCE,
+        source_ref: `${ref(p)}@${p.head}`,
         options,
         checked_at: iso.toISOString(),
         ...(taskId ? { task: taskId, release: true } : {}),
       };
     },
   };
-  const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, (f.items || []).map((i) => [i.label, i.url, i.head || null]), (f.options || [])[0]?.label]);
+  const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, (f.links || []).map((l) => l.url), (f.options || [])[0]?.label]);
 
-  function signoffs() {
-    return listAsks(dirs.asks).filter((r) => r.kind === 'signoff');
+  const ours = () => listAsks(dirs.asks).filter((r) => (r.kind === 'question' || legacy(r)) && r.source === SOURCE);
+  const mineFor = (url) => ours().filter((r) => r.status !== 'closed' && urlOf(r) === url);
+  // Sign-off coverage from every source, plus the heads this check's closed,
+  // answered questions were filed for.
+  function coverage() {
+    const cov = signoffCoverage(listAsks(dirs.asks).filter((r) => r.kind === 'signoff'));
+    const asked = new Map();
+    for (const r of ours().filter((x) => x.status === 'closed' && isAnswered(x) && headOf(x))) {
+      asked.set(urlOf(r), [...(asked.get(urlOf(r)) || []), headOf(r)]);
+    }
+    return {
+      filed: cov.filed,
+      isCovered: (url, head) => cov.isCovered(url, head) || (asked.get(url) || []).includes(head),
+      heads: (url) => [...cov.heads(url), ...(asked.get(url) || [])],
+    };
   }
-  const mineFor = (url) => signoffs().filter((r) => r.source === SOURCE && r.status !== 'closed' && (r.items || []).some((i) => i.url === url));
   const closeQuiet = (rec, why, keepTask = false) => {
     closeAsk(dirs.asks, rec.id, why, iso);
     if (!keepTask && rec.task) task.retire(rec.task);
@@ -369,13 +424,12 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     const v = judge(p);
     const prev = st.prs[p.url] || {};
     const recs = mineFor(p.url);
-    const cov = signoffCoverage(signoffs());
-    const answered = (r) => Boolean((r.items || [])[0]?.answer);
+    const cov = coverage();
 
     if (cov.filed(SOURCE).has(p.url)) {
       for (const r of recs) closeQuiet(r, 'Firstmate filed its own sign-off for this PR.');
     } else if (!v.mergeable) {
-      for (const r of recs.filter((x) => !answered(x))) {
+      for (const r of recs.filter((x) => !isAnswered(x))) {
         closeQuiet(r, v.reason, true);
         st.prs[p.url] = { ...prev, closed_ask: r.id, closed_head: p.head, task: r.task || prev.task || null };
       }
@@ -383,9 +437,8 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
       const rec = recs[0];
       let file = true;
       if (rec) {
-        const item = rec.items[0];
-        if (item.answer) {
-          if (item.head === p.head || mergeOnlyOn(p, item.head)) file = false;
+        if (isAnswered(rec)) {
+          if (headOf(rec) === p.head || mergeOnlyOn(p, headOf(rec))) file = false;
           else closeQuiet(rec, 'New commits since your answer; asking again.');
         } else {
           file = false;
@@ -401,14 +454,14 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
       }
       if (file && !cov.isCovered(p.url, p.head) && !cov.heads(p.url).some((h) => mergeOnlyOn(p, h))) {
         const back = prev.closed_ask && prev.closed_head === p.head ? listAsks(dirs.asks).find((r) => r.id === prev.closed_ask) : null;
-        if (back && back.status === 'closed' && !answered(back)) {
+        if (back && back.kind === 'question' && back.status === 'closed' && !isAnswered(back)) {
           reopenAsk(dirs.asks, back.id, iso);
           mutateAsk(dirs.asks, back.id, (cur) => applyFields(cur, upsert.fields(p, v, back.task), iso), iso);
           st.prs[p.url] = { ...prev, ask: back.id, task: back.task || null, closed_ask: null };
         } else {
           if (prev.task) task.retire(prev.task);
           const taskId = task.make(p);
-          const rec2 = addAsk(dirs.asks, { kind: 'signoff', subject: 'prready', source: SOURCE, key: `merge-${ref(p)}`, ...upsert.fields(p, v, taskId) }, iso);
+          const rec2 = addAsk(dirs.asks, { kind: 'question', key: `merge-${ref(p)}`, ...upsert.fields(p, v, taskId) }, iso);
           for (const w of listAsks(dirs.asks).filter((x) => x.kind === 'wait' && x.status !== 'closed' && (x.links || []).some((l) => l.url === p.url))) {
             closeAsk(dirs.asks, w.id, `Approved and mergeable; replaced by ${rec2.id}.`, iso);
           }

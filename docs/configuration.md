@@ -1090,7 +1090,7 @@ With the flag present, session start arms `state/pr-mergeable.check.sh`, and the
 It reads `bin/fm-prs.sh mine` at most every 15 minutes, so each pass costs one GraphQL search and the check adds no process of its own.
 A PR is mergeable when GitHub's review decision is `APPROVED`, the checks have passed, and it is up to date, behind its base (asked as "update the branch, then merge"), or blocked only by review threads the captain already answered (asked as "resolve them, then merge").
 A repo that requires no review is asked about only when at least one approval stands and no change request is outstanding.
-Each newly mergeable PR becomes one dashboard sign-off question, and the check prints one wake line for it that reads `check: pr-mergeable: ...`.
+Each newly mergeable PR becomes one dashboard question under "Needs your answer", with the merge as its first option, and the check prints one wake line for it that reads `check: pr-mergeable: ...`.
 The question is deduped on the PR URL and its head commit: an open sign-off from another source suppresses it, a new head updates an unanswered question in place, and a new head after the captain answered asks again unless it is only a merge of the base branch onto the answered head.
 When the PR stops being mergeable its question is closed, and it reopens silently if the same head becomes mergeable again.
 An open wait on the same PR is closed when the question is filed.

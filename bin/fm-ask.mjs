@@ -55,9 +55,12 @@
 //                one item; a PR stack is one item per PR in merge order. Live facts
 //                (checks, comments) are never stored here: a source overlays them on
 //                the snapshot as items[].live
-//   source       signoff only: "firstmate" (filed by firstmate), "github-drafts" (the
-//                dashboard's draft-PR source) or "github-mergeable" (bin/fm-pr-mergeable.sh)
-//   source_ref   signoff only: the id a source finds its own record again by, or null
+//   source       signoff or question: "firstmate" (filed by firstmate), "github-drafts"
+//                (the dashboard's draft-PR source) or "github-mergeable"
+//                (bin/fm-pr-mergeable.sh, which files merge questions)
+//   source_ref   signoff or question: the id a source finds its own record again by, or null
+// A question's options may carry a verb too; when any does and the ask has
+// release, only the go option lifts the held task and every other answer closes it.
 // A review carries items[] and verb-marked options[] the same way (default actions
 // Done, Not yet, Not mine), so a page press answers it like a sign-off.
 // A signoff ask's options[] are its four actions and carry a `verb` of go, hold,
@@ -375,7 +378,7 @@ const FIELD_KINDS = {
   requested_by: [['review'], '--requested-by'],
   requested_at: [['review'], '--requested-at'],
   subject: [['signoff'], '--subject'],
-  source: [['signoff'], '--source'],
+  source: [['signoff', 'question'], '--source'],
   urgent: [['review', 'signoff'], '--urgent'],
   items: [['review', 'signoff'], '--item'],
 };

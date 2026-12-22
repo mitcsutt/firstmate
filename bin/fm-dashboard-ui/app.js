@@ -2451,7 +2451,11 @@ const SUBJ = {
 const REVIEW = { tag: 'Review', icon: 'user', cls: 'kind--review' };
 const isReview = (r) => r.kind === 'review';
 const subj = (r) => (isReview(r) ? REVIEW : SUBJ[r.subject] || SUBJ.other);
-const SO = { text: {}, notes: new Set(), menus: new Set(), compose: null, confirm: null, receipts: {}, focus: null, chain: null, busy: new Set() };
+const SO = { text: {}, notes: new Set(), menus: new Set(), compose: null, confirm: null, receipts: {}, focus: null, chain: null, busy: new Set(), sending: new Map() };
+const SENDING = 'Sending to Firstmate…';
+const spinner = () => h('span', { class: 'spin', 'aria-hidden': 'true' });
+// Whether this press is the one in flight on its card: {verb, item} must match.
+const soSendingAs = (r, verb, item = null) => { const s = SO.sending.get(r.id); return !!s && s.verb === verb && (s.item || null) === (item || null); };
 const foldOf = (k, def = true) => { const v = store.get('fold', {})[k]; return v === undefined ? def : v; };
 function setFold(k, open) { const f = store.get('fold', {}); f[k] = open; store.set('fold', f); }
 // Your queue has two groups, one per queued kind; each shows its waiting items, then any just answered here.
@@ -2538,10 +2542,11 @@ async function soAct(r, verb, { item = null, note = '' } = {}) {
   const option = optOf(r, verb);
   if (!option) return;
   const key = r.id + (item || '');
-  if (SO.busy.has(key)) return;
-  SO.busy.add(key); renderSignoff();
+  // One press per card at a time: the pressed button says it is sending until the server answers.
+  if (SO.sending.has(r.id)) return;
+  SO.sending.set(r.id, { verb, item }); renderSignoff();
   const ok = await soPress(r.id, option, { item, note });
-  SO.busy.delete(key);
+  SO.sending.delete(r.id);
   if (ok) {
     SO.compose = SO.confirm = null; SO.menus.delete(item); delete SO.text[key];
     const after = S.recs.get(r.id);
@@ -2599,18 +2604,19 @@ function soItemLine(r, it, i) {
 }
 function soItemRow(r, it, i) {
   const go = optOf(r, 'go'), a = it.answer;
-  const busy = SO.busy.has(r.id + it.key);
-  const body = it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext()) : it.label;
+  const busy = SO.sending.has(r.id);
+  const mine = soSendingAs(r, 'go', it.key);
+  const body =it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext()) : it.label;
   const li = h('li', { class: 'it', 'data-key': it.key },
     h('span', { class: 'it__n' + (a && (a.verb === 'go' || a.verb === 'hold') ? ' it__n--ok' : ''), title: 'Merge order' }, a && (a.verb === 'go' || a.verb === 'hold') ? ico('check', 'ico--sm') : String(i + 1)),
     h('div', { class: 'it__main' }, h('div', { class: 'it__t' }, body), h('div', { class: 'it__sub' }, h('span', { class: 'mono' }, itemName(it)), liveFacts(it))),
     h('div', { class: 'it__side' }, a ? soItemLine(r, it, i) : [
-      h('button', { type: 'button', class: 'tick', disabled: busy || null, title: `${go.tick || go.label}: ${go.detail || ''}`, onclick: () => soAct(r, 'go', { item: it.key, note: SO.text[r.id + '#note'] || '' }) }, h('span', { class: 'box' }), go.tick || go.label),
-      h('button', { type: 'button', class: 'more', 'aria-label': 'Other choices for ' + itemName(it), 'aria-expanded': String(SO.menus.has(it.key)), onclick: () => { SO.menus.has(it.key) ? SO.menus.delete(it.key) : SO.menus.add(it.key); renderSignoff(); } }, ico('dots', 'ico--sm'))]));
+      h('button', { type: 'button', class: 'tick' + (mine ? ' is-pending' : ''), disabled: busy || null, 'aria-busy': mine ? 'true' : null, title: `${go.tick || go.label}: ${go.detail || ''}`, onclick: () => soAct(r, 'go', { item: it.key, note: SO.text[r.id + '#note'] || '' }) }, mine ? spinner() : h('span', { class: 'box' }), mine ? 'Sending…' : go.tick || go.label),
+      h('button', { type: 'button', class: 'more', disabled: busy || null, 'aria-label': 'Other choices for ' + itemName(it), 'aria-expanded': String(SO.menus.has(it.key)), onclick: () => { SO.menus.has(it.key) ? SO.menus.delete(it.key) : SO.menus.add(it.key); renderSignoff(); } }, ico('dots', 'ico--sm'))]));
   if (!a && SO.menus.has(it.key)) {
-    li.append(h('div', { class: 'it__menu' }, ['hold', 'changes', 'drop'].map((v) => optOf(r, v)).filter(Boolean).map((o) => h('button', { type: 'button', class: 'abtn abtn--sm', onclick: () => {
+    li.append(h('div', { class: 'it__menu' }, ['hold', 'changes', 'drop'].map((v) => optOf(r, v)).filter(Boolean).map((o) => h('button', { type: 'button', class: 'abtn abtn--sm' + (soSendingAs(r, o.verb, it.key) ? ' is-pending' : ''), disabled: busy || null, onclick: () => {
       if (o.verb === 'hold') { SO.menus.delete(it.key); soAct(r, 'hold', { item: it.key }); } else if (o.verb === 'changes') { SO.compose = { id: r.id, item: it.key }; SO.confirm = null; SO.focus = 'compose'; renderSignoff(); } else { SO.confirm = { id: r.id, item: it.key }; SO.compose = null; renderSignoff(); }
-    } }, o.label, h('small', null, o.detail || '')))));
+    } }, o.label, h('small', null, soSendingAs(r, o.verb, it.key) ? SENDING : o.detail || '')))));
   }
   const l = it.live;
   if (l && l.checks === 'fail' && !a) {
@@ -2644,7 +2650,8 @@ function soActions(r) {
   const left = unanswered(r), n = left.length, all = n === (r.items || []).length;
   const go = optOf(r, 'go');
   const key = r.id;
-  const busy = SO.busy.has(key);
+  const busy = SO.sending.has(r.id);
+  const sendingKids = (verb, item, kids) => (soSendingAs(r, verb, item) ? [spinner(), SENDING] : kids);
   if (SO.receipts[r.id] && r.status === 'answered') return soReceipt(r);
   if ((r.items || []).length && !left.length) return h('div', { class: 'handed' }, ico('check-c', 'ico--sm'), h('span', null, 'Every item has your answer. Firstmate works through them in order; the card leaves once they are done.'));
   const target = SO.compose && SO.compose.id === r.id ? SO.compose : null;
@@ -2653,8 +2660,8 @@ function soActions(r) {
     ta.value = SO.text[key + (target.item || '')] || '';
     const changes = optOf(r, 'changes');
     return h('div', { class: 'compose' }, ta, h('div', { class: 'compose__row' },
-      h('button', { type: 'button', class: 'btn btn--sm btn--primary', onclick: () => { const t = ta.value.trim(); if (!t) { ta.focus(); return; } soAct(r, 'changes', { item: target.item, note: t }); } }, ico('send', 'ico--sm'), 'Send to Firstmate'),
-      h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { SO.compose = null; renderSignoff(); } }, 'Cancel'), h('span', null, changes ? changes.detail : '')));
+      h('button', { type: 'button', class: 'btn btn--sm btn--primary', disabled: busy || null, 'aria-busy': busy ? 'true' : null, onclick: () => { const t = ta.value.trim(); if (!t) { ta.focus(); return; } soAct(r, 'changes', { item: target.item, note: t }); } }, ...sendingKids('changes', target.item, [ico('send', 'ico--sm'), 'Send to Firstmate'])),
+      h('button', { type: 'button', class: 'btn btn--sm btn--quiet', disabled: busy || null, onclick: () => { SO.compose = null; renderSignoff(); } }, 'Cancel'), h('span', null, changes ? changes.detail : '')));
   }
   const cf = SO.confirm && SO.confirm.id === r.id ? SO.confirm : null;
   if (cf) {
@@ -2665,17 +2672,21 @@ function soActions(r) {
       : r.subject === 'pr' || r.subject === 'prready' ? `Close ${what} on GitHub? The branches stay; you can reopen them.`
       : r.subject === 'branch' ? `Delete ${what}? ${commits ? `Its ${plural(commits, 'commit')} are lost.` : 'Its commits are lost.'}` : `Close ${what} in your backlog?`;
     return h('div', { class: 'confirm' }, ico('alert', 'ico--sm'), h('span', null, ask), h('span', { class: 'grow' }),
-      h('button', { type: 'button', class: 'btn btn--sm btn--warn', onclick: () => soAct(r, 'drop', { item: cf.item, note: SO.text[key + '#note'] || '' }) }, isReview(r) ? 'Take it off' : r.subject === 'branch' ? 'Delete it' : 'Close it'),
-      h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: () => { SO.confirm = null; renderSignoff(); } }, 'Keep it'));
+      h('button', { type: 'button', class: 'btn btn--sm btn--warn', disabled: busy || null, 'aria-busy': busy ? 'true' : null, onclick: () => soAct(r, 'drop', { item: cf.item, note: SO.text[key + '#note'] || '' }) }, ...sendingKids('drop', cf.item, [isReview(r) ? 'Take it off' : r.subject === 'branch' ? 'Delete it' : 'Close it'])),
+      h('button', { type: 'button', class: 'btn btn--sm btn--quiet', disabled: busy || null, onclick: () => { SO.confirm = null; renderSignoff(); } }, 'Keep it'));
   }
   const stack = isStack(r) && (r.items || []).length > 1;
   const label = stack ? (all ? subst(go.label_all, n) || go.label : subst(go.label_rest, n) || go.label) : go.label;
   const then = stack ? go.detail_all || go.detail : go.detail;
   const note = () => SO.text[key + '#note'] || '';
-  const btn = (o, cls, fn) => h('button', { type: 'button', class: 'abtn' + (cls ? ' ' + cls : ''), disabled: busy || null, onclick: fn }, o.label, h('small', null, o.detail || ''));
-  const kids = [h('div', { class: 'acts' },
-    btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() })),
-    optOf(r, 'hold') ? btn(optOf(r, 'hold'), '', () => soAct(r, 'hold', { note: note() })) : null,
+  const btn = (o, cls, fn, verb = null) => {
+    const on = verb && soSendingAs(r, verb);
+    return h('button', { type: 'button', class: 'abtn' + (cls ? ' ' + cls : '') + (on ? ' is-pending' : ''), disabled: busy || null, 'aria-busy': on ? 'true' : null, onclick: fn },
+      o.label, h('small', null, ...(on ? [spinner(), SENDING] : [o.detail || ''])));
+  };
+  const kids = [h('div', { class: 'acts' + (busy ? ' is-sending' : '') },
+    btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() }), 'go'),
+    optOf(r, 'hold') ? btn(optOf(r, 'hold'), '', () => soAct(r, 'hold', { note: note() }), 'hold') : null,
     optOf(r, 'changes') ? btn(optOf(r, 'changes'), '', () => { SO.compose = { id: r.id, item: null }; SO.confirm = null; SO.focus = 'compose'; renderSignoff(); }) : null,
     optOf(r, 'drop') ? btn(optOf(r, 'drop'), 'abtn--quiet', () => { SO.confirm = { id: r.id, item: null }; SO.compose = null; renderSignoff(); }) : null)];
   if (SO.notes.has(key)) {

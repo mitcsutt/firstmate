@@ -48,7 +48,9 @@
 #   --task <task-id>             a captain-held task the answer resolves through
 #                                fm-inbox.sh answer; --task-home <path> names a
 #                                secondmate home that owns it; --release lifts the
-#                                hold instead of closing it
+#                                hold instead of closing it; on a question whose
+#                                options carry --verb, only the go option lifts it
+#   --source <who>, --source-ref <id>   a question or sign-off a source filed (below)
 #
 # Misfiling is refused: a question, command or `signoff --subject other` whose title
 # starts "Review"/"Re-review" or whose options say "Reviewed" is a review (pass

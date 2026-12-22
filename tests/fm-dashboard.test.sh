@@ -1152,6 +1152,85 @@ test_signoff_on_a_held_task_uses_the_hold_intake_once() {
   pass "a sign-off on a held task uses the hold intake once, when it settles"
 }
 
+merge_question() {  # <home> <task>; a held task and the merge question naming it
+  run_captain "$1" hold "$2" --title "Merge acme/web#12" --reason "Merge acme/web#12?" --repo sample >/dev/null || fail "hold $2"
+  ask "$1" add --kind question --source github-mergeable --source-ref 'acme/web#12@aaaaaaa' --title "Merge acme/web#12: Faster search" \
+    --link "acme/web#12=https://github.com/acme/web/pull/12" --task "$2" --release \
+    --option "Merge it" --verb go --who firstmate --option "Needs changes" --verb changes --who firstmate --json | jq -r .id
+}
+
+test_a_merge_question_releases_its_task_only_on_the_merge_option() {
+  local home url code id
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "merge question release # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home merge-question)
+  add_notifier "$home"
+  id=$(merge_question "$home" merge-a) || fail "file merge-a"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" "{\"id\":\"$id\",\"revision\":1,\"action\":\"answer\",\"choice\":\"Needs changes\",\"note\":\"rename it\"}")
+  assert_equals 200 "$code" "changes: $(cat "$POST_OUT")"
+  assert_contains "$(note_of "$home" "$id")" "Captain answered held task merge-a from the dashboard" "a keyed answer"
+  assert_not_contains "$(note_of "$home" "$id")" ", released:" "a non-merge answer does not release the hold"
+  id=$(merge_question "$home" merge-b) || fail "file merge-b"
+  code=$(post "$url" "{\"id\":\"$id\",\"revision\":1,\"action\":\"answer\",\"choice\":\"Merge it\"}")
+  assert_equals 200 "$code" "merge: $(cat "$POST_OUT")"
+  assert_contains "$(note_of "$home" "$id")" ", released: Merge it" "the merge option releases the hold"
+  pass "a merge question releases its task only on the merge option"
+}
+
+test_the_server_keeps_serving_while_an_answer_is_delivered() {
+  local home url id t0 t1 code
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "serving during delivery # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home slow-delivery)
+  add_notifier "$home"
+  id=$(merge_question "$home" merge-c) || fail "file merge-c"
+  url=$(start "$home") || fail "start: $url"
+  POST_OUT="$home/first.out" post "$url" "{\"id\":\"$id\",\"revision\":1,\"action\":\"answer\",\"choice\":\"Merge it\"}" > "$home/first.code" &
+  sleep 0.3
+  t0=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')
+  curl -sf "${url}api/state" >/dev/null || fail "the state reads during delivery"
+  t1=$(perl -MTime::HiRes=time -e 'printf "%d", time * 1000')
+  [ $((t1 - t0)) -lt 1000 ] || fail "the state read waited $((t1 - t0)) ms on the delivery"
+  code=$(post "$url" "{\"id\":\"$id\",\"revision\":1,\"action\":\"answer\",\"choice\":\"Needs changes\"}")
+  assert_equals 409 "$code" "a second answer while the first is sending: $(cat "$POST_OUT")"
+  wait
+  assert_equals 200 "$(cat "$home/first.code")" "the first answer lands"
+  assert_equals "answered Merge it" "$(field "$home" "$id" '"\(.status) \(.answer.choice)"')" "and only it is recorded"
+  pass "the server keeps serving while an answer is delivered, and refuses a second one meanwhile"
+}
+
+test_a_sign_off_press_shows_sending_at_once_and_sends_once() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "sign-off pending state # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home signoff-pending)
+  add_notifier "$home"
+  run_captain "$home" hold land-it --title "Land fm/sample" --reason "Land it?" --repo sample >/dev/null || fail "hold"
+  ask "$home" add --kind signoff --subject branch --title "Sample branch" --task land-it --release \
+    --item "fm/sample" --item-branch fm/sample >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-pending-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_eval "(() => { const c = () => document.getElementById('Q1'); const go = () => [...c().querySelectorAll('button')].find((b) => /^Land it on main/.test(b.innerText)); go().click(); go().click(); c().querySelectorAll('button.abtn').forEach((b) => b.click()); const b = go(); return [b.innerText.replace(/\\s+/g, ' '), b.getAttribute('aria-busy'), [...c().querySelectorAll('button.abtn')].every((x) => x.disabled)].join('|'); })()")
+  assert_contains "$out" "Sending to Firstmate…|true|true" "the pressed button says it is sending and every action waits"
+  wait_for state_has "$url" '"status":"answered"' || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the answer lands"; }
+  sleep 0.5
+  out=$(page_eval "document.getElementById('Q1').innerText")
+  assert_contains "$out" "Sent." "the card then says it was sent"
+  assert_equals 1 "$(find "$home/state/inbox" -name '*.note' | wc -l | tr -d ' ')" "repeated presses send one answer"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a sign-off press shows sending at once and sends once"
+}
+
 test_signoffs_have_their_own_count_order_and_never_alert() {
   local home url sum
   home=$(dash_home signoff-order)
@@ -1426,6 +1505,7 @@ EOF
   key=$(printf 'mate-c\nphone-box\n/srv/fm/homes/mate-c\n' | shasum -a 256 | awk '{print $1}')
   jq -n --arg gen "$old" '{generated:$gen,valid:true,workers:[{id:"mobile-push",kind:"ship",project:"acme/mobile",title:"Push alerts",state:"failed",detail:"Tests failed"}]}' \
     > "$home/state/secondmate-summary-cache/$key.json"
+  ask "$home" add --kind question --title "Which rounding rule for acme/web?" --task fm-cart --option "Round half up" --option "Bankers rounding" >/dev/null || fail "fleet ask"
   printf '%s\n' "$home"
 }
 
@@ -1436,7 +1516,8 @@ test_fleet_is_built_from_each_homes_published_summary() {
   body=$(curl -sf "${url}api/state") || fail "state"
   assert_equals 'main mate-a mate-b mate-c' "$(jq -r '[.fleet.homes[].id] | join(" ")' <<<"$body")" "this home first, then each registered mate"
   assert_equals '{"homes":4,"workers":6,"working":1,"waiting":2,"blocked":1,"done":1,"failed":1,"idle_homes":2,"unreachable":2}' "$(jq -c .fleet.counts <<<"$body")" "counts"
-  assert_equals 'fm-cart:blocked fm-login-fix:working fm-docs:waiting' "$(jq -r '[.fleet.homes[0].workers[] | "\(.id):\(.state)"] | join(" ")' <<<"$body")" "an open question is blocked, paused is waiting, sorted by urgency, mates left out"
+  assert_equals 'fm-cart:blocked fm-login-fix:working fm-docs:waiting' "$(jq -r '[.fleet.homes[0].workers[] | "\(.id):\(.state)"] | join(" ")' <<<"$body")" "a worker with an open dashboard question is blocked, paused is waiting, sorted by urgency, mates left out"
+  assert_equals Q1 "$(jq -r '.fleet.homes[0].workers[0].ask' <<<"$body")" "and it names that question"
   assert_equals 'Which rounding rule?|scout|Fix the login redirect loop|acme/web|opus|fm:login' \
     "$(jq -r '.fleet.homes[0].workers as $w | [$w[0].detail, $w[0].kind, $w[1].title, $w[1].project, $w[1].model, $w[1].open.target] | join("|")' <<<"$body")" "worker fields come through"
   jq -e '.fleet.homes[0].workers[1].since | test("^[0-9]{4}-")' <<<"$body" >/dev/null || fail "since is an ISO time"
@@ -1450,8 +1531,45 @@ test_fleet_is_built_from_each_homes_published_summary() {
   assert_equals "$(jq -c .fleet <<<"$body")" "$(jq -c .fleet <<<"$sum")" "the summary view carries the same fleet"
   jq --arg gen "$(iso_ago 1)" '.generated = $gen | .endpoints[0].state = "blocked"' "$TMP_ROOT/fleet-mate-a/state/home-summary.json" > "$TMP_ROOT/fleet-mate-a.json"
   mv "$TMP_ROOT/fleet-mate-a.json" "$TMP_ROOT/fleet-mate-a/state/home-summary.json"
-  wait_for state_has "$url" '"id":"web-search","kind":"ship","project":null,"title":"web-search","state":"blocked"' || fail "a mate's new summary reaches the page on the change poll"
+  wait_for mate_worker_is "$url" web-search "working|true|Tangled in the rigging: Firstmate is untangling it." || fail "a mate's new summary reaches the page on the change poll, and a stuck worker with no question is Firstmate's"
   pass "the fleet is built from each home's published summary"
+}
+
+mate_worker_is() {  # <url> <worker> <state|tangled|detail>
+  [ "$(curl -sf "${1}api/state" | jq -r --arg id "$2" '.fleet.homes[1].workers[] | select(.id == $id) | [.state, .tangled, .detail] | join("|")')" = "$3" ]
+}
+
+mate_reachable() {  # <url> <true|false>
+  [ "$(curl -sf "${1}api/state" | jq -r '.fleet.homes[1].reachable')" = "$2" ]
+}
+
+mate_seen() {  # <home> <status>; the parent's last liveness reading of mate-a
+  jq --arg s "$2" '.generated = (now | todate) | .endpoints = [.endpoints[] | if .id == "mate-a" then .endpoint = {target:"fm:mate-a",status:$s} else . end]' \
+    "$1/state/home-summary.json" > "$1/state/home-summary.next" && mv "$1/state/home-summary.next" "$1/state/home-summary.json"
+}
+
+test_an_idle_mate_stays_on_deck_and_only_a_down_one_greys_out() {
+  local home url mate body
+  home=$(fleet_home idlemate)
+  mate="$TMP_ROOT/idlemate-mate-a"
+  jq --arg gen "$(iso_ago 1500)" '.generated = $gen | .endpoints[0].state = "blocked"' "$mate/state/home-summary.json" > "$mate/next.json"
+  mv "$mate/next.json" "$mate/state/home-summary.json"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'false' "$(jq -r '.fleet.homes[1].reachable' <<<"$body")" "an old summary with no liveness reading is still not answering"
+  mate_seen "$home" alive
+  wait_for mate_reachable "$url" true || fail "the alive reading reaches the page"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'true|null' "$(jq -r '.fleet.homes[1] | [.reachable, .reason] | join("|") | sub("\\|$"; "|null")' <<<"$body")" "an idle mate the parent sees alive stays on deck despite its old summary"
+  assert_equals 'working|true|Tangled in the rigging: Firstmate is untangling it.' \
+    "$(jq -r '.fleet.homes[1].workers[] | select(.id == "web-search") | [.state, .tangled, .detail] | join("|")' <<<"$body")" "its stuck worker with no question is Firstmate's to untangle"
+  assert_equals 1 "$(jq -r '.fleet.counts.blocked' <<<"$body")" "and only the worker with a question counts as needing the captain"
+  mate_seen "$home" dead
+  wait_for mate_reachable "$url" false || fail "the down reading reaches the page"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'false' "$(jq -r '.fleet.homes[1].reachable' <<<"$body")" "a mate the parent sees down greys out"
+  assert_contains "$(jq -r '.fleet.homes[1].reason' <<<"$body")" "its session is not running" "and says why"
+  pass "an idle mate stays on deck, only a down one greys out, and a stuck worker with no question is Firstmate's"
 }
 
 page_js() {  # <function body>; runs it in the page and prints its result line
@@ -1524,6 +1642,7 @@ deck_home() {  # <name> <mates>; this home runs three workers, and each local ma
       {id:"fm-login-fix",kind:"ship",project:"acme/web",title:"Fix the login redirect loop",state:"working",detail:"",since:($now-600),last_event_at:($now-60)},
       {id:"fm-cart",kind:"scout",project:"acme/web",title:"Cart totals round wrongly",state:"working",detail:"",question:"Which rounding rule?",since:($now-900),last_event_at:($now-30)},
       {id:"fm-docs",kind:"ship",project:"acme/docs",title:"Audit setup docs",state:"paused",detail:"Waiting on CI",since:($now-300)}]}' > "$home/state/home-summary.json"
+  ask "$home" add --kind question --title "Which rounding rule for acme/web?" --task fm-cart --option "Round half up" --option "Bankers rounding" >/dev/null || fail "deck ask"
   printf '# Secondmates\n' > "$home/data/secondmates.md"
   for ((i = 0; i < $2; i++)); do
     mate="$TMP_ROOT/$1-mate-$i"
@@ -1728,10 +1847,14 @@ fm_test_run \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_page_ship_sails_sky_and_size_follow_the_fleet \
   test_fleet_is_built_from_each_homes_published_summary \
+  test_an_idle_mate_stays_on_deck_and_only_a_down_one_greys_out \
   test_reviews_have_their_own_order_count_and_press_wording \
   test_page_shows_your_queue_with_reviews_first_and_urgent_marked \
   test_signoff_press_goes_to_firstmate_per_item_and_settles \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
+  test_a_merge_question_releases_its_task_only_on_the_merge_option \
+  test_the_server_keeps_serving_while_an_answer_is_delivered \
+  test_a_sign_off_press_shows_sending_at_once_and_sends_once \
   test_signoffs_have_their_own_count_order_and_never_alert \
   test_signoff_row_requests_reach_firstmate_without_answering \
   test_draft_prs_are_off_until_configured \

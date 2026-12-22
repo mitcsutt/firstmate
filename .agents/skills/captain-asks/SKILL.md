@@ -89,7 +89,7 @@ What each button means:
 | Button | You do |
 | --- | --- |
 | `Make it live`, `Make all N live` | Mark each draft PR ready on GitHub in merge order, waiting for every earlier PR first, and let a PR that is failing checks go live once they pass. This never merges: with merge authority off, file a `prready` sign-off once it is green. |
-| `Merge it` | The captain's explicit word to merge that PR, so merge it through `bin/fm-pr-merge.sh`, which refuses a PR whose base is not the repository's default branch. A merge question the mergeable-PR check filed (`config/pr-mergeable`) names its held task: run `bin/fm-pr-merge.sh <that task> <PR url>` once the hold is released. |
+| `Merge it` | The captain's explicit word to merge that PR, so merge it through `bin/fm-pr-merge.sh`, which refuses a PR whose base is not the repository's default branch. The mergeable-PR check (`config/pr-mergeable`) files the same word as a question under "Needs your answer" naming its held task: its `Merge it` answer releases the hold, so run `bin/fm-pr-merge.sh <that task> <PR url>`; any other answer closes the task and nothing merges. |
 | `Approve: build it`, `Go with this design` | Release the held item and dispatch, or promote the scout, under the normal delivery mode. |
 | `Land it on main` | The captain's explicit word to land that local-only branch, so use `bin/fm-merge-local.sh`. Nothing is pushed. |
 | A hold button (`Looks good, keep in draft` and its kin) | Record the sign-off and change nothing. The ask sleeps with no wake time, and the page offers the go button from "On hold". |
