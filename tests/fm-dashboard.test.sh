@@ -1873,7 +1873,33 @@ test_page_shows_your_queue_with_reviews_first_and_urgent_marked() {
   pass "the page shows your queue with reviews first and urgent ones marked"
 }
 
+test_page_shows_browser_steps_as_do_this_and_commands_as_terminal() {
+  local home url out link
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home doth)
+  ask "$home" add --kind action --title "Retry the CI job" --place Buildkite --step "Open the build" --step "Press Retry on the failed apply job" --link "Build 9368=https://buildkite.com/acme/web/builds/9368" >/dev/null || fail "add action"
+  ask "$home" add --kind command --title "Run the audit" --command "bin/audit.sh --all" --option "I ran it" >/dev/null || fail "add command"
+  ask "$home" add --kind command --title "Old prose ask" --command "true" --link "Build=https://buildkite.com/acme/web/builds/1" >/dev/null || fail "add legacy"
+  jq '.command = "Retry the failed job in the Buildkite UI"' "$home/state/asks/Q3.json" > "$home/state/asks/Q3.tmp" && mv "$home/state/asks/Q3.tmp" "$home/state/asks/Q3.json"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-doth-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  page_eval "document.querySelector('.seg [data-mode=\"all\"]').click()" >/dev/null
+  sleep 1
+  out=$(page_eval "[...document.querySelectorAll('.q')].map((q) => q.dataset.id + ':' + (q.querySelector('.cmd__h')?.textContent || '').trim().replace(/Open.*/, '') + ':' + [...q.querySelectorAll('.do__steps li')].map((l) => l.textContent).join('/')).join(' | ')")
+  link=$(page_eval "['target', 'rel', 'href'].map((n) => document.querySelector('.cmd--do a.btn').getAttribute(n)).join(' ')")
+  chrome-devtools-axi stop >/dev/null 2>&1
+  assert_contains "$out" "Q1:Do this in Buildkite:Open the build/Press Retry on the failed apply job" "an action card says where and lists its steps"
+  assert_contains "$link" "_blank noopener https://buildkite.com/acme/web/builds/9368" "the open button opens a new tab without the opener"
+  assert_contains "$out" "Q2:Run this in your terminalCopy:" "a real command keeps the terminal card"
+  assert_contains "$out" "Q3:Do this in buildkite.com:Retry the failed job in the Buildkite UI" "a legacy prose command renders as a do-this card"
+  assert_equals "1" "$(printf '%s' "$out" | grep -o 'Run this in your terminal' | wc -l | tr -d ' ')" "only the real command gets the terminal card"
+  pass "browser steps show as do-this cards and only real commands as terminal cards"
+}
+
 fm_test_run \
+  test_page_shows_browser_steps_as_do_this_and_commands_as_terminal \
   test_page_fleet_band_folds_switches_style_and_expands \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_page_ship_sails_sky_and_size_follow_the_fleet \

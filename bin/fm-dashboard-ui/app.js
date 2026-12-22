@@ -279,7 +279,7 @@ const isOpen = FmOrder.isOpen;
 function askFrom(r) {
   return {
     id: r.id, kind: r.kind, title: voice(r.title), links: r.links || [], chips: r.chips || [], since: r.since, context: r.context,
-    options: normOpts(r.options), command: r.command, created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
+    options: normOpts(r.options), command: r.command, place: r.place || null, steps: r.steps || [], created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
     revision: r.revision, task: r.task || null, outcome: r.outcome || null,
   };
 }
@@ -766,9 +766,10 @@ function startSoft() {
 
 function card(a) {
   const d = S.drafts[a.id] || (S.drafts[a.id] = { choice: null, note: '' });
-  const isCmd = a.kind === 'command';
+  const isDo = FmOrder.isDoThis(a);
+  const isCmd = a.kind === 'command' && !isDo;
   const el = h('article', { class: 'q' + (S.newIds.has(a.id) ? ' is-new' : '') + (d.choice ? ' has-pick' : ''), 'data-id': a.id, 'aria-labelledby': 't-' + a.id });
-  const kind = a.soft ? ['layers', 'Backlog call', ' kind--soft'] : isCmd ? ['term', 'Run a command', ' kind--command'] : ['decide', 'Your call', ''];
+  const kind = a.soft ? ['layers', 'Backlog call', ' kind--soft'] : isDo ? ['link', 'Do this in ' + doPlace(a), ' kind--action'] : isCmd ? ['term', 'Run a command', ' kind--command'] : ['decide', 'Your call', ''];
   el.append(h('div', { class: 'q__head' },
     h('span', { class: 'kind' + kind[2] }, ico(kind[0], 'ico--sm'), kind[1]),
     S.newIds.has(a.id) ? h('span', { class: 'tag tag--new' }, 'New') : null,
@@ -780,6 +781,7 @@ function card(a) {
   el.append(h('div', { class: 'q__strip' }, a.failed ? h('div', { class: 'strip strip--warn' }, ico('alert'), h('div', { class: 'strip__body' },
     h('b', null, 'Your last answer didn’t go through, so nothing happened.'), h('div', null, a.failed.replace(/, so your answer wasn’t used\.$/, '.') + ' Your pick and note are still here. Check the options (the new one is marked), then send again.'))) : null));
   if (isCmd && a.command) el.append(cmdEl(a));
+  if (isDo) el.append(doEl(a));
   const ctx = cleanContext(a.context);
   if (ctx) {
     const long = ctx.split('\n').filter((l) => l.trim()).length > 4 || ctx.length > 340;
@@ -809,6 +811,18 @@ function checkLine(a, urls) {
   };
   fill();
   return p;
+}
+function doPlace(a) {
+  if (a.place) return a.place;
+  const u = (a.links[0] || {}).url;
+  try { return u ? new URL(u).hostname.replace(/^www\./, '') : 'your browser'; } catch { return 'your browser'; }
+}
+function doEl(a) {
+  const steps = a.steps.length ? a.steps : String(a.command || '').split('\n').map((t) => t.trim()).filter(Boolean);
+  const link = a.links[0];
+  const open = link ? h('a', { class: 'btn btn--sm btn--primary', href: link.url, target: '_blank', rel: 'noopener' }, 'Open ' + (link.label || doPlace(a)), ico('ext', 'ext')) : null;
+  return h('div', { class: 'cmd cmd--do' }, h('div', { class: 'cmd__h' }, ico('link', 'ico--sm'), 'Do this in ' + doPlace(a), h('span', { class: 'grow' }), open),
+    h('ol', { class: 'do__steps' }, steps.map((t) => h('li', null, t))));
 }
 function cmdEl(a) {
   const btn = h('button', { type: 'button', class: 'btn btn--sm btn--quiet' }, ico('copy', 'ico--sm'), 'Copy');
@@ -851,7 +865,7 @@ function answerEl(a, d) {
   const hasOpts = a.options.length > 0;
   sec.append(h('div', { class: 'answer__legend' }, h('b', { id: 'lg-' + a.id }, hasOpts ? 'Your answer' : 'Your reply'), h('span', null, hasOpts ? 'Pick one, add a note, or both' : 'Write a note')));
   if (hasOpts) sec.append(h('div', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'lg-' + a.id }, a.options.map((o, i) => optEl(a, o, i, d))));
-  const ta = h('textarea', { rows: '1', name: 'note-' + a.id, placeholder: a.kind === 'command' ? 'Anything Firstmate should know? (optional)' : hasOpts ? 'Add a note for Firstmate (optional)' : 'Write your reply', 'aria-label': 'Note for Firstmate' });
+  const ta = h('textarea', { rows: '1', name: 'note-' + a.id, placeholder: a.kind === 'command' || a.kind === 'action' ? 'Anything Firstmate should know? (optional)' : hasOpts ? 'Add a note for Firstmate (optional)' : 'Write your reply', 'aria-label': 'Note for Firstmate' });
   ta.value = d.note || '';
   ta.oninput = () => { d.note = ta.value; syncSend(a.id); };
   sec.append(h('div', { class: 'note' }, ta));
@@ -930,7 +944,7 @@ function qrow(a) {
   const d = S.drafts[a.id];
   const draft = d && (d.choice || (d.note || '').trim());
   return h('li', null, h('button', { type: 'button', class: 'qrow', 'data-id': a.id, 'data-key': a.id, onclick: () => goTo(a.id) },
-    h('span', { class: 'qrow__dot' + (a.kind === 'command' ? ' qrow__dot--cmd' : a.soft ? ' qrow__dot--soft' : '') }),
+    h('span', { class: 'qrow__dot' + (a.kind === 'command' || a.kind === 'action' ? ' qrow__dot--cmd' : a.soft ? ' qrow__dot--soft' : '') }),
     h('span', { class: 'qrow__t' }, a.title),
     S.newIds.has(a.id) ? h('span', { class: 'tag tag--new' }, 'New') : null,
     draft ? h('span', { class: 'tag tag--draft', title: 'Your draft is kept' }, 'Draft', d.choice ? ': ' + d.choice : '') : null,

@@ -12,7 +12,9 @@
 //   n            the number in id
 //   key          short slug naming the question in answer text
 //   kind         "question" (a quick call work is blocked on), "command" (the
-//                captain runs something), "review" (a review someone else asked
+//                captain runs something in a terminal), "action" (the captain does
+//                something in a browser or app, such as clicking Retry in Buildkite),
+//                "review" (a review someone else asked
 //                the captain for), "signoff" (finished work held for the
 //                captain's go or no-go) or "wait" (waiting on someone else; never
 //                asks the captain anything). Each kind shows in exactly one page
@@ -26,7 +28,11 @@
 //   context      plain text, may span lines; lines starting "- " are bullets
 //   options[]    {label, detail, recommended, who}; detail says what happens and
 //                who is "firstmate", "captain", "nobody" or null (not said)
-//   command      the exact command for a "command" ask, or null
+//   command      the exact shell command for a "command" ask, or null; a prose or
+//                UI instruction here is refused at filing time (looksRunnable)
+//   place        action only: where the captain does it ("Buildkite", "GitHub")
+//   steps[]      action only: the numbered steps, one line each; links[0] is the
+//                card's "open" button
 //   waiting_on   who a "wait" is waiting on, or null
 //   next         one line: what happens once the wait clears, or null
 //   checked_at   ISO time firstmate last re-read the live state, or null
@@ -82,7 +88,7 @@ import { createRequire } from 'node:module';
 const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
 
 export const SCHEMA = 'fm-ask.v1';
-export const { KIND_SECTION, SECTIONS } = FmOrder;
+export const { KIND_SECTION, SECTIONS, looksRunnable } = FmOrder;
 const KINDS = new Set(Object.keys(KIND_SECTION));
 const KIND_LIST = Object.keys(KIND_SECTION).join(', ');
 const ITEMIZED = new Set(['review', 'signoff']);
@@ -416,6 +422,12 @@ function isoTime(value, now, field = 'checked-at') {
   return d.toISOString();
 }
 
+// An action ask's default answers when firstmate writes none.
+const ACTION_OPTIONS = [
+  { label: 'Done', detail: 'Firstmate carries on from here.', who: 'firstmate' },
+  { label: 'Could not do it', detail: 'Say what went wrong in the note; Firstmate looks again.', who: 'firstmate' },
+];
+
 // Misfiling guards. A review someone asked of the captain reads as one of these.
 const REVIEW_TITLE_RE = /^\s*(re-?review|review)\s/i;
 const REVIEWED_OPTION_RE = /^\s*(re-?)?reviewed\b/i;
@@ -425,6 +437,8 @@ const CAPTAIN_RE = /^\s*(you|me|myself|the captain|captain)\b/i;
 const FIELD_KINDS = {
   waiting_on: [['wait'], '--waiting-on'],
   command: [['command'], '--command'],
+  place: [['action'], '--place'],
+  steps: [['action'], '--step'],
   requested_by: [['review'], '--requested-by'],
   requested_at: [['review'], '--requested-at'],
   subject: [['signoff'], '--subject'],
@@ -495,7 +509,14 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
     }
     rec.options.forEach((o, idx) => { o.recommended = idx === i - 1; });
   }
-  if (f.command !== undefined) rec.command = f.command === null ? null : String(f.command).trim() || null;
+  if (f.command !== undefined) {
+    rec.command = f.command === null ? null : String(f.command).trim() || null;
+    if (rec.command && !looksRunnable(rec.command)) {
+      throw new AskError(`--command "${oneLine(rec.command.split('\n')[0], 'command').slice(0, 80)}" reads as an instruction for the captain, not a shell command. A step in a browser or app is --kind action: fm-ask.sh add --kind action --place Buildkite --step "Open the build and press Retry on the failed job" --link Build=https://... --title "..." (--command is only for text the captain pastes into a terminal)`);
+    }
+  }
+  if (f.place !== undefined) rec.place = f.place === null ? null : oneLine(f.place, 'place');
+  if (f.steps !== undefined) rec.steps = f.steps.map((t) => oneLine(t, 'step'));
   if (f.waiting_on !== undefined) rec.waiting_on = f.waiting_on === null ? null : oneLine(f.waiting_on, 'waiting on');
   if (f.next !== undefined) rec.next = f.next === null || f.next === '' ? null : oneLine(f.next, 'next');
   if (f.checked_at !== undefined) rec.checked_at = f.checked_at === null || f.checked_at === '' ? null : isoTime(f.checked_at, now);
@@ -544,6 +565,13 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
   }
   if (rec.kind === 'wait' && !rec.waiting_on) throw new AskError('a wait needs --waiting-on <who>');
   if (rec.kind === 'command' && !rec.command) throw new AskError('a command ask needs --command <cmd>');
+  if (rec.kind === 'action') {
+    rec.steps ??= [];
+    rec.place ??= null;
+    if (!rec.place) throw new AskError('an action ask needs --place <where the captain does it, e.g. Buildkite>');
+    if (!rec.steps.length) throw new AskError('an action ask needs at least one --step <what to do>');
+    if (!(rec.options || []).length) rec.options = ACTION_OPTIONS.map((o) => ({ ...o, recommended: false }));
+  }
   if (rec.release && !rec.task) throw new AskError('--release needs --task <task-id>');
   return rec;
 }
@@ -627,7 +655,9 @@ function convertKind(old, target, extra, now, flags) {
   const from = rec.kind || 'question';
   rec.kind = target;
   if (target !== 'wait') rec.waiting_on = null;
+  if (target === 'action' && from === 'command' && rec.command && !(rec.steps || []).length && extra.steps === undefined) rec.steps = [rec.command];
   if (target !== 'command') rec.command = null;
+  if (target !== 'action') { delete rec.place; delete rec.steps; }
   if (target !== 'review') { delete rec.requested_by; delete rec.requested_at; }
   if (target !== 'signoff') { delete rec.subject; delete rec.source; delete rec.source_ref; }
   if (!ITEMIZED.has(target)) {
@@ -647,7 +677,7 @@ function convertKind(old, target, extra, now, flags) {
     }
   }
   const fields = { kind: target };
-  for (const k of ['waiting_on', 'command', 'requested_by', 'requested_at', 'urgent', 'subject']) if (extra[k] !== undefined) fields[k] = extra[k];
+  for (const k of ['waiting_on', 'command', 'place', 'steps', 'requested_by', 'requested_at', 'urgent', 'subject']) if (extra[k] !== undefined) fields[k] = extra[k];
   applyFields(rec, fields, now, { ...flags, reclassify: true });
   rec.revision = old.revision + 1;
   rec.updated_at = now.toISOString();
@@ -876,6 +906,9 @@ function parseFieldArgs(args) {
       case '--no-options': f.options = []; break;
       case '--recommend': f.recommend = take(i, a); i += 1; break;
       case '--command': f.command = take(i, a); i += 1; break;
+      case '--place': f.place = take(i, a); i += 1; break;
+      case '--step': (f.steps ??= []).push(take(i, a)); i += 1; break;
+      case '--no-steps': f.steps = []; break;
       case '--waiting-on': f.waiting_on = take(i, a); i += 1; break;
       case '--next': f.next = take(i, a); i += 1; break;
       case '--checked-at': f.checked_at = take(i, a); i += 1; break;
@@ -934,7 +967,7 @@ export function main(argv, env = process.env) {
       const { f, flags } = parseFieldArgs(rest.slice(i));
       const { kind, ...extra } = f;
       if (!kind) throw new AskError('reclassify needs --kind <kind>');
-      const other = Object.keys(extra).filter((k) => !['waiting_on', 'command', 'requested_by', 'requested_at', 'urgent', 'subject'].includes(k));
+      const other = Object.keys(extra).filter((k) => !['waiting_on', 'command', 'place', 'steps', 'requested_by', 'requested_at', 'urgent', 'subject'].includes(k));
       if (other.length) throw new AskError(`reclassify changes only the kind and what it needs; use update for ${other.join(', ')}`);
       for (const rec of reclassifyAsks(asks, ids, kind, extra, new Date(), flags)) emit(rec, flags.json);
       return 0;

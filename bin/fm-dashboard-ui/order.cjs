@@ -8,20 +8,54 @@
   'use strict';
 
   // THE KIND MAP: every ask kind shows in exactly one section of the page.
-  //   question, command -> answer   ("Needs your answer": quick calls work is blocked on)
+  //   question, command, action -> answer   ("Needs your answer": quick calls work is blocked on)
   //   review            -> review   ("Your queue", To review: a review someone asked of the captain)
   //   signoff           -> signoff  ("Your queue", To sign off: finished firstmate work)
   //   wait              -> waiting  ("Waiting on others": nothing for the captain to do)
   // bin/fm-ask.mjs takes its kinds from here, so the record contract and the page
   // cannot disagree. A record with no kind, or one this page does not know, shows
   // under answer so it is never lost.
-  const KIND_SECTION = Object.freeze({ question: 'answer', command: 'answer', review: 'review', signoff: 'signoff', wait: 'waiting' });
+  const KIND_SECTION = Object.freeze({ question: 'answer', command: 'answer', action: 'answer', review: 'review', signoff: 'signoff', wait: 'waiting' });
   const SECTIONS = Object.freeze({
     answer: 'Needs your answer',
     review: 'Your queue: To review',
     signoff: 'Your queue: To sign off',
     waiting: 'Waiting on others',
   });
+  // Words that open a UI instruction, never a shell command.
+  const UI_VERBS = new Set(['click', 'press', 'tap', 'select', 'retry', 'rerun', 're-run', 'navigate', 'visit', 'scroll', 'toggle', 'tick', 'choose', 'approve', 'hit', 'sign', 'log', 'login', 'find', 'enable', 'disable', 'check', 'tell', 'ask', 'please']);
+  const UI_PHRASE_RE = /\b(click|button|in the (ui|browser|console|dashboard|app|web ?app|settings)|retry\b.*\bjob|the failed\b.*\bjob|go to|log ?in to|sign in)\b/i;
+  const SHELL_SIGNAL_RE = /(^|\s)--?[A-Za-z]|[|&;<>$`"'\\/=~]/;
+
+  // True when text could plausibly be a shell command. A heuristic over the text
+  // only; nothing is executed. Refuses prose, UI instructions and sentences.
+  function looksRunnable(text) {
+    const lines = String(text ?? '').replace(/\r/g, '').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+    if (!lines.length) return false;
+    const first = lines[0];
+    const words = first.split(/\s+/);
+    let i = 0;
+    while (i < words.length - 1 && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]) || words[i] === 'time' || words[i] === '!')) i += 1;
+    const exe = words[i];
+    const rest = words.slice(i + 1);
+    if (!/^[A-Za-z0-9_.\/~$({[-][^\s]*$/.test(exe)) return false;
+    const lower = exe.toLowerCase();
+    if (UI_VERBS.has(lower)) return false;
+    if ((lower === 'go' || lower === 'open') && rest.length && /^(to|the|on|in|a|an)$/i.test(rest[0])) return false;
+    if (/^[A-Z][a-z]+$/.test(exe) && rest.length && /^[a-z]+$/.test(rest[0])) return false;
+    if (/:$/.test(exe)) return false;
+    const shellish = lines.some((l) => SHELL_SIGNAL_RE.test(l));
+    if (!shellish) {
+      if (UI_PHRASE_RE.test(first)) return false;
+      const stop = rest.filter((w) => /^(the|a|an|to|then|and|of|on|in|it|this|that|your|you|for|job|build)$/i.test(w)).length;
+      if (rest.length >= 3 && (stop >= 2 || /[.:]$/.test(first))) return false;
+    }
+    return true;
+  }
+
+  // A command record filed before the check, whose text is prose, shows as a do-this card.
+  const isDoThis = (r) => Boolean(r) && (r.kind === 'action' || (r.kind === 'command' && Boolean(r.command) && !looksRunnable(r.command)));
+
   const sectionOf = (r) => KIND_SECTION[r && r.kind] || 'answer';
   // A review and a sign-off share the item-and-action machinery: answered per item with a verb.
   const isQueued = (r) => sectionOf(r) === 'review' || sectionOf(r) === 'signoff';
@@ -72,5 +106,5 @@
     };
   }
 
-  return { KIND_SECTION, SECTIONS, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook };
+  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook };
 }));

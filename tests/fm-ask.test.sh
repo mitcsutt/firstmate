@@ -257,9 +257,9 @@ test_add_requires_a_kind_and_each_kind_maps_to_one_section() {
   assert_contains "$out" "add needs --kind" "the refusal names the missing kind"
   out=$(ask "$home" add --kind nonsense --title X 2>&1)
   expect_code 1 "$?" "an unknown kind"
-  assert_contains "$out" "question, command, review, signoff, wait" "the refusal lists the kinds"
+  assert_contains "$out" "question, command, action, review, signoff, wait" "the refusal lists the kinds"
   out=$(ask "$home" kinds) || fail "kinds"
-  assert_equals $'question\tNeeds your answer\ncommand\tNeeds your answer\nreview\tYour queue: To review\nsignoff\tYour queue: To sign off\nwait\tWaiting on others' "$out" "every kind maps to exactly one section"
+  assert_equals $'question\tNeeds your answer\ncommand\tNeeds your answer\naction\tNeeds your answer\nreview\tYour queue: To review\nsignoff\tYour queue: To sign off\nwait\tWaiting on others' "$out" "every kind maps to exactly one section"
   assert_equals "" "$(find "$home/state/asks" -name 'Q*.json' 2>/dev/null)" "no record from a refused add"
   pass "add requires a kind, and each kind maps to one section"
 }
@@ -376,7 +376,77 @@ test_reclassify_moves_open_records_and_refuses_as_a_whole() {
   pass "reclassify moves open records and refuses as a whole"
 }
 
+test_command_asks_must_read_as_runnable_shell_commands() {
+  local home out cmd
+  home=$(make_home runnable)
+  local runnable=(
+    'bin/audit.sh' 'true' 'ls' 'make test' 'FOO=bar make test'
+    'gh pr view 12 -R acme/web' 'aws s3 ls s3://acme-bucket' 'cd /tmp/x && ls'
+    'cat build.log | grep error' 'git push origin main' 'pnpm add -g acme-cli'
+    'open https://acme.test/web' 'go test ./...' 'echo "click here"' './deploy.sh --now'
+    $'# apply\nnpm run build\nnpm test' 'node -e "console.log(1)"'
+  )
+  local prose=(
+    "Buildkite build 9368: Retry the failed ':kubernetes: runner Apply (ci)' job"
+    'Click Retry on the failed job' 'Retry the failed job in the UI'
+    'Open the build page and press Retry' 'Go to the Buildkite page'
+    'Approve the request in 1Password.' 'Please run the migration'
+    'Select the staging stack' 'Sign in to GitHub and approve the app'
+  )
+  for cmd in "${runnable[@]}"; do
+    out=$(ask "$home" add --kind command --title "Run it" --command "$cmd" 2>&1) || fail "a real command is accepted: $cmd: $out"
+  done
+  for cmd in "${prose[@]}"; do
+    out=$(ask "$home" add --kind command --title "Run it" --command "$cmd" 2>&1)
+    expect_code 1 "$?" "prose is refused: $cmd"
+    assert_contains "$out" "--kind action --place" "the refusal names the action form: $cmd"
+    assert_contains "$out" "--step" "the refusal shows the step flag"
+  done
+  assert_equals "${#runnable[@]}" "$(find "$home/state/asks" -name 'Q*.json' | wc -l | tr -d ' ')" "only the runnable commands were filed"
+  pass "command asks must read as runnable shell commands"
+}
+
+test_action_asks_carry_place_steps_and_a_link() {
+  local home out
+  home=$(make_home action)
+  out=$(ask "$home" add --kind action --title "Retry the CI job" --step "Open the build" 2>&1)
+  expect_code 1 "$?" "an action needs a place"
+  assert_contains "$out" "--place" "the refusal names the place flag"
+  out=$(ask "$home" add --kind action --title "Retry the CI job" --place Buildkite 2>&1)
+  expect_code 1 "$?" "an action needs a step"
+  assert_contains "$out" "--step" "the refusal names the step flag"
+  out=$(ask "$home" add --kind action --title "Retry the CI job" --place Buildkite --step "Open the build" --step "Press Retry on the failed apply job" --link "Build 9368=https://buildkite.com/acme/web/builds/9368") || fail "add action: $out"
+  assert_equals "action|Buildkite|2|Press Retry on the failed apply job" "$(field "$home" "$out" '[.kind, .place, (.steps | length), .steps[1]] | join("|")')" "place and steps are stored"
+  assert_equals "https://buildkite.com/acme/web/builds/9368" "$(field "$home" "$out" '.links[0].url')" "the first link is the open button"
+  assert_equals "Done|Could not do it" "$(field "$home" "$out" '[.options[].label] | join("|")')" "default answers"
+  assert_equals "null" "$(field "$home" "$out" '.command | tostring')" "an action has no command"
+  out=$(ask "$home" add --kind question --title "Merge it?" --place Buildkite 2>&1)
+  expect_code 1 "$?" "an action field on a question"
+  assert_contains "$out" "--place belongs to a action" "the refusal names the field's kind"
+  out=$(ask "$home" add --kind question --title "Merge it?" --step "Press Retry" 2>&1)
+  expect_code 1 "$?" "a step on a question"
+  assert_equals "answer" "$(ask "$home" kinds | awk -F'\t' '$1=="action"{print "answer"}')" "action shows in the answer section"
+  pass "action asks carry a place, steps and a link"
+}
+
+test_reclassify_turns_a_prose_command_into_an_action() {
+  local home out
+  home=$(make_home action-reclassify)
+  mkdir -p "$home/state/asks"
+  ask "$home" add --kind command --title "Retry" --command "true" >/dev/null || fail "template"
+  jq '.command = "Retry the failed job in the Buildkite UI"' "$home/state/asks/Q1.json" > "$home/state/asks/Q1.tmp" && mv "$home/state/asks/Q1.tmp" "$home/state/asks/Q1.json"
+  ask "$home" update Q1 --title "Retry the CI job again" >/dev/null || fail "a legacy prose command still updates"
+  out=$(ask "$home" reclassify Q1 --kind action 2>&1)
+  expect_code 1 "$?" "an action needs a place"
+  ask "$home" reclassify Q1 --kind action --place Buildkite >/dev/null || fail "reclassify to action"
+  assert_equals "action|Buildkite|Retry the failed job in the Buildkite UI|null" "$(field "$home" Q1 '[.kind, .place, .steps[0], (.command | tostring)] | join("|")')" "the old prose becomes the first step"
+  pass "reclassify turns a prose command into an action"
+}
+
 fm_test_run \
+  test_command_asks_must_read_as_runnable_shell_commands \
+  test_action_asks_carry_place_steps_and_a_link \
+  test_reclassify_turns_a_prose_command_into_an_action \
   test_add_requires_a_kind_and_each_kind_maps_to_one_section \
   test_misfiled_asks_are_refused_and_name_the_right_kind \
   test_review_records_carry_requester_urgency_and_actions \

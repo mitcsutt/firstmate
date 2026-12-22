@@ -12,7 +12,7 @@
 #   fm-ask.sh update <id> [fields] [--json]
 #   fm-ask.sh reopen <id> [fields] [--json]
 #   fm-ask.sh reclassify <id>... --kind <kind> [--requested-by <who>] [--urgent <why>]
-#             [--waiting-on <who>] [--command <cmd>] [--subject <s>] [--not-a-review] [--json]
+#             [--waiting-on <who>] [--command <cmd>] [--place <where> --step <text>...] [--subject <s>] [--not-a-review] [--json]
 #   fm-ask.sh kinds
 #   fm-ask.sh answer <id> --via chat (--text <text> | --choice <label>)... [--item <key>] [--json]
 #   fm-ask.sh later <id> --until <time> [--json]
@@ -27,7 +27,9 @@
 #   --kind <kind>                required on add; each kind shows in one page section
 #                                (`fm-ask.sh kinds` prints the map):
 #                                question  a quick call work is blocked on
-#                                command   an exact command the captain runs
+#                                command   an exact shell command the captain pastes in a terminal
+#                                action    a step in a browser or app (click Retry in
+#                                          Buildkite): --place, --step, --link
 #                                review    a review someone else asked the captain for
 #                                signoff   finished firstmate work held for a go-ahead
 #                                wait      waiting on someone other than the captain
@@ -41,7 +43,13 @@
 #                                what choosing it does; --who firstmate|captain|nobody
 #                                right after it says who acts; --no-options clears
 #   --recommend <n>              1-based recommended option
-#   --command <cmd>              the exact command a command ask needs run
+#   --command <cmd>              the exact shell command a command ask needs run; prose
+#                                or a UI instruction is refused (use --kind action)
+#   --place <where>              action: where the captain does it (Buildkite, GitHub)
+#   --step <text>                action: one numbered step, repeatable; --no-steps clears;
+#                                the first --link becomes the card's "Open" button.
+#                                Card reads "Do this in <place>", never "Run this in your
+#                                terminal". Default answers: Done, Could not do it.
 #   --waiting-on <who>           required for kind wait
 #   --next <line>                what happens once a wait clears ("" clears)
 #   --checked-at <iso|now>       when firstmate last re-read the live state
@@ -60,7 +68,7 @@
 # --not-a-review only when the title merely names something called review); a wait
 # whose --waiting-on names the captain ("you", "me", "captain") is refused; and a
 # field given for a kind it does not belong to (--waiting-on off a wait, --command
-# off a command, --requested-by off a review, --subject off a signoff) is refused.
+# off a command, --place/--step off an action, --requested-by off a review, --subject off a signoff) is refused.
 #
 # Review asks (--kind review) are reviews other people asked the captain for:
 #   --requested-by <who>         required: who asked

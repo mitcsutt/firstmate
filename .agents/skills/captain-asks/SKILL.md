@@ -35,7 +35,8 @@ If `bin/fm-dashboard.sh status` says stopped, run `bin/fm-dashboard.sh start`; i
   | The ask | Kind | Section |
   | --- | --- | --- |
   | A quick call firstmate is blocked on, including a yes on a drafted reply, post or ticket change | `question` | Needs your answer |
-  | An exact command the captain must run | `command` | Needs your answer |
+  | An exact shell command the captain pastes into a terminal | `command --command <cmd>` | Needs your answer |
+  | A step the captain does in a browser or app (click Retry in Buildkite, approve in 1Password) | `action --place <where> --step <text>...` plus `--link <url>` for the page | Needs your answer |
   | A review a teammate asked the captain for (their TRD, PR or doc) | `review --requested-by <who>`, plus `--urgent <why>` when someone is chasing | Your queue: To review |
   | A local-only ready branch waiting on the captain's word to land | `question` via `--ready-branch <branch>` (see "Sign-offs") | Needs your answer |
   | Finished firstmate work waiting on a go-ahead (report, design, draft PR, a retest) | `signoff` (see "Sign-offs") | Your queue: To sign off |
@@ -144,6 +145,9 @@ A press arrives as `Captain review from the dashboard [<key>] Q<n> <item name>: 
 - Every card allows a comment-only answer; the template's form already does.
   Never remove the comment box or require an option.
 - A command the captain must run, such as a worker's auto mode refusing an action, is a card too: show the exact command, say what it changes, and offer "I ran it" and "Don't run it" options.
+- `--command` is only for text the captain pastes into a terminal; the card reads "Run this in your terminal", and `bin/fm-ask.sh` refuses prose or a UI instruction there.
+- Anything done by clicking, such as retrying a CI job, is `--kind action`: name the `--place`, give one `--step` per click, and put the page in `--link`.
+  The card reads "Do this in <place>" with an Open button, and its default answers are Done and Could not do it.
 - Verify live state before writing any card (re-read the PR, the status, the check), never from memory, and say in the card what was checked.
 - Add a card the moment an ask opens and remove it the moment it is answered, whether the answer came through the page or chat.
 - Batch page edits.

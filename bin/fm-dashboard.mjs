@@ -420,7 +420,7 @@ const LOCAL_PATH_RE = /(?<![\w/.~:-])\/(?:[\w.@%+~-]+\/)+[\w.@%+~-]*[\w@%+~-]/g;
 // Every local path written in an ask's own text, which bounds what POST
 // /api/open may open for that ask.
 export function askPaths(rec) {
-  const texts = [rec.title, rec.context, rec.since, rec.command, rec.next, rec.outcome];
+  const texts = [rec.title, rec.context, rec.since, rec.command, ...(rec.steps || []), rec.next, rec.outcome];
   for (const o of rec.options || []) texts.push(o.label, o.detail);
   for (const it of rec.items || []) texts.push(it.label, it.path);
   const found = new Set();
