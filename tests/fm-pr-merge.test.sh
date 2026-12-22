@@ -644,7 +644,7 @@ write_forgejo_pr_json() {
 # unconfigured-CI shape verified against a real instance (empty state, zero
 # count), regardless of any state= override.
 write_forgejo_status_json() {
-  local file=$1 kv key value
+  local file=$1 kv key value entry
   local state=success total=1
   shift
   for kv in "$@"; do
@@ -659,8 +659,10 @@ write_forgejo_status_json() {
   if [ "$total" = 0 ]; then
     printf '{"state":"","total_count":0,"statuses":[]}\n' > "$file"
   else
+    # Built outside the command substitution: bash 3.2 brace-expands it there.
+    entry="{\"context\":\"ci-&\",\"status\":\"$state\"}"
     printf '{"state":"%s","total_count":%s,"statuses":[%s]}\n' "$state" "$total" \
-      "$(seq "$total" | sed "s/.*/{\"context\":\"ci-&\",\"status\":\"$state\"}/" | paste -sd, -)" \
+      "$(seq "$total" | sed "s/.*/$entry/" | paste -sd, -)" \
       > "$file"
   fi
 }
