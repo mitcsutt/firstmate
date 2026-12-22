@@ -20,6 +20,30 @@
   const PERIOD = { working: 650, blocked: 600, waiting: 2600, hammock: 1700, climb: 800, direct: 1300, signal: 600 };
   const KEYFRAME = { working: 1 };
   const SIZE = { crew: [13, 16], mate: [20, 22] };
+  // The ship scales smoothly to its room, between these pixel sizes; past the smallest it scrolls.
+  const SCALE = { band: [1.5, 4], modal: [2, 5] };
+  // How long a change plays: crew boarding, cheering, waving, slumping, and a mast raised or struck.
+  const FX_MS = 1800;
+  const MAST_MS = 700;
+
+  /* ---------- the sky follows the browser's local time ---------- */
+  const PHASES = [[5.5, 'night'], [7.5, 'dawn'], [17.5, 'day'], [20, 'dusk'], [24, 'night']];
+  const PHASE_HOUR = { night: 23, dawn: 6.5, day: 13, dusk: 18.75 };
+  // The sun is up from 06:00 to 19:30 and crosses the sky in that time; the moon crosses the rest.
+  function timeOfDay(d) {
+    const h = d.getHours() + d.getMinutes() / 60;
+    const phase = PHASES.find(([end]) => h < end)[1];
+    const sun = h >= 6 && h < 19.5;
+    const x = sun ? (h - 6) / 13.5 : ((h + 4.5) % 24) / 10.5;
+    return { phase, body: sun ? 'sun' : 'moon', x: +x.toFixed(3), y: +Math.sin(Math.PI * x).toFixed(3) };
+  }
+  // A page address with #tod=day (or dawn, dusk, night, or an hour such as 14.5) pins the sky.
+  function skyClock() {
+    const t = new URLSearchParams(location.hash.startsWith('#Q') ? '' : location.hash.slice(1)).get('tod');
+    const h = t == null ? NaN : PHASE_HOUR[t] ?? Number(t);
+    if (!Number.isFinite(h)) return new Date();
+    const d = new Date(); d.setHours(Math.floor(h), Math.round((h % 1) * 60), 0, 0); return d;
+  }
 
   /* ---------- name -> look ---------- */
   function fnv1a(s) { let h = 0x811c9dc5; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; } return h >>> 0; }
@@ -215,11 +239,19 @@
   const byPri = (a, b) => PRI[a.state] - PRI[b.state] || String(a.title).localeCompare(String(b.title));
   const mateName = (hm) => (hm.kind === 'main' ? 'Firstmate' : hm.label);
   const live = (ws) => ws.filter((w) => !w.dim);
+  // Sails set while crew run or need the captain, reefed while they only wait, furled otherwise.
+  const sailState = (ws) => (ws.some((w) => w.state === 'working' || w.state === 'blocked') ? 'full' : ws.some((w) => w.state === 'waiting') ? 'reef' : 'furl');
 
   function create(root, opts) {
     const band = opts.mode === 'band';
-    const st = { fleet: null, homes: [], sel: null, style: 'ship', items: [], running: false, timer: 0, visible: true, s: 2, fromRight: 0, top: 0, stats: { frames: 0, ms: [], builds: [], since: performance.now() } };
+    const st = {
+      fleet: null, homes: [], sel: null, style: 'ship', items: [], running: false, timer: 0, visible: true, s: 2, fromRight: 0, top: 0,
+      seen: null, fx: new Map(), masts: null, born: new Map(), leaving: new Map(), last: new Map(), bell: -1e9, settle: 0, built: false,
+      stats: { frames: 0, ms: [], builds: [], since: performance.now() },
+    };
     const motion = () => !opts.reduced();
+    const lim = SCALE[band ? 'band' : 'modal'];
+    const since = (t) => performance.now() - t;
 
     // ---- characters as buttons ----
     function charBtn(kind, look, pose, o) {
@@ -229,7 +261,7 @@
       const cv = el('canvas'); cv.width = w + 2; cv.height = h + 2; cv.setAttribute('aria-hidden', 'true');
       cv.style.width = `calc(${w + 2}px * var(--s))`; cv.style.height = `calc(${h + 2}px * var(--s))`;
       b.append(cv);
-      if (o.name) b.append(txt('span', 'dk-nm', o.name));
+      if (o.name) { const n = txt('span', 'dk-nm', o.name); if (o.word) n.dataset.word = o.word; b.append(n); }
       if (o.bubble) { const s = txt('span', `dk-bub s-${o.bubble[0]}`, o.bubble[1]); s.setAttribute('aria-hidden', 'true'); b.append(s); }
       b.title = o.say; b.setAttribute('aria-label', o.say);
       if (o.id) b.dataset.id = o.id;
@@ -237,6 +269,7 @@
       if (o.k) b.dataset.k = o.k;
       if (o.dim) b.tabIndex = -1;
       if (o.click) b.onclick = o.click;
+      if (o.fx) { b.classList.add(`fx-${o.fx[0]}`); b.style.setProperty('--fx', `${-o.fx[1]}ms`); }
       const item = { cv, kind, look, pose, fr: -1, seed: look.seed != null ? look.seed : (fnv1a(o.say) % 997) / 997, anim: o.animate, prio: o.prio || 0 };
       paintItem(item, KEYFRAME[pose] || 0);
       st.items.push(item);
@@ -250,14 +283,39 @@
       ctx.drawImage(frameOf(item.kind, item.look, item.pose, fr), 0, 0);
     }
 
+    // ---- what just changed: crew boarding, finishing, needing the captain or stopping play once ----
+    function trackChanges() {
+      const now = performance.now(); const seen = new Map();
+      for (const hm of st.fleet.homes) {
+        for (const w of hm.workers) seen.set(w.id, w.state);
+        if (hm.kind !== 'main') seen.set(`mate:${hm.id}`, hm.workers.length ? 'aboard' : 'resting');
+      }
+      if (st.seen) {
+        for (const [id, s] of seen) {
+          const was = st.seen.get(id);
+          if (was === s) continue;
+          const kind = id.startsWith('mate:') ? (s === 'resting' && was ? 'hop' : null)
+            : !was || s === 'working' ? 'board' : s === 'done' ? 'done' : s === 'blocked' ? 'alarm' : s === 'failed' ? 'fail' : null;
+          if (kind) st.fx.set(id, { kind, at: now });
+          if (kind === 'alarm') st.bell = now;
+        }
+      }
+      for (const [id, f] of st.fx) if (now - f.at >= FX_MS) st.fx.delete(id);
+      st.seen = seen;
+    }
+    function fxOf(id) {
+      const f = st.fx.get(id);
+      return f && motion() && since(f.at) < FX_MS ? [f.kind, Math.round(since(f.at))] : null;
+    }
+
     function crewBtn(w, hm, look, pose) {
       const where = [mateName(hm), w.project].filter(Boolean).join(', ');
       const word = opts.word(w.state, hm.reachable);
       const p = pose || w.state;
       const bubble = p === 'hammock' ? ['waiting', 'z'] : GLYPH[w.state] ? [w.state, GLYPH[w.state]] : null;
       return charBtn('crew', crewLook(w.id, look), p, {
-        say: `${w.title}: ${word} (${where})`, name: band ? '' : w.title, bubble, id: w.id, dim: w.dim, sel: st.sel === w.id, down: !hm.reachable,
-        animate: !w.dim && hm.reachable && (p !== 'done' && p !== 'failed'), prio: w.state === 'blocked' ? 2 : 1,
+        say: `${w.title}: ${word} (${where})`, name: band && st.style === 'muster' ? '' : w.title, word, bubble, id: w.id, dim: w.dim, sel: st.sel === w.id, down: !hm.reachable,
+        animate: !w.dim && hm.reachable && (p !== 'done' && p !== 'failed'), prio: w.state === 'blocked' ? 2 : 1, fx: w.dim ? null : fxOf(w.id),
         click: () => opts.onWorker(w.id),
       });
     }
@@ -277,21 +335,26 @@
       if (sorted.length > shown.length) out.push(crate(sorted.slice(shown.length), hm, list));
       return out;
     }
-    function mateBtn(hm, look) {
+    function mateBtn(hm, look, resting) {
       const ws = live(hm.workers); const c = counts(ws);
-      const pose = c.blocked ? 'signal' : c.working ? 'direct' : 'ease';
+      const pose = resting ? 'ease' : c.blocked ? 'signal' : c.working ? 'direct' : 'ease';
       const role = hm.kind === 'main' ? 'Firstmate' : `Second mate ${hm.label}`;
-      let say = `${role}: ${hm.filteredOut ? 'its work is filtered out' : ws.length ? sentence(ws) : 'no crew aboard, at ease'}`;
+      const doing = resting ? 'no crew aboard, resting in the jolly boat' : hm.filteredOut ? 'its work is filtered out' : ws.length ? sentence(ws) : 'no crew aboard, at ease';
+      let say = `${role}: ${doing}`;
       if (!hm.reachable) say += `, not answering${hm.observed_at ? `, last seen ${opts.ago(hm.observed_at)} ago` : ''}`;
-      return charBtn('mate', look, pose, { say: `${say}. Show only this mate.`, name: mateName(hm), bubble: c.blocked ? ['blocked', `${c.blocked}!`] : null, home: hm.id, k: `home:${hm.id}`, down: !hm.reachable, animate: pose !== 'ease' && hm.reachable, prio: 3, click: () => opts.onHome(hm.id) });
+      return charBtn('mate', look, pose, {
+        say: `${say}. Show only this mate.`, name: mateName(hm), word: resting ? 'Resting' : ws.length ? sentence(ws) : 'At ease',
+        bubble: c.blocked ? ['blocked', `${c.blocked}!`] : null, home: hm.id, k: `home:${hm.id}`, down: !hm.reachable,
+        animate: pose !== 'ease' && hm.reachable, prio: 3, fx: resting ? fxOf(`mate:${hm.id}`) : null, click: () => opts.onHome(hm.id),
+      });
     }
     function captainBtn(homes, name) {
       const need = homes.reduce((n, hm) => n + live(hm.workers).filter((w) => w.state === 'blocked').length, 0);
-      return charBtn('mate', CAPTAIN, 'ease', { say: need ? `Captain (you): ${need} waiting on you. Show the next one.` : 'Captain (you): nothing is waiting on you.', name, bubble: need ? ['blocked', String(need)] : null, k: 'captain', click: () => opts.onCaptain() });
+      return charBtn('mate', CAPTAIN, 'ease', { say: need ? `Captain (you): ${need} waiting on you. Show the next one.` : 'Captain (you): nothing is waiting on you.', name, word: need ? `${need} waiting on you` : 'All clear', bubble: need ? ['blocked', String(need)] : null, k: 'captain', click: () => opts.onCaptain() });
     }
 
     /* ---------- Ship: the flagship, side-on; height means urgency ---------- */
-    const caps = band ? { nest: 2, deck: 4, hold: 4, fmDeck: 3 } : { nest: 4, deck: 8, hold: 8, fmDeck: 6 };
+    const caps = band ? { nest: 2, deck: 4, hold: 4, fmDeck: 3, boat: 4 } : { nest: 4, deck: 8, hold: 8, fmDeck: 6, boat: 12 };
     function zones(ws, look) {
       const nest = ws.filter((w) => w.state === 'blocked');
       const working = ws.filter((w) => w.state === 'working');
@@ -300,11 +363,13 @@
       const hold = ws.filter((w) => w.state === 'waiting' || w.state === 'failed');
       return { nest, climb, deck, hold };
     }
-    const sailState = (ws) => (ws.some((w) => w.state === 'working' || w.state === 'blocked') ? 'full' : ws.length ? 'reef' : 'furl');
     function rig(label, z, hm, look, flag) {
       const r = el('div', 'dk-rig'); r.dataset.name = label;
-      const sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); sv.setAttribute('preserveAspectRatio', 'none'); sv.setAttribute('viewBox', '0 0 100 100'); sv.setAttribute('aria-hidden', 'true');
-      for (const x of [2, 26, 74, 98]) { const l = document.createElementNS(sv.namespaceURI, 'line'); l.setAttribute('x1', 50); l.setAttribute('y1', 0); l.setAttribute('x2', x); l.setAttribute('y2', 100); sv.append(l); }
+      // Shrouds run from the masthead down to the rail on each side, with ratlines across each pair.
+      const sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); sv.setAttribute('class', 'dk-shrouds'); sv.setAttribute('preserveAspectRatio', 'none'); sv.setAttribute('viewBox', '0 0 100 100'); sv.setAttribute('aria-hidden', 'true');
+      const ln = (x1, y1, x2, y2, c) => { const l = document.createElementNS(sv.namespaceURI, 'line'); l.setAttribute('x1', x1); l.setAttribute('y1', y1); l.setAttribute('x2', x2); l.setAttribute('y2', y2); if (c) l.setAttribute('class', c); sv.append(l); };
+      for (const x of [3, 12, 88, 97]) ln(50, 0, x, 100);
+      for (let y = 22; y < 100; y += 13) { const f = y / 100; ln(50 - 47 * f, y, 50 - 38 * f, y, 'rat'); ln(50 + 38 * f, y, 50 + 47 * f, y, 'rat'); }
       const s2 = el('span', 'dk-sail dk-s2', [txt('b', null, label)]);
       r.append(sv, el('div', 'dk-mast'), el('span', 'dk-yard dk-y1'), el('span', 'dk-yard dk-y2'), el('span', 'dk-sail dk-s1'), s2);
       r.append(el('span', `dk-flag${z.nest.some((w) => !w.dim) ? ' is-alarm' : ''}${flag ? ' is-gold' : ''}`));
@@ -313,10 +378,9 @@
       z.climb.forEach((w, i) => r.append(el('div', `dk-climb dk-c${i}`, [crewBtn(w, hm, look, 'climb')])));
       return r;
     }
-    function hold(hm, look, list, empty) {
+    function hold(hm, look, list) {
       const h = el('div', `dk-hold${list.some((w) => w.state === 'failed' && !w.dim) ? ' is-stopped' : ''}`, [el('span', 'dk-lamp'), el('span', 'dk-beam')]);
       if (list.length) h.append(...crewList(list, caps.hold, hm, look, 'hold', (w) => (w.state === 'waiting' ? 'hammock' : undefined)));
-      else h.append(txt('span', 'dk-empty', empty || 'cabin empty'));
       return h;
     }
     function crewColumn(hm, look, label, withMate) {
@@ -328,34 +392,84 @@
       if (!hm.reachable) col.append(txt('span', 'dk-fog', `${mateName(hm)} is not answering`));
       return col;
     }
+    // A mast being raised or struck plays its animation from when the change was first seen.
+    function mastFx(col, cls, at) { col.classList.add(cls); col.style.setProperty('--mast', `${-Math.round(since(at))}ms`); return col; }
+    // Mates with no crew rest in the jolly boat in tow, so only working masts take room on deck.
+    function jollyBoat(rest, looks) {
+      const shown = rest.length > caps.boat ? rest.slice(0, caps.boat - 1) : rest;
+      const boat = el('div', 'dk-boat', shown.map((hm) => mateBtn(hm, looks.get(hm.label), true)));
+      if (rest.length > shown.length) {
+        const more = rest.slice(shown.length);
+        const t = el('button', 'dk-tok'); t.type = 'button';
+        const say = `${more.length} more mates resting: ${more.map((hm) => hm.label).join(', ')}.${band ? ' Open the full fleet.' : ''}`;
+        t.title = say; t.setAttribute('aria-label', say); t.dataset.k = 'more:boat';
+        t.append(txt('span', 'dk-crates', `+${more.length}`));
+        if (band) t.onclick = () => opts.onMore();
+        boat.append(t);
+      }
+      return el('div', 'dk-tow', [el('span', 'dk-towline'), boat]);
+    }
     function ship(homes, looks) {
       const scene = el('div', 'dk-scene dk-ship-scene');
-      scene.append(el('span', 'dk-moon'), el('span', 'dk-gull'), el('span', 'dk-gull dk-g2'));
+      scene.append(el('span', 'dk-stars'), el('span', 'dk-orb'), el('span', 'dk-cloud'), el('span', 'dk-cloud dk-k2'), el('span', 'dk-gull'), el('span', 'dk-gull dk-g2'), el('span', 'dk-shoot'));
       const shipEl = el('div', 'dk-ship'); const row = el('div', 'dk-row');
+      const sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); sv.setAttribute('class', 'dk-stays'); sv.setAttribute('aria-hidden', 'true');
       const mates = homes.filter((h) => h.kind !== 'main'); const main = homes.find((h) => h.kind === 'main');
-      const anyWorking = homes.some((h) => live(h.workers).some((w) => w.state === 'working'));
-      const bow = el('div', 'dk-col dk-bow', [el('div', 'dk-rig', [el('span', 'dk-jib')]), el('div', 'dk-deck'), el('div', 'dk-plank'), el('div', 'dk-hold', [el('span', `dk-wake${anyWorking ? ' is-on' : ''}`)])]);
+      const rest = mates.length > 1 ? mates.filter((h) => h.reachable && !h.workers.length) : [];
+      const onDeck = mates.filter((h) => !rest.includes(h));
+      // Firstmate's own crew take a mast of their own only when no second mate works the main deck.
+      const aft = onDeck.length > 0;
+      const ownMast = !aft && main && (!mates.length || main.workers.length) ? main : null;
+      const masts = [...onDeck, ...(ownMast ? [ownMast] : [])];
+      const now = performance.now(); const shown = new Set(masts.map((h) => h.id));
+      if (st.masts && motion()) {
+        for (const id of shown) if (!st.masts.has(id)) st.born.set(id, now);
+        for (const id of st.masts) if (!shown.has(id) && st.last.has(id)) st.leaving.set(id, now);
+      }
+      for (const [id, t] of st.born) if (now - t >= MAST_MS) st.born.delete(id);
+      for (const [id, t] of st.leaving) if (now - t >= MAST_MS || shown.has(id)) st.leaving.delete(id);
+      st.masts = shown;
+      for (const h of masts) st.last.set(h.id, h);
+      st.jib = homes.some((h) => live(h.workers).some((w) => w.state === 'working' || w.state === 'blocked'));
+      const bow = el('div', 'dk-col dk-bow', [el('div', 'dk-rig'), el('div', 'dk-deck'), el('div', 'dk-plank'), el('div', 'dk-hold', [el('span', `dk-wake${st.jib ? ' is-on' : ''}`)])]);
       row.append(bow);
-      // The main deck: one mast per second mate, or Firstmate's own crew when there are no second mates.
-      if (st.hasMates) for (const hm of mates) row.append(crewColumn(hm, looks.get(hm.label), hm.label, true));
-      else if (main) row.append(crewColumn(main, FIRST, "Firstmate's crew", false));
-      // The quarterdeck: Firstmate under the mizzen; its crew join it only when second mates exist.
+      // The main deck, in fleet order: a mast per working mate, a mast being struck where a mate's crew
+      // just left, and Firstmate's own crew's mast last.
+      const lookOf = (hm) => (hm.kind === 'main' ? FIRST : looks.get(hm.label));
+      const labelOf = (hm) => (hm.kind === 'main' ? "Firstmate's crew" : hm.label);
+      for (const hm of [...mates, ...(main ? [main] : [])]) {
+        if (shown.has(hm.id)) { const c = crewColumn(hm, lookOf(hm), labelOf(hm), hm.kind !== 'main'); row.append(st.born.has(hm.id) ? mastFx(c, 'is-new', st.born.get(hm.id)) : c); }
+        else if (st.leaving.has(hm.id)) {
+          const was = st.last.get(hm.id);
+          const g = mastFx(crewColumn({ ...was, workers: [], reachable: true }, lookOf(was), labelOf(was), false), 'is-leaving', st.leaving.get(hm.id));
+          g.inert = true; g.setAttribute('aria-hidden', 'true'); row.append(g);
+        }
+      }
+      // The quarterdeck: Firstmate under the mizzen; its crew join it only while mates work the main deck.
       if (main) {
-        const ws = st.hasMates ? main.workers : [];
+        const ws = aft ? main.workers : [];
         const z = zones(ws, FIRST);
         const fm = el('div', `dk-col dk-stern dk-${sailState(live(ws))}`); fm.style.setProperty('--hue', GOLD);
-        fm.append(rig('Firstmate', z, main, FIRST, true), el('div', 'dk-deck', [el('span', 'dk-quarter'), mateBtn(main, FIRST), ...crewList(z.deck, caps.fmDeck, main, FIRST, 'deck')]), el('div', 'dk-plank'), hold(main, FIRST, z.hold, st.hasMates ? 'cabin empty' : "Firstmate's cabin"));
+        fm.append(rig('Firstmate', z, main, FIRST, true), el('div', 'dk-deck', [el('span', 'dk-quarter'), mateBtn(main, FIRST), ...crewList(z.deck, caps.fmDeck, main, FIRST, 'deck')]), el('div', 'dk-plank'), hold(main, FIRST, z.hold));
         row.append(fm);
       }
-      // The poop deck: the captain alone, a level above everyone, under their own ensign.
+      // The poop deck: the captain alone, a level above everyone, under their own ensign, with the bell
+      // that rings when someone new needs them.
+      const ring = motion() && since(st.bell) < FX_MS;
+      const bell = el('span', `dk-bell${ring ? ' is-ringing' : ''}`); if (ring) bell.style.setProperty('--fx', `${-Math.round(since(st.bell))}ms`);
       const cap = el('div', 'dk-col dk-cap', [
         el('div', 'dk-rig', [el('div', 'dk-staff'), el('span', 'dk-ensign')]),
-        el('div', 'dk-deck', [el('span', 'dk-tier1'), el('span', 'dk-tier2'), wheelCanvas(), captainBtn(homes, 'Captain'), el('span', 'dk-lantern')]),
+        el('div', 'dk-deck', [el('span', 'dk-tier1'), el('span', 'dk-tier2'), wheelCanvas(), captainBtn(homes, 'Captain'), bell, el('span', 'dk-lantern')]),
         el('div', 'dk-plank'),
-        el('div', 'dk-hold', [el('span', 'dk-win', [el('i'), el('i'), el('i')]), txt('span', 'dk-empty', "captain's cabin")]),
+        el('div', 'dk-hold', [el('span', 'dk-win', [el('i'), el('i'), el('i')])]),
       ]);
       row.append(cap);
-      shipEl.append(row, el('div', 'dk-keel'), el('div', 'dk-sea'));
+      shipEl.append(sv, row, el('div', 'dk-keel'), el('div', 'dk-sea'));
+      if (rest.length) {
+        shipEl.classList.add('has-tow');
+        shipEl.style.setProperty('--tow', String(Math.min(rest.length, caps.boat) * 23 + 14));
+        shipEl.append(jollyBoat(rest, looks));
+      }
       scene.append(shipEl);
       return scene;
     }
@@ -381,52 +495,115 @@
       return scene;
     }
 
-    // ---- size: the largest whole pixel size at which the ship fits the band's height ----
-    function fit() {
-      const scene = root.firstElementChild; if (!scene) return;
-      if (st.style === 'muster') { scene.style.setProperty('--s', '2'); return; }
+    // ---- the sky: phase, and where the sun or moon stands ----
+    function sky(scene) {
+      if (!scene || !scene.classList.contains('dk-ship-scene')) return;
+      const t = timeOfDay(skyClock());
+      for (const p of ['night', 'dawn', 'day', 'dusk']) scene.classList.toggle(`dk-t-${p}`, p === t.phase);
+      scene.dataset.sky = t.phase; scene.dataset.orb = t.body;
+      scene.style.setProperty('--sky-x', String(t.x)); scene.style.setProperty('--sky-y', String(t.y));
+    }
+
+    // ---- size: the ship scales smoothly to fill its room ----
+    // Every size on the ship is a logical pixel times --s, apart from its fixed side padding, and nothing
+    // in its flow is fixed-size text, so one measurement at the current size gives the exact fit. A
+    // change of fleet eases to the new size; a resize applies it at once, before the frame paints.
+    const SIDE = 28;
+    function fit(ease) {
+      const scene = root.firstElementChild; if (!scene) return false;
+      if (st.style === 'muster') { scene.style.setProperty('--s', '2'); return false; }
       const shipEl = scene.querySelector('.dk-ship');
       const H = root.clientHeight; const W = root.clientWidth;
-      if (H < 10 || W < 10) return;
-      // Labels are fixed-size text, so each candidate size is measured rather than scaled from one. The
-      // ship's height does not depend on its crew, so the height pick is kept until the room changes.
-      const size = (compact, s) => { scene.classList.toggle('is-compact', compact); scene.style.setProperty('--s', String(s)); return [shipEl.offsetHeight + parseFloat(getComputedStyle(scene).paddingTop), shipEl.offsetWidth]; };
-      const room = `${W}x${H}`;
-      if (st.room !== room) {
-        let compact = false; let s = 0;
-        for (const c of band ? [false, true] : [false]) {
-          for (let k = band ? 4 : 5; k >= 2 && !s; k--) if (size(c, k)[0] <= H) { compact = c; s = k; }
-          if (s) break;
-        }
-        if (!s) { compact = band; s = band ? 1.5 : 2; }
-        st.room = room; st.tall = { compact, s };
+      if (H < 10 || W < 10) return false;
+      scene.classList.toggle('is-compact', band);
+      const moving = shipEl.querySelectorAll('.dk-col.is-new, .dk-col.is-leaving');
+      if (moving.length) scene.classList.add('is-measuring');
+      const from = st.s;
+      scene.style.setProperty('--s', String(from));
+      const perH = (shipEl.offsetHeight + parseFloat(getComputedStyle(scene).paddingTop)) / from;
+      const perW = (shipEl.offsetWidth - SIDE) / from;
+      for (const c of moving) c.style.setProperty('--cw', (c.offsetWidth / from).toFixed(1));
+      const s = Math.floor(Math.min(lim[1], Math.max(lim[0], Math.min(H / perH, (W - 16 - SIDE) / perW))) * 100) / 100;
+      const eased = ease && Math.abs(from - s) > 0.01;
+      if (moving.length) { void getComputedStyle(scene).getPropertyValue('--s'); scene.classList.remove('is-measuring'); }
+      scene.classList.toggle('is-easing', eased);
+      scene.style.setProperty('--s', String(s));
+      st.s = s; st.compact = band;
+      return eased;
+    }
+
+    // The stays, bowsprit and jib join masts in different columns, so they are drawn over the whole
+    // ship from where the masts stand now, in screen pixels.
+    function stays() {
+      const scene = root.firstElementChild; const shipEl = scene && scene.querySelector('.dk-ship'); const sv = shipEl && shipEl.querySelector('.dk-stays');
+      if (!sv) return;
+      const b = shipEl.getBoundingClientRect(); if (!b.width) return;
+      const k = parseFloat(getComputedStyle(scene).getPropertyValue('--s')) || st.s;
+      const R = (e) => { const r = e.getBoundingClientRect(); return { l: r.left - b.left, t: r.top - b.top, r: r.right - b.left, w: r.width }; };
+      const f = (n) => n.toFixed(1);
+      const bow = R(shipEl.querySelector('.dk-bow')); const deckY = R(shipEl.querySelector('.dk-bow .dk-plank')).t;
+      const stem = [bow.l + bow.w * 0.25, deckY]; const tip = [bow.l + 2 * k, deckY - 15 * k];
+      const heads = [...shipEl.querySelectorAll('.dk-col:not(.is-leaving) .dk-mast')].map(R).map((m) => [m.l + m.w / 2, m.t + 6 * k]);
+      const out = [`<line class="sprit" x1="${f(stem[0])}" y1="${f(stem[1])}" x2="${f(tip[0])}" y2="${f(tip[1])}" stroke-width="${f(2 * k)}"/>`];
+      const rope = (a, c) => `<line x1="${f(a[0])}" y1="${f(a[1])}" x2="${f(c[0])}" y2="${f(c[1])}" stroke-width="${f(Math.max(1, k / 2))}"/>`;
+      if (heads.length) {
+        const fore = heads[0];
+        if (st.jib) {
+          const up = [tip[0] + (fore[0] - tip[0]) * 0.62, tip[1] + (fore[1] - tip[1]) * 0.62];
+          out.push(`<polygon class="jib" points="${f(tip[0] + k)},${f(tip[1] + k)} ${f(up[0])},${f(up[1])} ${f(stem[0] + 6 * k)},${f(deckY - k)}"/>`);
+        } else out.push(`<line class="furled" x1="${f(tip[0])}" y1="${f(tip[1])}" x2="${f(stem[0])}" y2="${f(stem[1] - k)}" stroke-width="${f(2 * k)}"/>`);
+        out.push(rope(tip, fore));
+        for (let i = 0; i + 1 < heads.length; i++) out.push(rope(heads[i], [heads[i + 1][0], heads[i + 1][1] + 8 * k]));
+        const tier = shipEl.querySelector('.dk-tier2');
+        if (tier) { const T = R(tier); out.push(rope(heads[heads.length - 1], [T.r - 2 * k, T.t])); }
       }
-      const { compact } = st.tall; let { s } = st.tall;
-      while (s > 2 && size(compact, s)[1] > W - 8) s -= 1;
-      size(compact, s);
-      st.s = s; st.compact = compact;
+      sv.setAttribute('viewBox', `0 0 ${f(b.width)} ${f(b.height)}`);
+      sv.innerHTML = out.join('');
     }
 
     // The ship opens at its stern, so the captain is in view on a narrow screen, and keeps where the
     // captain scrolled it to, counted from the stern, across updates and resizes.
-    function place(scene) { scene.scrollLeft = scene.scrollWidth - scene.clientWidth - st.fromRight; scene.scrollTop = st.top; }
+    function edges(scene) {
+      root.classList.toggle('dk-more-l', st.style !== 'muster' && scene.scrollLeft > 2);
+      root.classList.toggle('dk-more-r', st.style !== 'muster' && scene.scrollWidth - scene.clientWidth - scene.scrollLeft > 2);
+    }
+    function place(scene) { if (!scene) return; scene.scrollLeft = scene.scrollWidth - scene.clientWidth - st.fromRight; scene.scrollTop = st.top; edges(scene); }
+    // While masts are raised or struck, or the size eases, the stays follow the masts every frame.
+    function settle(ms) {
+      st.settle = performance.now() + ms;
+      if (st.settling) return;
+      st.settling = true;
+      const step = () => { stays(); place(root.firstElementChild); if (performance.now() < st.settle) requestAnimationFrame(step); else st.settling = false; };
+      requestAnimationFrame(step);
+    }
     function build() {
       const focus = root.contains(document.activeElement) ? (document.activeElement.dataset.id ? `[data-id="${CSS.escape(document.activeElement.dataset.id)}"]` : document.activeElement.dataset.k ? `[data-k="${CSS.escape(document.activeElement.dataset.k)}"]` : null) : null;
+      trackChanges();
       st.items = [];
-      st.hasMates = st.fleet.homes.some((h) => h.kind !== 'main');
       const looks = placeLooks(st.fleet.homes.filter((h) => h.kind !== 'main').map((h) => h.label));
       const scene = st.style === 'muster' ? muster(st.homes, looks) : ship(st.homes, looks);
       scene.classList.toggle('is-live', st.running);
       // A rebuild keeps every loop in phase with the page clock rather than restarting it.
       scene.style.setProperty('--clock', String(Math.round(performance.now())));
       root.replaceChildren(scene);
-      if (st.style !== 'muster' && !st.fleet.counts.workers) root.append(txt('div', 'dk-quiet', 'All quiet. Sails furled, crew ashore; new work comes aboard as soon as it starts.'));
-      fit();
+      sky(scene);
+      if (st.style !== 'muster' && !st.fleet.counts.workers) root.append(txt('div', 'dk-quiet', 'All quiet. Sails furled, crew resting; new work comes aboard as soon as it starts.'));
+      const eased = fit(motion() && st.built);
+      st.built = true;
       place(scene);
+      stays();
+      if (st.style !== 'muster' && motion() && (eased || st.born.size || st.leaving.size)) settle(MAST_MS + 100);
+      if (st.style !== 'muster' && (st.born.size || st.leaving.size)) {
+        setTimeout(() => {
+          for (const c of scene.querySelectorAll('.dk-col.is-new')) c.classList.remove('is-new');
+          for (const c of scene.querySelectorAll('.dk-col.is-leaving')) c.remove();
+          stays();
+        }, MAST_MS + 50);
+      }
       // Only the captain's own scrolling moves the anchor; a resize or rescale clamps scrollLeft too.
       const mine = () => { st.touched = performance.now(); };
       for (const ev of ['wheel', 'pointerdown', 'keydown', 'touchstart']) scene.addEventListener(ev, mine, { passive: true });
-      scene.addEventListener('scroll', () => { if (performance.now() - (st.touched || -1e9) < 1500) { st.fromRight = scene.scrollWidth - scene.scrollLeft - scene.clientWidth; st.top = scene.scrollTop; } }, { passive: true });
+      scene.addEventListener('scroll', () => { if (performance.now() - (st.touched || -1e9) < 1500) { st.fromRight = scene.scrollWidth - scene.scrollLeft - scene.clientWidth; st.top = scene.scrollTop; } edges(scene); }, { passive: true });
       chooseAnimated();
       if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
     }
@@ -469,8 +646,10 @@
     const io = new IntersectionObserver((es) => { st.visible = es[0].isIntersecting; if (st.visible) start(); else stop(); });
     io.observe(root);
     document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
-    let rz = 0;
-    new ResizeObserver(() => { cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { if (st.fleet && root.firstElementChild) { fit(); place(root.firstElementChild); } }); }).observe(root);
+    // A resize refits in the observer callback itself, which runs after layout and before paint, so no
+    // frame is ever drawn at the old size or scroll.
+    new ResizeObserver(() => { const sc = root.firstElementChild; if (st.fleet && sc) { fit(false); place(sc); stays(); } }).observe(root);
+    setInterval(() => sky(root.firstElementChild), 60000);
 
     return {
       st, setData, start, stop,
@@ -501,10 +680,10 @@
     }
     const m = document.createElement('span'); m.className = 'fl-meta';
     m.textContent = ship
-      ? "Each second mate has a mast in their colour and stands at its foot; Firstmate is on the quarterdeck, you are on the poop deck. Sails are full while crew run, reefed when they wait, furled when idle. Fog: mate not answering."
+      ? "Each second mate with crew has a mast in their colour and stands at its foot; mates with no crew rest in the jolly boat in tow. Firstmate is on the quarterdeck, you are on the poop deck, and the bell rings when someone new needs you. Sails are set and the flag flies while crew run, reefed when they only wait, furled otherwise. Hover anyone to see who they are. The sky follows your local time. Fog: mate not answering."
       : 'Each card is a mate and their crew, in the mate\'s colour. Grey: mate not answering.';
     box.append(m);
   }
 
-  window.Deck = { create, key, baseLook, placeLooks, crewLook, hueDist };
+  window.Deck = { create, key, baseLook, placeLooks, crewLook, hueDist, timeOfDay, sailState };
 })();
