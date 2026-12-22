@@ -1599,6 +1599,66 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   pass "Ship and Muster put the fleet on one ship, keep the style and draw still for reduced motion"
 }
 
+deck_mate() {  # <mate home> <workers JSON array>; republishes that mate's summary with these workers
+  jq --arg gen "$(iso_ago 1)" --argjson ws "$2" '.generated = $gen | .workers = $ws' "$1/state/home-summary.json" > "$1/state/next.json" &&
+    mv "$1/state/next.json" "$1/state/home-summary.json"
+}
+
+deck_watch() {  # starts recording which masts are raised and struck on the band
+  page_js "window.__deck = { raised: [], struck: [] }; const b = document.querySelector('#flDeckBand'); new MutationObserver(() => { for (const c of b.querySelectorAll('.dk-col.is-new, .dk-col.is-leaving')) { const n = c.querySelector('.dk-rig').dataset.name; const l = c.classList.contains('is-new') ? __deck.raised : __deck.struck; if (!l.includes(n)) l.push(n); } }).observe(b, { childList: true, subtree: true }); return 1" >/dev/null
+}
+
+deck_settled() {  # <mast count>; true once the band has that many masts and none is moving
+  page_js "const b = document.querySelector('#flDeckBand'); const m = [...b.querySelectorAll('.dk-col')].filter((c) => !c.matches('.dk-bow, .dk-stern, .dk-cap')); return 'n=' + m.length + ' moving=' + b.querySelectorAll('.is-new, .is-leaving').length" | grep -q "n=$1 moving=0"
+}
+
+test_page_ship_sails_sky_and_size_follow_the_fleet() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-sails-$$"
+  home=$(deck_home deck-sails 3)
+  deck_mate "$TMP_ROOT/deck-sails-mate-1" '[]' || fail "rest mate-1"
+  deck_mate "$TMP_ROOT/deck-sails-mate-2" '[{"id":"m2-a","kind":"ship","project":"acme/web","title":"Wait on review","state":"paused","detail":"Waiting on CI"}]' || fail "pause mate-2"
+  url=$(deck_open "$home" ship)
+
+  out=$(page_js "const s = (...st) => Deck.sailState(st.map((state) => ({ state }))); return [s('working'), s('blocked', 'done'), s('waiting', 'done'), s('done'), s()].join('|')")
+  assert_contains "$out" "full|full|reef|furl|furl" "sails are set while crew run, reefed while they only wait, and furled otherwise"
+  out=$(page_js "return [[3, 0], [6, 30], [13, 0], [18, 45], [21, 0]].map(([h, m]) => { const t = Deck.timeOfDay(new Date(2026, 0, 1, h, m)); return t.phase + ':' + t.body; }).join('|')")
+  assert_contains "$out" "night:moon|dawn:sun|day:sun|dusk:sun|night:moon" "the sky follows the local hour"
+
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const col = (n) => b.querySelector('.dk-rig[data-name=\"' + n + '\"]')?.closest('.dk-col'); const sail = (n) => ['full', 'reef', 'furl'].find((k) => col(n)?.classList.contains('dk-' + k)) || 'none'; return [sail('mate-0'), sail('mate-2'), sail('mate-1'), b.querySelectorAll('.dk-boat [data-home=mate-1]').length, b.querySelectorAll('.dk-boat [data-home]').length].join('|')")
+  assert_contains "$out" "full|reef|none|1|1" "a working mate sets full sail, a waiting mate reefs, and a mate with no crew rests in the jolly boat with no mast"
+  out=$(page_js "const sc = document.querySelector('#flDeckBand .dk-ship-scene'); return [sc.dataset.sky, sc.dataset.orb, sc.classList.contains('dk-t-' + sc.dataset.sky)].join('|')")
+  assert_contains "$out" "$(page_js "const t = Deck.timeOfDay(new Date()); return [t.phase, t.body, true].join('|')" | sed -n 's/^result: "\(.*\)"$/\1/p')" "the ship shows the sky for the browser's local time"
+
+  out=$(chrome-devtools-axi eval "(async () => { const b = document.querySelector('#flDeckBand'); const out = []; for (const w of [1400, 900, 600, 400, 1100, 1400]) { b.style.width = w + 'px'; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const sc = b.firstElementChild; const s = Number(getComputedStyle(sc).getPropertyValue('--s')); const fits = sc.querySelector('.dk-ship').offsetWidth <= b.clientWidth || s <= 1.5; const stern = sc.scrollWidth - sc.clientWidth - sc.scrollLeft <= 1; out.push({ s, fits, stern, easing: sc.classList.contains('is-easing') }); } b.style.width = ''; const ss = out.map((o) => o.s); return [ss[3] <= ss[2] && ss[2] <= ss[1] && ss[1] <= ss[4] && ss[4] <= ss[5], ss[0] === ss[5], out.every((o) => o.fits), out.every((o) => o.stern), out.some((o) => o.easing), new Set(ss).size > 2].join('|'); })()" 2>&1)
+  assert_contains "$out" "true|true|true|true|false|true" "resizing scales the ship continuously at once, keeps it fitting with the stern in view, and returns to the same size"
+
+  deck_watch
+  deck_mate "$TMP_ROOT/deck-sails-mate-1" '[{"id":"m1-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""}]' || fail "wake mate-1"
+  wait_for deck_settled 3 || fail "a waking mate gets a mast: $(page_js "return document.querySelector('#flDeckBand').innerHTML.length")"
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); return [__deck.raised.join(), __deck.struck.join(), b.querySelectorAll('.dk-boat').length].join('|')")
+  assert_contains "$out" "mate-1||0" "a mate whose crew start leaves the jolly boat and its mast is raised"
+  deck_watch
+  deck_mate "$TMP_ROOT/deck-sails-mate-0" '[]' || fail "rest mate-0"
+  wait_for deck_settled 2 || fail "a mate whose crew finish loses its mast"
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); return [__deck.raised.join(), __deck.struck.join(), b.querySelectorAll('.dk-boat [data-home=mate-0]').length].join('|')")
+  assert_contains "$out" "|mate-0|1" "a mate whose crew all finish has its mast struck and goes to the jolly boat"
+
+  chrome-devtools-axi open "about:blank" >/dev/null 2>&1
+  chrome-devtools-axi open "${url}#motion=reduced&tod=dusk" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
+  sleep 1.5
+  deck_watch
+  deck_mate "$TMP_ROOT/deck-sails-mate-0" '[{"id":"m0-c","kind":"ship","project":"acme/web","title":"Back to work","state":"working","detail":""}]' || fail "wake mate-0"
+  wait_for deck_settled 3 || fail "with reduced motion the mast still appears"
+  page_js "FmFleet.resetStats(); return 1" >/dev/null
+  sleep 1
+  out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); const sc = b.querySelector('.dk-ship-scene'); return [s.running, s.frames, b.querySelectorAll('.is-live, [class*=fx-], .is-ringing').length, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, __deck.raised.length, sc.dataset.sky, sc.classList.contains('dk-t-dusk')].join('|')")
+  assert_contains "$out" "false|0|0|0|0|dusk|true" "reduced motion keeps the sky still and changes the fleet with no effects or mast animation"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the Ship's sails, sky, size and masts follow the fleet"
+}
+
 add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 sign-off, Q5 wait, Q6 legacy record with no kind
   ask "$1" add --kind question --title "Keep the export on?" --option Yes >/dev/null &&
     ask "$1" add --kind review --title "Re-review acme/web 6079" --key web-6079 --requested-by Bob --requested-at 2026-12-01T09:00:00Z \
@@ -1666,6 +1726,7 @@ test_page_shows_your_queue_with_reviews_first_and_urgent_marked() {
 fm_test_run \
   test_page_fleet_band_folds_switches_style_and_expands \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
+  test_page_ship_sails_sky_and_size_follow_the_fleet \
   test_fleet_is_built_from_each_homes_published_summary \
   test_reviews_have_their_own_order_count_and_press_wording \
   test_page_shows_your_queue_with_reviews_first_and_urgent_marked \
