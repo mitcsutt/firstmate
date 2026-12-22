@@ -246,9 +246,10 @@
         dd('Worker', [w.harness, w.model, w.effort ? `${w.effort} effort` : null].filter(Boolean).join(' · ')),
         dd('Started', w.since ? `${ago(w.since)} ago` : null),
         dd('Waiting on', w.waiting_on),
+        dd('The snag', w.tangled ? w.stuck : null),
         dd('Freshness', hm.reachable ? (hm.source === 'live' ? 'Live' : `Published by ${hm.label} ${ago(hm.observed_at)} ago`) : `Stale: ${hm.reason || 'not answering'}`)),
       D.h('div', { class: 'fl-drawer__acts' },
-        w.state === 'blocked' ? D.h('button', { type: 'button', class: 'btn btn--sm btn--primary', onclick: () => { closeDrawer(); setModal(false); D.setView('now'); $('#nowTitle').scrollIntoView(); } }, 'Answer below') : null,
+        w.state === 'blocked' && w.ask ? D.h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-ask': w.ask, onclick: () => { closeDrawer(); setModal(false); D.setView('now'); location.hash = w.ask; } }, 'Answer it') : null,
         w.pr ? D.h('a', { class: 'btn btn--sm', href: w.pr, target: '_blank', rel: 'noopener' }, 'Open the PR', D.ico('ext', 'ico--sm')) : null,
         hm.kind === 'main' ? D.h('button', { type: 'button', class: 'btn btn--sm', onclick: () => { closeDrawer(); setModal(false); D.showBacklog(w.title); } }, 'See it in Backlog')
           : D.h('span', { class: 'fl-meta' }, `This work is in ${hm.label}'s own backlog; its questions reach you in Needs you.`)));

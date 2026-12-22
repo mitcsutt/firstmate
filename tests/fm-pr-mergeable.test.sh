@@ -96,8 +96,12 @@ test_a_mergeable_pr_becomes_one_merge_question_with_a_held_task() {
   prs_are "$home" "$(pr 12)"
   out=$(poll "$home" 0) || fail "poll failed: $out"
   assert_equals 1 "$(asks "$home" 'length')" "one ask"
-  assert_equals "signoff prready github-mergeable acme/web#12 aaaaaaa" \
-    "$(asks "$home" '.[0] | "\(.kind) \(.subject) \(.source) \(.source_ref) \(.items[0].head)"')" "a prready sign-off keyed by repo and number"
+  assert_equals "question github-mergeable acme/web#12@aaaaaaa https://github.com/acme/web/pull/12" \
+    "$(asks "$home" '.[0] | "\(.kind) \(.source) \(.source_ref) \(.links[0].url)"')" "a question keyed by repo, number and head"
+  assert_equals "Merge it|go|firstmate Needs changes|changes|firstmate" \
+    "$(asks "$home" '[.[0].options[] | "\(.label)|\(.verb)|\(.who)"] | join(" ")')" "the first option is the merge Firstmate makes"
+  assert_equals "answer" "$(node -e 'console.log(require(process.argv[1]).sectionOf(JSON.parse(process.argv[2])))' \
+    "$ROOT/bin/fm-dashboard-ui/order.cjs" "$(asks "$home" '.[0] | tojson')")" "it shows under Needs your answer"
   assert_equals "true merge-acme-web-12-aaaaaaa" "$(asks "$home" '.[0] | "\(.release) \(.task)"')" "backed by a released-on-go held task"
   assert_contains "$out" "https://github.com/acme/web/pull/12 is mergeable (aaaaaaa)" "one wake line"
   assert_contains "$(cat "$home/data/backlog.md")" "merge-acme-web-12-aaaaaaa" "the held task is in the backlog"
@@ -187,7 +191,7 @@ test_a_new_head_updates_an_unanswered_question_in_place() {
   prs_are "$home" "$(pr 12 '.head = "bbbbbbb"')"
   out=$(poll "$home" 1) || fail "poll 2"
   assert_equals "" "$out" "an in-place update does not wake again"
-  assert_equals "1 bbbbbbb" "$(asks "$home" 'length | tostring') $(asks "$home" '.[0].items[0].head')" "same card, new head"
+  assert_equals "1 acme/web#12@bbbbbbb" "$(asks "$home" 'length | tostring') $(asks "$home" '.[0].source_ref')" "same card, new head"
   pass "a new head updates an unanswered question in place"
 }
 
@@ -196,7 +200,7 @@ test_a_new_head_after_an_answer_asks_again_unless_it_is_only_a_base_merge() {
   home=$(make_home newhead-answered)
   prs_are "$home" "$(pr 12)"
   poll "$home" 0 >/dev/null || fail "poll 1"
-  fmask "$home" answer Q1 --via chat --choice "Looks good, not yet" >/dev/null || fail "answer Q1"
+  fmask "$home" answer Q1 --via chat --choice "Needs changes" >/dev/null || fail "answer Q1"
   prs_are "$home" "$(pr 12 '.head = "bbbbbbb" | .head_parents = ["aaaaaaa","9999999"]')"
   out=$(poll "$home" 1) || fail "poll 2"
   assert_equals "" "$out" "a base-branch merge onto the answered head is not asked again"
@@ -206,6 +210,35 @@ test_a_new_head_after_an_answer_asks_again_unless_it_is_only_a_base_merge() {
   assert_contains "$out" "is mergeable (ccccccc)" "a real new commit asks again"
   assert_equals "closed open" "$(asks "$home" '.[0].status') $(asks "$home" '.[1].status')" "the answered one is closed and a fresh one is open"
   pass "a new head after an answer asks again unless it is only a base merge"
+}
+
+legacy_signoff() {  # <home> <number> <head>
+  fmask "$1" add --kind signoff --subject prready --source github-mergeable --source-ref "acme/web#$2" \
+    --key "merge-acme/web#$2" --title "Change $2" --item "Change $2" --item-url "https://github.com/acme/web/pull/$2" \
+    --item-repo acme/web --item-number "$2" >/dev/null || fail "add legacy sign-off $2"
+  jq --arg h "$3" '.items[0].head = $h' "$1/state/asks/Q$(asks "$1" 'length').json" > "$1/q.tmp" \
+    && mv "$1/q.tmp" "$1/state/asks/Q$(asks "$1" 'length').json"
+}
+
+test_an_open_merge_sign_off_becomes_the_same_question_once() {
+  local home out
+  home=$(make_home migrate)
+  legacy_signoff "$home" 12 aaaaaaa
+  legacy_signoff "$home" 13 aaaaaaa
+  fmask "$home" answer Q2 --via chat --choice "Looks good, not yet" >/dev/null || fail "hold Q2"
+  legacy_signoff "$home" 14 aaaaaaa
+  fmask "$home" answer Q3 --via chat --choice "Merge it" >/dev/null || fail "answer Q3"
+  prs_are "$home" "$(pr 12)" "$(pr 13)" "$(pr 14)"
+  out=$(poll "$home" 0) || fail "poll 1: $out"
+  assert_equals "" "$out" "moving it files nothing new"
+  assert_equals "3 question acme/web#12@aaaaaaa Merge acme/web#12: Change 12" \
+    "$(asks "$home" 'length | tostring') $(asks "$home" '.[0] | "\(.kind) \(.source_ref) \(.title)"')" "the open one becomes a question with the same id"
+  assert_equals "Merge it|go Needs changes|changes" "$(asks "$home" '[.[0].options[] | "\(.label)|\(.verb)"] | join(" ")')" "merge first"
+  assert_equals "null null" "$(asks "$home" '.[0] | "\(.items) \(.subject)"')" "nothing of the sign-off is left"
+  assert_equals "signoff sleeping signoff answered" "$(asks "$home" '"\(.[1].kind) \(.[1].status) \(.[2].kind) \(.[2].status)"')" "held and answered ones stay as they are"
+  out=$(poll "$home" 1) || fail "poll 2: $out"
+  assert_equals "3 open" "$(asks "$home" 'length | tostring') $(asks "$home" '.[0].status')" "a second run changes nothing"
+  pass "an open merge sign-off becomes the same question once"
 }
 
 test_filing_the_question_closes_a_stale_wait_for_the_same_pr() {
@@ -438,6 +471,7 @@ fm_test_run \
   test_the_same_head_is_asked_once_even_when_checks_flip \
   test_a_new_head_updates_an_unanswered_question_in_place \
   test_a_new_head_after_an_answer_asks_again_unless_it_is_only_a_base_merge \
+  test_an_open_merge_sign_off_becomes_the_same_question_once \
   test_filing_the_question_closes_a_stale_wait_for_the_same_pr \
   test_an_open_sign_off_from_another_source_suppresses_the_question \
   test_a_pr_that_merged_or_stopped_being_mergeable_closes_its_question \

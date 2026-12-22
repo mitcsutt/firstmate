@@ -857,7 +857,10 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 .it--indent .it__main::before { content: ""; position: absolute; left: 4px; top: 2px; width: 8px; height: 9px; border-left: 1.5px solid var(--line-2); border-bottom: 1.5px solid var(--line-2); border-bottom-left-radius: 4px; }
 .tick { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 7px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); font-size: 12.5px; font-weight: 560; cursor: pointer; white-space: nowrap; }
 .tick:hover { background: var(--surface-3); border-color: var(--ok); }
-.tick .box { width: 15px; height: 15px; border-radius: 50%; border: 1.6px solid var(--text-3); display: grid; place-items: center; }
+.tick:disabled, .abtn:disabled, .more:disabled { cursor: progress; opacity: 0.5; }
+.tick.is-pending, .abtn.is-pending { opacity: 1; box-shadow: 0 0 0 2px var(--accent-line); }
+.abtn small .spin, .tick .spin { display: inline-block; width: 11px; height: 11px; margin-right: 5px; vertical-align: -1px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin 0.7s linear infinite; }
+.tick .box {width: 15px; height: 15px; border-radius: 50%; border: 1.6px solid var(--text-3); display: grid; place-items: center; }
 .signed { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ok); font-weight: 600; white-space: nowrap; }
 .signed small { color: var(--text-3); font-weight: 400; }
 .more { width: 28px; height: 28px; border-radius: 8px; border: 1px solid transparent; background: none; color: var(--text-2); cursor: pointer; display: grid; place-items: center; }

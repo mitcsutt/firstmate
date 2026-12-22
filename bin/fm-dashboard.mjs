@@ -96,7 +96,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
-  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, mutateAsk, parseUntil, recordAnswer, recordSignoffAnswer, signoffCoverage, validId,
+  AskError, addAsk, applyFields, closeAsk, homeDirs, listAsks, migrateBranchSignoffs, mutateAsk, parseUntil, readAsk, recordAnswer, recordSignoffAnswer, signoffCoverage, validId,
   wakeSignoff, withLock, isItemized,
 } from './fm-ask.mjs';
 
@@ -483,6 +483,17 @@ export function fleetWorkers(sum, skip = new Set()) {
     || String(a.since || '').localeCompare(String(b.since || '')) || a.id.localeCompare(b.id));
 }
 
+export const TANGLED = 'Tangled in the rigging: Firstmate is untangling it.';
+
+// A stuck worker needs the captain only when an open dashboard question names its task, and
+// then carries that question's id; any other stuck worker is Firstmate's own work.
+export function captainsOrOurs(w, asked) {
+  if (w.state !== 'blocked') return w;
+  const ask = asked.get(w.id);
+  if (ask) return { ...w, ask };
+  return { ...w, state: 'working', tangled: true, stuck: w.detail || null, detail: TANGLED };
+}
+
 export function fleetCounts(homes) {
   const c = { homes: homes.length, workers: 0, working: 0, waiting: 0, blocked: 0, done: 0, failed: 0, idle_homes: 0, unreachable: 0 };
   for (const h of homes) {
@@ -535,17 +546,22 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     }
   }
 
-  // One home of the fleet from its published summary. A summary older than FLEET_STALE_MS, or one
-  // that cannot be read, marks the home unreachable with a plain reason; its last workers still show.
-  function fleetHome(base, file, source, skip) {
+  // One home of the fleet from its published summary. A summary that cannot be read, or one older
+  // than FLEET_STALE_MS, marks the home unreachable with a plain reason; its last workers still show.
+  // An idle mate does not republish, so an old summary from a mate the parent last saw alive stays
+  // reachable, and one the parent saw down says so.
+  function fleetHome(base, file, source, skip, alive = 'unknown') {
     const got = readSummary(file);
     const t = now().getTime();
     const home = { ...base, source, reachable: false, observed_at: null, reason: null, workers: [] };
+    if (alive === 'dead' || alive === 'absent') {
+      return { ...home, observed_at: got.error ? null : new Date(got.at).toISOString(), workers: got.error ? [] : fleetWorkers(got.sum, skip), reason: `${base.label} is not answering: its session is not running.` };
+    }
     if (got.error) return { ...home, reason: `${base.label} is not answering: ${got.error}.` };
     const mins = Math.max(0, Math.round((t - got.at) / 60000));
     home.observed_at = new Date(got.at).toISOString();
     home.workers = fleetWorkers(got.sum, skip);
-    if (t - got.at <= FLEET_STALE_MS) return { ...home, reachable: true };
+    if (t - got.at <= FLEET_STALE_MS || alive === 'alive') return { ...home, reachable: true };
     home.reason = source === 'remote-ledger-cache'
       ? `${base.label}'s host did not answer; showing what it last published ${mins} min ago.`
       : `${base.label} has not published a summary for ${mins} min; showing its last one.`;
@@ -564,6 +580,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const mainFile = path.join(dirs.state, 'home-summary.json');
     const mainSum = readSummary(mainFile).sum;
     const opens = new Map((Array.isArray(mainSum?.open) ? mainSum.open : []).filter((o) => o && o.id).map((o) => [o.id, o]));
+    const liveness = new Map((Array.isArray(mainSum?.endpoints) ? mainSum.endpoints : [])
+      .filter((e) => e && e.id && e.endpoint).map((e) => [e.id, e.endpoint.status || 'unknown']));
     const files = [mainFile, matesFile];
     const homes = [fleetHome({ id: 'main', label: 'Firstmate', kind: 'main', parent: null, scope: null, open: null }, mainFile, 'live', new Set(mates.map((m) => m.id)))];
     for (const m of mates) {
@@ -575,9 +593,11 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         file = path.join(cacheDir, `${key}.json`);
       }
       files.push(file);
-      homes.push(fleetHome(base, file, m.host ? 'remote-ledger-cache' : 'local-ledger', new Set()));
+      homes.push(fleetHome(base, file, m.host ? 'remote-ledger-cache' : 'local-ledger', new Set(), m.host ? 'unknown' : liveness.get(m.id)));
     }
     fleetFiles = files;
+    const asked = new Map(listAsks(dirs.asks).filter((r) => r.status === 'open' && r.task && r.kind !== 'wait').map((r) => [r.task, r.id]));
+    for (const hm of homes) hm.workers = hm.workers.map((w) => captainsOrOurs(w, asked));
     return { counts: fleetCounts(homes), homes };
   }
 
@@ -1181,6 +1201,11 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   function refresh() {
     let snap;
     try {
+      migrateBranchSignoffs(dirs.asks, now());
+    } catch (err) {
+      process.stderr.write(`fm-dashboard: branch sign-off migration failed: ${err.message}\n`);
+    }
+    try {
       snap = snapshot();
     } catch (err) {
       process.stderr.write(`fm-dashboard: snapshot failed: ${err.message}\n`);
@@ -1284,18 +1309,21 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // goes through the keyed-answer intake; everything else is a plain note. The
   // request id is fixed per ask revision and action, so a retry replays rather
   // than sending twice.
-  function deliver(rec, a) {
+  async function deliver(rec, a) {
     const requestId = `dash-${rec.id}-r${rec.revision}-${a.action}`;
     const { what, comment } = answerText(a);
+    const verbs = (rec.options || []).some((o) => o.verb);
+    const release = rec.release && a.action === 'answer'
+      && (!verbs || (rec.options || []).some((o) => o.verb === 'go' && o.label === a.choice));
     const args = rec.task && a.action !== 'later'
       ? ['answer', '--request-id', requestId, '--source', `the dashboard (${rec.id})`, '--json',
         ...(a.choice && a.action === 'answer' ? ['--label', a.choice] : []),
         ...(rec.task_home ? ['--home', rec.task_home] : []),
-        ...(rec.release && a.action === 'answer' ? ['--release'] : []),
+        ...(release ? ['--release'] : []),
         '--', rec.task, `${what}${comment}`]
       : ['note', '--request-id', requestId, '--json', '--',
         `Captain answer from the dashboard [${rec.key}] ${rec.id} ${rec.title}: ${what}${comment}`];
-    const { receipt, status } = inbox(args);
+    const { receipt, status } = await inboxAsync(args);
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
   }
 
@@ -1327,7 +1355,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // The words firstmate reads for a sign-off press, and where they go. Every press
   // is a plain note, except the one that settles the whole ask on an ask linked to a
   // held task: that goes through the keyed-answer intake (go lifts the hold).
-  function deliverSignoff(rec, { option, targets, note, done }) {
+  async function deliverSignoff(rec, { option, targets, note, done }) {
     const names = targets.map((it) => (it.repo && it.number ? `${it.repo} ${it.number}` : it.label));
     const what = names.length ? names.join(', ') : rec.title;
     const comment = note ? ` | comment: ${note}` : '';
@@ -1342,7 +1370,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         '--', rec.task, `${option.label} (${rec.id} ${what})${comment}`]
       : ['note', '--request-id', requestId, '--json', '--',
         `Captain ${rec.kind === 'review' ? 'review' : 'sign-off'} from the dashboard [${rec.key}] ${rec.id} ${what}: ${option.label}${comment}`];
-    const { receipt, status } = inbox(args);
+    const { receipt, status } = await inboxAsync(args);
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
   }
 
@@ -1400,8 +1428,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // Answers one press on a sign-off for the item named, or every item without an
   // answer. Delivery runs first, so a record never says "sent" for a press firstmate
   // did not receive; the ask is answered once every item has one.
-  function answerSignoff(a, t, via) {
-    return mutateAsk(dirs.asks, a.id, (rec) => {
+  async function answerSignoff(a, t, via) {
+    const check = (rec) => {
       if (rec.revision !== a.revision) {
         throw new HttpError(409, `${rec.id} changed since the page showed it; read it again before answering`);
       }
@@ -1409,28 +1437,44 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       if (a.action !== 'answer' || !a.choice) throw new HttpError(400, 'pick one of the sign-off actions');
       if (rec.status !== 'open' && rec.status !== 'sleeping') throw new HttpError(409, `${rec.id} is already ${rec.status}`);
       if (a.item && !ITEM_KEY_RE.test(a.item)) throw new HttpError(400, 'item must be an item key');
-      const dry = recordSignoffAnswer(structuredClone(rec), { via, choice: a.choice, note: a.note, item: a.item }, t);
-      const sent = deliverSignoff(rec, { option: dry.option, targets: dry.targets, note: a.note, done: dry.done });
-      return recordSignoffAnswer(rec, { via, choice: a.choice, note: a.note, item: a.item, ...sent }, t).rec;
+    };
+    const rec = readAsk(dirs.asks, a.id);
+    check(rec);
+    const dry = recordSignoffAnswer(structuredClone(rec), { via, choice: a.choice, note: a.note, item: a.item }, t);
+    const sent = await deliverSignoff(rec, { option: dry.option, targets: dry.targets, note: a.note, done: dry.done });
+    return mutateAsk(dirs.asks, a.id, (cur) => {
+      check(cur);
+      return recordSignoffAnswer(cur, { via, choice: a.choice, note: a.note, item: a.item, ...sent }, t).rec;
     }, t);
   }
 
+  // Asks whose answer is being delivered. Delivery runs outside the ask lock so the
+  // server keeps serving; this keeps a second answer to the same ask from going out
+  // while the first is still on its way.
+  const sending = new Set();
+
   // POST /api/answer {id, revision, action: answer|later|drop, choice?, note?, until?}
-  // Delivers to firstmate and records the answer under the ask lock, so the
-  // record never says "sent" for something firstmate did not receive. 409 when
-  // the ask changed since the page rendered it or is no longer answerable.
-  function answer(a, via = 'dashboard') {
-    const t = now();
-    if (a.action === 'wake') return wake(a, t);
+  // Delivers to firstmate, then records the answer, so the record never says
+  // "sent" for something firstmate did not receive. 409 when the ask changed
+  // since the page rendered it, is no longer answerable, or is mid-delivery.
+  async function answer(a, via = 'dashboard') {
+    if (a.action === 'wake') return wake(a, now());
     if (a.action === 'request') return itemRequest(a);
-    if (listAsks(dirs.asks).some((r) => r.id === a.id && isItemized(r))) {
-      try {
-        return answerSignoff(a, t, via);
-      } catch (err) {
-        if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
-        throw err;
-      }
+    if (sending.has(a.id)) throw new HttpError(409, `an answer to ${a.id} is still being sent`);
+    sending.add(a.id);
+    try {
+      return await answerNow(a, via);
+    } catch (err) {
+      if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
+      throw err;
+    } finally {
+      sending.delete(a.id);
     }
+  }
+
+  async function answerNow(a, via) {
+    const t = now();
+    if (listAsks(dirs.asks).some((r) => r.id === a.id && isItemized(r))) return answerSignoff(a, t, via);
     let until = null;
     if (a.action === 'later') {
       try {
@@ -1440,28 +1484,28 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       }
       if (new Date(until) <= t) throw new HttpError(400, 'pick a time in the future');
     }
-    try {
-      return mutateAsk(dirs.asks, a.id, (rec) => {
-        if (rec.revision !== a.revision) {
-          throw new HttpError(409, `${rec.id} changed since the page showed it; read it again before answering`);
-        }
-        if (rec.kind === 'wait') throw new HttpError(409, `${rec.id} is waiting on ${rec.waiting_on}, not on you`);
-        if (rec.status !== 'open' && rec.status !== 'sleeping') {
-          throw new HttpError(409, `${rec.id} is already ${rec.status}`);
-        }
-        if (a.action === 'answer' && !a.choice && !a.note) throw new HttpError(400, 'pick an option or write a note');
-        if (a.choice && !(rec.options || []).some((o) => o.label === a.choice)) {
-          throw new HttpError(400, `"${a.choice}" is not one of ${rec.id}'s options`);
-        }
-        const sent = deliver(rec, { ...a, until });
-        return recordAnswer(rec, {
-          via, action: a.action, choice: a.choice || null, note: a.note || null, until, ...sent,
-        }, t);
+    const check = (rec) => {
+      if (rec.revision !== a.revision) {
+        throw new HttpError(409, `${rec.id} changed since the page showed it; read it again before answering`);
+      }
+      if (rec.kind === 'wait') throw new HttpError(409, `${rec.id} is waiting on ${rec.waiting_on}, not on you`);
+      if (rec.status !== 'open' && rec.status !== 'sleeping') {
+        throw new HttpError(409, `${rec.id} is already ${rec.status}`);
+      }
+      if (a.action === 'answer' && !a.choice && !a.note) throw new HttpError(400, 'pick an option or write a note');
+      if (a.choice && !(rec.options || []).some((o) => o.label === a.choice)) {
+        throw new HttpError(400, `"${a.choice}" is not one of ${rec.id}'s options`);
+      }
+    };
+    const rec = readAsk(dirs.asks, a.id);
+    check(rec);
+    const sent = await deliver(rec, { ...a, until });
+    return mutateAsk(dirs.asks, a.id, (cur) => {
+      check(cur);
+      return recordAnswer(cur, {
+        via, action: a.action, choice: a.choice || null, note: a.note || null, until, ...sent,
       }, t);
-    } catch (err) {
-      if (err instanceof AskError) throw new HttpError(/no such ask/.test(err.message) ? 404 : 409, err.message);
-      throw err;
-    }
+    }, t);
   }
 
   // {action: wake} brings a snoozed ask back now. Firstmate already knows it
@@ -1525,9 +1569,34 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   // Runs bin/fm-inbox.sh with --json and returns its receipt and exit status;
   // anything but a receipt (exit 0, or 3 for saved-but-not-alerted) is a 502.
   function inbox(args) {
-    const run = spawnSync(path.join(dirs.root, 'bin', 'fm-inbox.sh'), args, {
+    return inboxReceipt(spawnSync(path.join(dirs.root, 'bin', 'fm-inbox.sh'), args, {
       env, encoding: 'utf8', timeout: DELIVERY_TIMEOUT_MS, maxBuffer: 1024 * 1024,
+    }));
+  }
+
+  // The same, without blocking the server: a keyed answer runs the captain-hold
+  // intake, which takes seconds, and the page must keep updating meanwhile.
+  function inboxAsync(args) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(path.join(dirs.root, 'bin', 'fm-inbox.sh'), args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8').on('data', (d) => { if (stdout.length < 1024 * 1024) stdout += d; });
+      child.stderr.setEncoding('utf8').on('data', (d) => { if (stderr.length < 1024 * 1024) stderr += d; });
+      const timer = setTimeout(() => child.kill('SIGTERM'), DELIVERY_TIMEOUT_MS);
+      child.on('error', (error) => { clearTimeout(timer); reject(new HttpError(502, `firstmate did not receive it: ${error.message}`)); });
+      child.on('close', (status, signal) => {
+        clearTimeout(timer);
+        try {
+          resolve(inboxReceipt({ stdout, stderr, status, error: signal ? new Error(`stopped by ${signal}`) : null }));
+        } catch (err) {
+          reject(err);
+        }
+      });
     });
+  }
+
+  function inboxReceipt(run) {
     const lines = String(run.stdout || '').trim().split('\n');
     let receipt = null;
     try {
@@ -1744,7 +1813,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         throw new HttpError(415, 'send the answer as application/json');
       }
       const a = parseAnswer(await readBody(req));
-      const rec = answer(a, via);
+      const rec = await answer(a, via);
       refresh();
       const saved = rec.request ? rec.request.delivery : rec.answer && rec.answer.delivery;
       const warning = a.action !== 'wake' && saved === 'saved'

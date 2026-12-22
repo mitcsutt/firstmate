@@ -202,6 +202,24 @@ test_signoff_records_carry_subject_items_and_default_actions() {
   pass "signoff records carry subject, items and default actions"
 }
 
+test_a_ready_branch_is_a_question_with_landing_first() {
+  local home out
+  home=$(make_home ready-branch)
+  ask "$home" add --ready-branch fm/token-rule --title "Token rule" --task land-it --release >/dev/null || fail "add ready branch"
+  assert_equals "question|land-fm-token-rule|Land fm/token-rule on main: Token rule|fm/token-rule|land-it|true" \
+    "$(field "$home" Q1 '[.kind, .key, .title, .source_ref, .task, .release] | map(tostring) | join("|")')" "a ready branch files a question titled for the branch"
+  assert_equals "Land it on main:go:firstmate Needs changes:changes:firstmate" \
+    "$(field "$home" Q1 '[.options[] | "\(.label):\(.verb):\(.who)"] | join(" ")')" "landing comes first, then changes"
+  out=$(ask "$home" add --ready-branch fm/x --title X --option Mine 2>&1)
+  expect_code 1 "$?" "a ready branch keeps its own options"
+  assert_contains "$out" "sets its own options" "the refusal says why"
+  out=$(ask "$home" add --ready-branch fm/x --kind signoff --title X 2>&1)
+  expect_code 1 "$?" "a ready branch is never filed as another kind"
+  out=$(ask "$home" add --ready-branch fm/x 2>&1)
+  expect_code 1 "$?" "a ready branch needs a title"
+  pass "a ready branch is a question with landing first"
+}
+
 test_signoff_answers_per_item_and_settles_when_every_item_has_one() {
   local home out
   home=$(make_home signoff-answer)
@@ -365,6 +383,7 @@ fm_test_run \
   test_legacy_records_without_a_kind_or_new_fields_still_read_and_update \
   test_reclassify_moves_open_records_and_refuses_as_a_whole \
   test_signoff_records_carry_subject_items_and_default_actions \
+  test_a_ready_branch_is_a_question_with_landing_first \
   test_signoff_answers_per_item_and_settles_when_every_item_has_one \
   test_signoff_hold_sleeps_without_a_wake_time \
   test_option_who_is_recorded_and_validated \
