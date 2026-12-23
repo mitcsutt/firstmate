@@ -97,6 +97,8 @@
     onHome: (id) => { if (F.homes.size === 1 && F.homes.has(id)) F.homes.clear(); else { F.homes.clear(); F.homes.add(id); } update(); },
     onMore: () => setModal(true),
     onCaptain: () => nextNeed(),
+    // The full view's key floats over the top of the scene; the Ship frames itself below it.
+    inset: () => { const k = $('#flModalKey'); return mode === 'modal' && !k.hidden ? k.offsetTop + k.offsetHeight + 8 : 0; },
   });
 
   /* ---------- header strip and pop-up, on every tab ---------- */
@@ -377,6 +379,7 @@
     const tgt = e.target;
     const typing = tgt.matches?.('input, textarea, select, [contenteditable]');
     if (e.key === 'Escape') {
+      if (decky() && scene().closePopup()) { e.preventDefault(); e.stopPropagation(); return; }
       if (F.open) { e.preventDefault(); e.stopPropagation(); closeDrawer(); } else if (F.modal) { e.preventDefault(); e.stopPropagation(); setModal(false); } else if (F.pop) { e.preventDefault(); e.stopPropagation(); F.pop = false; renderPop(); $('#flStrip').focus(); }
       return;
     }
@@ -413,6 +416,7 @@
     modal = window.Harbour.create($('#flSceneModal canvas'), $('#flSceneModal .fl-scene__ov'), sceneOpts('modal'));
     deckBand = window.Deck.create($('#flDeckBand'), deckOpts('band'));
     deckModal = window.Deck.create($('#flDeckModal'), deckOpts('modal'));
+    new ResizeObserver(() => deckModal.refit()).observe($('#flModalKey'));
     wire();
   }
 
@@ -421,6 +425,7 @@
     init, update,
     get state() { return { style: F.style, modal: F.modal, open: F.open, pop: F.pop, homes: [...F.homes], states: [...F.states], project: F.project, camera: F.modal ? modal.camera() : F.cam, bandOpen: D ? bandOpen() : null }; },
     stats: () => scene().stats(),
+    geometry: () => (decky() ? scene().geometry() : null),
     resetStats: () => scene().resetStats(),
   };
 })();

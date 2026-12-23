@@ -2530,6 +2530,41 @@ function soContext(r) {
   };
 }
 const ext = () => ico('ext', 'ext');
+const sizeOf = (b) => (b < 1024 ? `${b} B` : b < 1048576 ? `${Math.round(b / 1024)} KB` : `${(b / 1048576).toFixed(1)} MB`);
+// An item's title: its link, its served page or image (`view`, from the server), else its file
+// opened in the default app.
+function itemTitle(it, cls) {
+  if (it.url) return h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext());
+  if (it.view) return h('a', { href: it.view.url, target: '_blank', rel: 'noopener', title: it.view.kind === 'image' ? 'Open full size' : 'Open the live page' }, it.label, ext());
+  if (it.path) return h('button', { type: 'button', class: cls, title: it.path, onclick: () => openFile(it.path) }, ico('file', 'ico--xs'), it.label);
+  return it.label;
+}
+function itemThumb(it) {
+  const v = it.view;
+  if (!v || v.kind !== 'image') return null;
+  return h('a', { class: 'thumb', href: v.url, target: '_blank', rel: 'noopener', title: 'Open full size' }, h('img', { src: v.url, alt: it.label, loading: 'lazy', decoding: 'async' }));
+}
+// The line under an item's title: only what the title does not already say.
+function itemSub(it) {
+  const same = (t) => !t || String(t).trim().toLowerCase() === String(it.label || '').trim().toLowerCase();
+  const out = [];
+  if (!same(itemName(it))) out.push(itemName(it));
+  if (it.path) {
+    const parts = it.path.split('/').filter(Boolean);
+    const file = parts.pop() || '';
+    if (!same(file) && !same(file.replace(/\.[^.]+$/, ''))) out.push(file);
+    const v = it.view;
+    if (!v) out.push(`in ${parts.pop() || ''}/`);
+    else if (v.kind === 'folder') out.push(`folder of ${plural(v.pages, 'page')}`);
+    else out.push(`${v.kind === 'image' ? 'image' : 'live page'} · ${sizeOf(v.bytes)}`);
+  } else if (it.branch) {
+    if (!same(it.branch)) out.push(it.branch);
+  } else if (it.url && !(it.repo && it.number)) {
+    const where = urlInfo(it.url).label;
+    if (!same(where)) out.push(where);
+  }
+  return out.join(' · ');
+}
 function liveFacts(it) {
   const l = it.live;
   if (!l) return [];
@@ -2626,10 +2661,10 @@ function soItemRow(r, it, i) {
   const go = optOf(r, 'go'), a = it.answer;
   const busy = SO.sending.has(r.id);
   const mine = soSendingAs(r, 'go', it.key);
-  const body =it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext()) : it.label;
+  const sub = itemSub(it), facts = liveFacts(it);
   const li = h('li', { class: 'it', 'data-key': it.key },
     h('span', { class: 'it__n' + (a && (a.verb === 'go' || a.verb === 'hold') ? ' it__n--ok' : ''), title: 'Merge order' }, a && (a.verb === 'go' || a.verb === 'hold') ? ico('check', 'ico--sm') : String(i + 1)),
-    h('div', { class: 'it__main' }, h('div', { class: 'it__t' }, body), h('div', { class: 'it__sub' }, h('span', { class: 'mono' }, itemName(it)), liveFacts(it))),
+    h('div', { class: 'it__main' }, h('div', { class: 'it__t' }, itemTitle(it, 'inline-file')), sub || facts.length ? h('div', { class: 'it__sub' }, sub ? h('span', { class: 'mono' }, sub) : null, facts) : null, itemThumb(it)),
     h('div', { class: 'it__side' }, a ? soItemLine(r, it, i) : [
       h('button', { type: 'button', class: 'tick' + (mine ? ' is-pending' : ''), disabled: busy || null, 'aria-busy': mine ? 'true' : null, title: `${go.tick || go.label}: ${go.detail || ''}`, onclick: () => soAct(r, 'go', { item: it.key, note: SO.text[r.id + '#note'] || '' }) }, mine ? spinner() : h('span', { class: 'box' }), mine ? 'Sending…' : go.tick || go.label),
       h('button', { type: 'button', class: 'more', disabled: busy || null, 'aria-label': 'Other choices for ' + itemName(it), 'aria-expanded': String(SO.menus.has(it.key)), onclick: () => { SO.menus.has(it.key) ? SO.menus.delete(it.key) : SO.menus.add(it.key); renderSignoff(); } }, ico('dots', 'ico--sm'))]));
@@ -2653,11 +2688,9 @@ function soThing(r) {
   const it = (r.items || [])[0];
   if (!it) return null;
   const st = subj(r);
-  const where = it.url ? h('a', { href: it.url, target: '_blank', rel: 'noopener' }, it.label, ext())
-    : it.path ? h('button', { type: 'button', class: 'inline-file', title: it.path, onclick: () => openFile(it.path) }, ico('file', 'ico--xs'), it.label) : h('span', null, it.label);
-  const sub = it.path || it.branch || (it.url ? it.url.replace(/^https?:\/\//, '') : '');
+  const sub = itemSub(it);
   return h('div', { class: 'thing' }, h('span', { class: 'thing__ico' }, ico(isReview(r) ? 'link' : st.icon)),
-    h('div', { class: 'thing__main' }, h('div', { class: 'thing__t' }, where), sub ? h('div', { class: 'thing__p' }, sub) : null),
+    h('div', { class: 'thing__main' }, h('div', { class: 'thing__t' }, itemTitle(it, 'inline-file')), sub ? h('div', { class: 'thing__p' }, sub) : null, itemThumb(it)),
     h('div', { class: 'facts' }, [...(r.chips || []).map((c) => h('span', { class: 'fact fact--sm' }, c)), ...liveFacts(it)]));
 }
 function soReceipt(r) {
@@ -2705,7 +2738,7 @@ function soActions(r) {
       o.label, h('small', null, ...(on ? [spinner(), SENDING] : [o.detail || ''])));
   };
   const kids = [h('div', { class: 'acts' + (busy ? ' is-sending' : '') },
-    btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() }), 'go'),
+    r.subject === 'design' && (r.items || []).length > 1 ? null : btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() }), 'go'),
     optOf(r, 'hold') ? btn(optOf(r, 'hold'), '', () => soAct(r, 'hold', { note: note() }), 'hold') : null,
     optOf(r, 'changes') ? btn(optOf(r, 'changes'), '', () => { SO.compose = { id: r.id, item: null }; SO.confirm = null; SO.focus = 'compose'; renderSignoff(); }) : null,
     optOf(r, 'drop') ? btn(optOf(r, 'drop'), 'abtn--quiet', () => { SO.confirm = { id: r.id, item: null }; SO.compose = null; renderSignoff(); }) : null)];

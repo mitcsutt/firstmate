@@ -4,7 +4,8 @@
 # server-sent events, the summary view, desktop alerts, answers from the page
 # and from Herdr, bringing a snoozed
 # ask back, start requests and nudges, plain backlog fields, the done feed,
-# opening files the page shows, and the captain surface switch.
+# opening files the page shows, serving sign-off images and pages from data/
+# folders, and the captain surface switch.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1152,6 +1153,34 @@ test_signoff_on_a_held_task_uses_the_hold_intake_once() {
   pass "a sign-off on a held task uses the hold intake once, when it settles"
 }
 
+test_a_design_sign_off_press_on_one_option_names_only_that_option() {
+  local home url code note
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "design option press # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home design-option-press)
+  add_notifier "$home"
+  run_captain "$home" hold pick-design --title "Pick a design" --reason "Which design?" --repo sample >/dev/null || fail "hold"
+  ask "$home" add --kind signoff --subject design --title "Dashboard redesign" --task pick-design --release \
+    --item "A Bridge" --item-key opt-a --item-path "$home/a.html" --item "B Voyage" --item-key opt-b --item-path "$home/b.html" \
+    --item "C Logbook" --item-key opt-c --item-path "$home/c.html" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Go with this design","item":"opt-a"}')
+  assert_equals 200 "$code" "go on A: $(cat "$POST_OUT")"
+  assert_equals "go null null" "$(field "$home" Q1 '[.items[].answer.verb] | map(tostring) | join(" ")')" "only A has an answer"
+  assert_equals open "$(field "$home" Q1 .status)" "the ask stays open for the others"
+  note=$(note_text "$home" "$(field "$home" Q1 '.items[0].answer.note_id')")
+  assert_contains "$note" "A Bridge" "the note names the pressed option"
+  assert_not_contains "$note" "B Voyage" "the note does not name B"
+  assert_not_contains "$note" "C Logbook" "the note does not name C"
+  assert_equals 1 "$(jq -r .counts.total "$home/state/captain-view.json")" "the hold stays until the ask settles"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Go with this design"}')
+  assert_equals 409 "$code" "a go on the whole card is refused, it would approve the unpicked designs: $(cat "$POST_OUT")"
+  assert_equals "go null null" "$(field "$home" Q1 '[.items[].answer.verb] | map(tostring) | join(" ")')" "B and C are still unanswered"
+  pass "a design sign-off press on one option names only that option"
+}
+
 merge_question() {  # <home> <task>; a held task and the merge question naming it
   run_captain "$1" hold "$2" --title "Merge acme/web#12" --reason "Merge acme/web#12?" --repo sample >/dev/null || fail "hold $2"
   ask "$1" add --kind question --source github-mergeable --source-ref 'acme/web#12@aaaaaaa' --title "Merge acme/web#12: Faster search" \
@@ -1506,6 +1535,171 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   pass "the page shows the sign-off section, folds it, and signs off one item"
 }
 
+add_media() {  # <dir>; an image, a two-file mockup with a stylesheet and script, and a folder of pages
+  local d=$1
+  mkdir -p "$d/mockup" "$d/pages"
+  printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAFklEQVR4nGNgYPj/n4GBgYmBgYGBAQAjBAIBEtkU7gAAAABJRU5ErkJggg==' | base64 --decode > "$d/shot.png"
+  cat > "$d/mockup/index.html" <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Mockup</title><link rel="stylesheet" href="style.css">
+<button id="expand">Expand</button><p id="state"></p><div id="panel">Expanded panel</div><script src="app.js"></script>
+EOF
+  printf '%s\n' 'body { background: rgb(1, 2, 3); color: #fff; } #panel { display: none; } .expanded #panel { display: block; }' > "$d/mockup/style.css"
+  cat > "$d/mockup/app.js" <<'EOF'
+const show = () => { document.getElementById('state').textContent = 'state=' + (new URLSearchParams(location.search).get('state') || 'none') + ' hash=' + (location.hash.slice(1) || 'none') + ' expanded=' + document.body.classList.contains('expanded'); };
+document.getElementById('expand').addEventListener('click', () => { document.body.classList.toggle('expanded'); show(); });
+show();
+EOF
+  printf '<!doctype html><title>A</title><p>Page A</p>\n' > "$d/pages/a.html"
+  printf '<!doctype html><title>B</title><p>Page B</p>\n' > "$d/pages/b <&> c.html"
+}
+
+files_code() {  # <url> <raw path after /files>; prints the status code, body in $POST_OUT
+  curl -s --path-as-is -o "$POST_OUT" -w '%{http_code}' "${1}files$2"
+}
+
+test_signoff_media_is_served_from_data_folders_only() {
+  local home url body code d mate stranger img page folder headers
+  home=$(dash_home files)
+  d="$home/data/fm-media"
+  add_media "$d"
+  mate="$TMP_ROOT/files-mate"
+  stranger="$TMP_ROOT/files-stranger"
+  mkdir -p "$mate/data" "$stranger/data" "$home/data/.hidden"
+  printf '<p>mate</p>\n' > "$mate/data/mate.html"
+  printf '<p>stranger</p>\n' > "$stranger/data/stranger.html"
+  printf -- '- mate-f - files (home: %s; scope: files; projects: acme/web; added 2026-01-02)\n' "$mate" > "$home/data/secondmates.md"
+  printf '<p>secret</p>\n' > "$home/state/secret.html"
+  printf '<p>config</p>\n' > "$home/config/x.html"
+  printf 'TOKEN=1\n' > "$home/data/.env"
+  printf '<p>hidden</p>\n' > "$home/data/.hidden/x.html"
+  printf 'notes\n' > "$home/data/notes.md"
+  ln -s "$home/state/secret.html" "$d/escape.html"
+  ln -s "$home/state" "$d/statelink"
+  ln -s "$d/mockup/index.html" "$d/alias.html"
+  ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "shot.png" --item-path "$d/shot.png" \
+    --item "The mockup" --item-path "$d/mockup/index.html" \
+    --item "Every page" --item-path "$d/pages" \
+    --item "Notes" --item-path "$home/data/notes.md" \
+    --item "Outside" --item-path "$home/state/secret.html" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  img=$(jq -r '.asks[0].items[0].view | "\(.kind) \(.bytes) \(.url)"' <<<"$body")
+  assert_contains "$img" "image $(wc -c < "$d/shot.png" | tr -d ' ') /files$d/shot.png" "an image item carries an inline view"
+  page=$(jq -r '.asks[0].items[1].view | "\(.kind) \(.url)"' <<<"$body")
+  assert_equals "page /files$d/mockup/index.html" "$page" "an html item carries a live page view"
+  folder=$(jq -r '.asks[0].items[2].view | "\(.kind) \(.pages) \(.url)"' <<<"$body")
+  assert_equals "folder 2 /files$d/pages/" "$folder" "a folder of pages carries a folder view"
+  assert_equals "null null" "$(jq -r '[.asks[0].items[3].view, .asks[0].items[4].view] | map(tostring) | join(" ")' <<<"$body")" "a markdown file and a path outside data/ keep the open-in-app path"
+
+  headers=$(curl -s -D - -o "$POST_OUT" "${url}files$d/shot.png")
+  assert_contains "$headers" "Content-Type: image/png" "the image is served as an image"
+  cmp -s "$POST_OUT" "$d/shot.png" || fail "the image bytes are served unchanged"
+  headers=$(curl -s -D - -o "$POST_OUT" "${url}files$d/mockup/index.html?state=open#tab2")
+  assert_contains "$headers" "Content-Type: text/html; charset=utf-8" "the page is served as html"
+  assert_contains "$headers" "Content-Security-Policy: sandbox allow-scripts" "a served page runs sandboxed, away from the dashboard's origin"
+  assert_contains "$(cat "$POST_OUT")" 'href="style.css"' "a query string still serves the page"
+  headers=$(curl -s -D - -o "$POST_OUT" "${url}files$d/mockup/style.css")
+  assert_contains "$headers" "Content-Type: text/css" "a relative stylesheet resolves and is served as css"
+  code=$(files_code "$url" "$d/mockup/app.js")
+  assert_equals 200 "$code" "a relative script resolves"
+  code=$(files_code "$url" "$d/alias.html")
+  assert_equals 200 "$code" "a symlink that stays inside data/ is served"
+  code=$(files_code "$url" "$mate/data/mate.html")
+  assert_equals 200 "$code" "a registered local secondmate's data/ is served"
+
+  headers=$(curl -s -D - -o /dev/null "${url}files$d/pages?x=1")
+  assert_contains "$headers" "301" "a folder without its slash redirects"
+  assert_contains "$headers" "Location: /files$d/pages/?x=1" "to the folder with its slash, keeping the query"
+  code=$(files_code "$url" "$d/pages/")
+  assert_equals 200 "$code" "a folder with no index lists its pages"
+  body=$(cat "$POST_OUT")
+  assert_contains "$body" '<a href="a.html">a.html</a>' "the list links each page relatively"
+  assert_contains "$body" '<a href="b%20%3C%26%3E%20c.html">b &#60;&#38;&#62; c.html</a>' "a page name is encoded in the link and escaped in the text"
+  code=$(files_code "$url" "$d/mockup/")
+  assert_equals 200 "$code" "a folder with an index serves it"
+  assert_contains "$(cat "$POST_OUT")" '<title>Mockup</title>' "the folder's index.html is the page"
+
+  code=$(files_code "$url" "$home/state/secret.html")
+  assert_equals 403 "$code" "a file in state/ is refused"
+  code=$(files_code "$url" "$home/config/x.html")
+  assert_equals 403 "$code" "a file in config/ is refused"
+  code=$(files_code "$url" "$home/data/../state/secret.html")
+  assert_equals 403 "$code" "a dot-dot path cannot climb out of data/"
+  code=$(files_code "$url" "$home/data/%2e%2e/state/secret.html")
+  assert_equals 403 "$code" "an encoded dot-dot cannot climb out of data/"
+  code=$(files_code "$url" "$home/data/fm-media%2F..%2F..%2Fstate/secret.html")
+  assert_equals 403 "$code" "an encoded slash cannot smuggle a dot-dot"
+  code=$(files_code "$url" "/../../etc/hosts")
+  [ "$code" = 403 ] || [ "$code" = 404 ] || fail "a dot-dot from the files root is refused, got $code"
+  code=$(files_code "$url" "$d/escape.html")
+  assert_equals 403 "$code" "a symlink out of data/ is refused"
+  code=$(files_code "$url" "$d/statelink/secret.html")
+  assert_equals 403 "$code" "a symlinked folder out of data/ is refused"
+  code=$(files_code "$url" "$stranger/data/stranger.html")
+  assert_equals 403 "$code" "a home the dashboard does not read is refused"
+  code=$(files_code "$url" "$home/data/.env")
+  assert_equals 403 "$code" ".env is never served"
+  code=$(files_code "$url" "$home/data/.hidden/x.html")
+  assert_equals 403 "$code" "a hidden folder is never served"
+  code=$(files_code "$url" "$home/data/notes.md")
+  assert_equals 403 "$code" "a type that is not a page, script, style or image is refused"
+  code=$(files_code "$url" "$home/data/missing.html")
+  assert_equals 404 "$code" "a missing file is not found"
+  code=$(files_code "$url" "$home/data/fm-media/%ZZ.html")
+  assert_equals 400 "$code" "a broken escape is refused"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "${url}files$d/shot.png")
+  assert_equals 405 "$code" "files are GET only"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "${url}files$d/shot.png")
+  assert_equals 403 "$code" "a foreign Host cannot read files"
+  pass "sign-off media is served from data/ folders only, with relative assets and folders"
+}
+
+test_page_shows_signoff_images_inline_and_opens_live_pages() {
+  local home url out d
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home media-page)
+  d="$home/data/fm-media"
+  add_media "$d"
+  ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "shot.png" --item-path "$d/shot.png" \
+    --item "The mockup" --item-path "$d/mockup/index.html" \
+    --item "Every page" --item-path "$d/pages" \
+    --item "Report" --item-path "$home/report.md" >/dev/null || fail "add design"
+  ask "$home" add --kind signoff --subject design --title "One mockup" \
+    --item "index.html" --item-path "$d/mockup/index.html" >/dev/null || fail "add single"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-media-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_js "const i = document.querySelector('#Q1 .it:nth-child(1) .thumb img'); return i ? [i.complete, i.naturalWidth, i.getAttribute('loading'), i.closest('a').target, i.closest('a').getAttribute('href')].join(' ') : 'none';")
+  assert_contains "$out" "true 4 lazy _blank /files$d/shot.png" "an image item shows a loaded thumbnail that opens full size in a new tab"
+  out=$(page_js "return [...document.querySelectorAll('#Q1 .it')].map((li) => (li.querySelector('.it__sub')?.textContent || '-')).join(' | ');")
+  assert_contains "$out" "image · " "the image's sub-line says what it is and its size"
+  assert_not_contains "$out" "shot.png" "the sub-line never repeats the label"
+  assert_contains "$out" "index.html · live page · " "a page's sub-line names its file and says it is live"
+  assert_contains "$out" "folder of 2 pages" "a folder says how many pages"
+  assert_contains "$out" "in media-page/" "a file that is not served says which folder it is in"
+  out=$(page_js "const a = document.querySelector('#Q1 .it:nth-child(2) .it__t a'); return a ? [a.target, a.rel, a.getAttribute('href')].join(' ') : 'none';")
+  assert_contains "$out" "_blank noopener /files$d/mockup/index.html" "a page item opens the live page in a new tab"
+  out=$(page_js "return document.querySelector('#Q1 .it:nth-child(4) .it__t button.inline-file') ? 'button' : 'none';")
+  assert_contains "$out" button "a file outside data/ still opens in its default app"
+  out=$(page_js "return document.querySelector('#Q2 .thing__p')?.textContent ?? 'no sub-line';")
+  assert_not_contains "$out" "index.html" "a single item's sub-line does not repeat its label"
+  assert_contains "$out" "live page · " "and says what it opens"
+  chrome-devtools-axi open "${url}files$d/mockup/index.html?state=open#tab2" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the live page opens"; }
+  sleep 1
+  out=$(page_js "return [document.getElementById('state').textContent, getComputedStyle(document.body).backgroundColor, getComputedStyle(document.getElementById('panel')).display].join(' | ');")
+  assert_contains "$out" "state=open hash=tab2 expanded=false | rgb(1, 2, 3) | none" "the live page runs its script and stylesheet and reads its query and hash"
+  page_js "document.getElementById('expand').click(); return 1;" >/dev/null
+  out=$(page_js "return [document.getElementById('state').textContent, getComputedStyle(document.getElementById('panel')).display].join(' | ');")
+  assert_contains "$out" "state=open hash=tab2 expanded=true | block" "a state change works in the live page"
+  out=$(page_js "return fetch('/api/state').then(() => 'read', () => 'refused');")
+  assert_contains "$out" refused "a served page cannot read the dashboard's state"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the page shows sign-off images inline and opens html items as live pages"
+}
+
 iso_ago() {  # <seconds ago>; UTC ISO time
   node -e "console.log(new Date(Date.now() - $1 * 1000).toISOString())"
 }
@@ -1696,19 +1890,38 @@ deck_open() {  # <home> <style>; opens the page, picks the style and prints the 
   printf '%s\n' "$url"
 }
 
+deck_geo() {  # <expression over g, the scene's geometry>; prints the result line
+  page_js "const g = FmFleet.geometry(); return $1"
+}
+
 test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   local home url out
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-deck-$$"
   home=$(deck_home deck-ten 10)
   url=$(deck_open "$home" ship)
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); const masts = [...b.querySelectorAll('.dk-col')].filter((c) => !c.matches('.dk-bow, .dk-stern, .dk-cap')); return [document.querySelector('#flSceneBand').hidden, b.hidden, masts.length, b.querySelectorAll('[data-home]').length, b.querySelectorAll('[data-k=captain]').length, FmFleet.stats().style, FmFleet.stats().running].join('|')")
-  assert_contains "$out" "true|false|10|11|1|ship|true" "Ship shows a mast per second mate, every mate, the captain, and animates"
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); const shown = b.querySelectorAll('.dk-ch[data-id]').length; const crated = [...b.querySelectorAll('.dk-crates')].reduce((n, c) => n + Number(c.textContent.slice(1)), 0); return [shown + crated, b.querySelector('[data-k=captain]').getAttribute('aria-label')].join('|')")
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const g = FmFleet.geometry(); const folded = b.querySelector('[data-k=\"more:mates\"]'); const n = folded ? Number(folded.textContent.slice(1)) : 0; return [document.querySelector('#flSceneBand').hidden, b.hidden, b.querySelectorAll('canvas.dk-cv').length, g.masts + n, b.querySelectorAll('.dk-hit[data-home]').length + n, b.querySelectorAll('[data-k=captain]').length, FmFleet.stats().style, FmFleet.stats().running].join('|')")
+  assert_contains "$out" "true|false|1|10|11|1|ship|true" "Ship draws one canvas with a mast per working second mate (the rest counted in a crate), every mate, the captain, and animates"
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const shown = b.querySelectorAll('.dk-hit[data-id]').length; let crated = 0; for (const c of b.querySelectorAll('.dk-crate')) crated += Number(c.textContent.slice(1)) * (c.dataset.k === 'more:mates' ? 2 : 1); return [shown + crated, b.querySelector('[data-k=captain]').getAttribute('aria-label')].join('|')")
   assert_contains "$out" "23|Captain (you): 1 waiting on you" "every worker is on deck or counted in a crate, and the captain counts what needs them"
+  assert_contains "$(deck_geo "[g.problems.length, g.scroll[0] === g.scroll[1], g.scroll[2] === g.scroll[3], g.scroll[4] === g.scroll[5], Number.isInteger(g.k)].join('|')")" "0|true|true|true|true" "the crowded ship is whole, in frame and drawn at a whole number of pixels, with nothing to scroll"
   page_js "document.querySelector('#flDeckBand [data-id=fm-cart]').click(); return 1" >/dev/null
   assert_contains "$(page_js "return [FmFleet.state.open, document.querySelector('#flDrTitle').textContent].join('|')")" "fm-cart|Cart totals round wrongly" "clicking a crew member opens their details"
   chrome-devtools-axi press Escape >/dev/null 2>&1
+
+  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); return 1" >/dev/null
+  out=$(page_js "const p = document.querySelector('#flDeckBand .dk-pop'); return [!!p, p && p.getAttribute('role'), p && p.querySelector('h3').textContent, p && p.querySelectorAll('.dk-pop__w').length, p && p.contains(document.activeElement), FmFleet.state.homes.length].join('|')")
+  assert_contains "$out" "true|dialog|mate-0second mate|2|true|0" "clicking a second mate opens a pop-up of its crew, takes focus there, and does not filter the fleet"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  out=$(page_js "return [!!document.querySelector('#flDeckBand .dk-pop'), document.activeElement.dataset.home, FmFleet.state.open, FmFleet.state.homes.length].join('|')")
+  assert_contains "$out" "false|mate-0||0" "Escape closes only the pop-up and returns focus to the mate"
+  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); document.querySelector('#flDeckBand .dk-pop__w[data-id=mate-0-a]').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return [FmFleet.state.open, !!document.querySelector('#flDeckBand .dk-pop')].join('|')")" "mate-0-a|false" "a crew member in the pop-up opens their details"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); [...document.querySelectorAll('#flDeckBand .dk-pop button')].find((b) => b.textContent === 'Show only this mate').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return FmFleet.state.homes.join()")" "mate-0" "the pop-up can still show only that mate"
+  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); [...document.querySelectorAll('#flDeckBand .dk-pop button')].find((b) => b.textContent === 'Show only this mate').click(); return 1" >/dev/null
+
   out=$(page_js "const a = Deck.placeLooks(['mate-b', 'mate-a', 'mate-c']); const b = Deck.placeLooks(['mate-c', 'mate-a', 'mate-b']); return ['mate-a', 'mate-b', 'mate-c'].every((n) => a.get(n).coat === b.get(n).coat) && Deck.baseLook('alice').hue === Deck.baseLook('alice').hue")
   assert_contains "$out" "true" "a mate's colour comes from the set of names alone"
   out=$(page_js "const names = Array.from({ length: 400 }, (_, i) => 'mate-' + i); let pair = null; for (let i = 0; i < names.length && !pair; i++) for (let j = i + 1; j < names.length && !pair; j++) if (Deck.hueDist(Deck.baseLook(names[i]).hue, Deck.baseLook(names[j]).hue) < 6) pair = [names[i], names[j]]; const L = Deck.placeLooks(pair); return [pair.length, Deck.hueDist(L.get(pair[0]).hue, L.get(pair[1]).hue) >= 6, L.get(pair[0]).shifted + L.get(pair[1]).shifted > 0].join('|')")
@@ -1717,8 +1930,11 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   sleep 1.5
   assert_contains "$(page_js "return FmFleet.state.style")" "ship" "the Ship style is remembered across a reload"
   page_js "document.querySelector('#flBand [data-fl-style=muster]').click(); return 1" >/dev/null
-  out=$(page_js "return [document.querySelectorAll('#flDeckBand .dk-card').length, document.querySelectorAll('#flDeckBand .dk-rig').length, FmFleet.stats().style].join('|')")
+  out=$(page_js "return [document.querySelectorAll('#flDeckBand .dk-card').length, document.querySelectorAll('#flDeckBand .dk-cv').length, FmFleet.stats().style].join('|')")
   assert_contains "$out" "12|0|muster" "Muster shows the captain's card and a card per mate"
+  page_js "document.querySelector('#flDeckBand .dk-card .dk-mate[data-home=mate-1]').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return [document.querySelectorAll('#flDeckBand .dk-pop').length, FmFleet.state.homes.length].join('|')")" "1|0" "in Muster a mate opens the same pop-up rather than filtering"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
   assert_contains "$(page_js "return [FmFleet.state.style, document.querySelectorAll('#flDeckBand .dk-card').length].join('|')")" "muster|12" "Muster is remembered across a reload"
@@ -1730,23 +1946,44 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
 
   home=$(deck_home deck-none 0)
   url=$(deck_open "$home" ship)
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); const crew = b.querySelector('.dk-rig[data-name=\"Firstmate\\'s crew\"]')?.closest('.dk-col'); return [b.querySelectorAll('.dk-col').length, crew ? crew.querySelectorAll('[data-id]').length : -1, b.querySelector('.dk-stern').querySelectorAll('[data-id]').length, b.querySelectorAll('.dk-stern [data-home=main]').length].join('|')")
-  assert_contains "$out" "4|3|0|1" "with no second mates Firstmate's crew work the main deck and Firstmate stands alone on the quarterdeck"
+  out=$(deck_geo "[g.masts, Object.keys(g.sails).join(), ['fm-login-fix', 'fm-cart'].map((id) => g.zones['w:' + id]).join(), g.zones['w:fm-docs'], g.zones['home:main']].join('|')")
+  assert_contains "$out" "1|own,mizzen|climb,nest|hold|quarter" "with no second mates Firstmate's crew work their own mast on the main deck (one up the shrouds, one in the crow's nest needing the captain) and Firstmate stands alone on the quarterdeck"
 
   home=$(deck_home deck-one 1)
+  if ! jq --arg gen "$(iso_ago 1800)" '.generated = $gen' "$TMP_ROOT/deck-one-mate-0/state/home-summary.json" > "$TMP_ROOT/deck-one-mate-0/state/next.json" ||
+    ! mv "$TMP_ROOT/deck-one-mate-0/state/next.json" "$TMP_ROOT/deck-one-mate-0/state/home-summary.json"; then
+    fail "age mate-0's summary"
+  fi
   url=$(deck_open "$home" ship)
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); return [b.querySelectorAll('.dk-col').length, b.querySelectorAll('.dk-stern [data-id]').length, b.querySelectorAll('[data-home=mate-0]').length, b.querySelectorAll('.dk-hold .dk-ch[data-id=fm-docs]').length].join('|')")
-  assert_contains "$out" "4|3|1|1" "with one second mate Firstmate keeps its own crew aft, and waiting crew sleep below"
+  out=$(page_js "const b = document.querySelector('#flDeckBand'); const labels = [...b.querySelectorAll('.dk-hit')].map((x) => x.getAttribute('aria-label')); return [labels.length > 6, labels.filter((l) => !l || /undefined|NaN/.test(l)).length, b.querySelector('[data-home=mate-0]').getAttribute('aria-label').includes('not answering'), b.querySelector('[data-id=mate-0-a]').getAttribute('aria-label')].join('|')")
+  assert_contains "$out" "true|0|true|Search tweak mate-0: Last seen running (mate-0, acme/web)" "every character has a spoken label, and a mate not answering says so for itself and its crew"
+  out=$(deck_geo "[g.masts, Object.keys(g.sails).join(), ['fm-login-fix', 'fm-cart'].map((id) => g.zones['w:' + id]).join(), g.zones['w:fm-docs'], g.zones['home:mate-0'], g.problems.length].join('|')")
+  assert_contains "$out" "1|mate-0,mizzen|quarter,nest|hold|deck|0" "with one second mate Firstmate keeps its own crew aft, and waiting crew sleep below"
 
   chrome-devtools-axi open "about:blank" >/dev/null 2>&1
   chrome-devtools-axi open "${url}#motion=reduced" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
   sleep 1.5
   page_js "FmFleet.resetStats(); return 1" >/dev/null
   sleep 1
-  out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); return [s.style, s.running, s.frames, b.querySelectorAll('.is-live').length, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, b.querySelectorAll('[data-id]').length].join('|')")
-  assert_contains "$out" "ship|false|0|0|0|5" "reduced motion draws every character still with no animation"
+  out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); return [s.style, s.running, s.frames, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, b.querySelectorAll('[data-id]').length].join('|')")
+  assert_contains "$out" "ship|false|0|0|5" "reduced motion draws every character still with no animation"
   chrome-devtools-axi stop >/dev/null 2>&1
-  pass "Ship and Muster put the fleet on one ship, keep the style and draw still for reduced motion"
+  pass "Ship and Muster put the fleet on one ship, open a mate's pop-up, keep the style and draw still for reduced motion"
+}
+
+test_ship_layout_holds_together_for_every_fleet() {
+  local out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-layout-$$"
+  deck_open "$(deck_home deck-layout 0)" ship >/dev/null
+  out=$(page_js "let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648); const ST = ['working', 'waiting', 'blocked', 'done', 'failed']; const bad = []; let n = 0; for (let f = 0; f < 160; f++) { const homes = []; const mates = Math.floor(rnd() * 9); for (let h = 0; h <= mates; h++) { const ws = Array.from({ length: Math.floor(rnd() * (rnd() < 0.3 ? 9 : 4)) }, (_, i) => ({ id: 'w' + f + '-' + h + '-' + i, title: 't', state: ST[Math.floor(rnd() * 5)] })); homes.push({ id: h ? 'mate-' + h : 'main', kind: h ? 'secondmate' : 'main', label: h ? 'mate-' + h : 'Firstmate', reachable: rnd() > 0.15, workers: ws }); } for (const mode of ['band', 'modal']) for (const [w, hh] of [[1400, 300], [700, 260], [1440, 800], [390, 220]]) { const L = Deck.layout(homes, { mode }); const F = Deck.frame(L, w, hh, 1 + (f % 2)); n++; for (const p of Deck.check(L, F.k >= 1 && F.fits ? F : null)) bad.push(mode + ' ' + w + ': ' + p); } } return [n, bad.length, bad.slice(0, 3).join(' / ')].join('|')")
+  assert_contains "$out" "1280|0|" "every part of the ship is attached and every character stands on its deck, for 160 fleets in both views"
+  out=$(page_js "const L = Deck.layout([{ id: 'main', kind: 'main', label: 'Firstmate', reachable: true, workers: [] }, ...['mate-a', 'mate-b', 'mate-c'].map((id) => ({ id, kind: 'secondmate', label: id, reachable: true, workers: [] }))], { mode: 'band' }); const ward = L.chars.filter((c) => c.zone === 'wardroom'); return [L.masts.length, ward.length, ward.every((c) => c.sprite === 'berth' && c.x > L.poopX && c.x + c.w < L.sternX), L.chars.filter((c) => c.zone === 'hold').length].join('|')")
+  assert_contains "$out" "0|3|true|0" "mates with no crew sleep in their own hammocks in the wardroom under the poop deck, apart from the crew's hold"
+  out=$(chrome-devtools-axi eval "(async () => { const errs = []; const on = (e) => errs.push(e.message); addEventListener('error', on); const host = document.createElement('div'); host.style.cssText = 'position:fixed;left:0;top:0;width:900px;height:260px'; document.body.append(host); const d = Deck.create(host, { mode: 'band', ago: () => '1m', word: (w) => w, reduced: () => false, active: () => true, onWorker() {}, onHome() {}, onMore() {}, onCaptain() {} }); const homes = [{ id: 'main', kind: 'main', label: 'Firstmate', reachable: true, workers: [{ id: 'w1', title: 't', state: 'working' }] }, ...['mate-a', 'mate-b', 'mate-c', 'mate-d', 'mate-e', 'mate-f'].map((id) => ({ id, kind: 'secondmate', label: id, reachable: true, workers: [] }))]; d.setData({ homes }, homes, null, 'ship'); await new Promise((r) => setTimeout(r, 500)); const g = d.geometry(); removeEventListener('error', on); host.remove(); return [g.zones['more:wardroom'], g.resting, g.problems.length, errs.length, errs[0] || ''].join('|'); })()" 2>&1)
+  assert_contains "$out" "wardroom|6|0|0|" "more resting mates than the band has hammocks share a crate in the wardroom, and the scene draws them without error"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the Ship's layout holds together for every fleet"
 }
 
 deck_mate() {  # <mate home> <workers JSON array>; republishes that mate's summary with these workers
@@ -1754,16 +1991,16 @@ deck_mate() {  # <mate home> <workers JSON array>; republishes that mate's summa
     mv "$1/state/next.json" "$1/state/home-summary.json"
 }
 
-deck_watch() {  # starts recording which masts are raised and struck on the band
-  page_js "window.__deck = { raised: [], struck: [] }; const b = document.querySelector('#flDeckBand'); new MutationObserver(() => { for (const c of b.querySelectorAll('.dk-col.is-new, .dk-col.is-leaving')) { const n = c.querySelector('.dk-rig').dataset.name; const l = c.classList.contains('is-new') ? __deck.raised : __deck.struck; if (!l.includes(n)) l.push(n); } }).observe(b, { childList: true, subtree: true }); return 1" >/dev/null
+deck_watch() {  # starts recording, every 30 ms, which masts are raised and struck on the band, anything out of place (a walker off the decks or through the captain, wheel or bell), who walks and how long departed crew fade
+  page_js "clearInterval(window.__deckT); window.__deck = { raised: [], struck: [], bad: [], walked: 0, fadeFrom: 0, fadeTo: 0 }; window.__deckT = setInterval(() => { const g = FmFleet.geometry(); if (!g) return; for (const id of g.raising) if (!__deck.raised.includes(id)) __deck.raised.push(id); for (const id of g.striking) if (!__deck.struck.includes(id)) __deck.struck.push(id); for (const p of g.problems) if (!__deck.bad.includes(p)) __deck.bad.push(p); for (const w of g.walkers) if (w.stray && !__deck.bad.includes(w.key + ' off the decks')) __deck.bad.push(w.key + ' off the decks'); if (g.strays && !__deck.bad.includes('strays')) __deck.bad.push('strays'); if (g.walkHits && !__deck.bad.includes('walked through the captain, wheel or bell')) __deck.bad.push('walked through the captain, wheel or bell'); __deck.walked = Math.max(__deck.walked, g.walkers.length); if (g.fading) { __deck.fadeFrom = __deck.fadeFrom || performance.now(); __deck.fadeTo = performance.now(); } }, 30); return 1" >/dev/null
 }
 
 deck_settled() {  # <mast count>; true once the band has that many masts and none is moving
-  page_js "const b = document.querySelector('#flDeckBand'); const m = [...b.querySelectorAll('.dk-col')].filter((c) => !c.matches('.dk-bow, .dk-stern, .dk-cap')); return 'n=' + m.length + ' moving=' + b.querySelectorAll('.is-new, .is-leaving').length" | grep -q "n=$1 moving=0"
+  deck_geo "'n=' + g.masts + ' moving=' + (g.raising.length + g.striking.length + g.walking.length)" | grep -q "n=$1 moving=0"
 }
 
 test_page_ship_sails_sky_and_size_follow_the_fleet() {
-  local home url out
+  local home url out tod
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-sails-$$"
   home=$(deck_home deck-sails 3)
@@ -1776,24 +2013,43 @@ test_page_ship_sails_sky_and_size_follow_the_fleet() {
   out=$(page_js "return [[3, 0], [6, 30], [13, 0], [18, 45], [21, 0]].map(([h, m]) => { const t = Deck.timeOfDay(new Date(2026, 0, 1, h, m)); return t.phase + ':' + t.body; }).join('|')")
   assert_contains "$out" "night:moon|dawn:sun|day:sun|dusk:sun|night:moon" "the sky follows the local hour"
 
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); const col = (n) => b.querySelector('.dk-rig[data-name=\"' + n + '\"]')?.closest('.dk-col'); const sail = (n) => ['full', 'reef', 'furl'].find((k) => col(n)?.classList.contains('dk-' + k)) || 'none'; return [sail('mate-0'), sail('mate-2'), sail('mate-1'), b.querySelectorAll('.dk-boat [data-home=mate-1]').length, b.querySelectorAll('.dk-boat [data-home]').length].join('|')")
-  assert_contains "$out" "full|reef|none|1|1" "a working mate sets full sail, a waiting mate reefs, and a mate with no crew rests in the jolly boat with no mast"
-  out=$(page_js "const sc = document.querySelector('#flDeckBand .dk-ship-scene'); return [sc.dataset.sky, sc.dataset.orb, sc.classList.contains('dk-t-' + sc.dataset.sky)].join('|')")
+  out=$(deck_geo "[g.sails['mate-0'], g.sails['mate-2'], g.sails['mate-1'] || 'none', g.zones['home:mate-1'], g.resting].join('|')")
+  assert_contains "$out" "full|reef|none|wardroom|1" "a working mate sets full sail, a waiting mate reefs, and a mate with no crew sleeps in the wardroom with no mast"
+  out=$(page_js "const sc = document.querySelector('#flDeckBand .dk-ship-scene'); return [sc.dataset.sky, sc.dataset.orb, !!sc.querySelector('canvas')].join('|')")
   assert_contains "$out" "$(page_js "const t = Deck.timeOfDay(new Date()); return [t.phase, t.body, true].join('|')" | sed -n 's/^result: "\(.*\)"$/\1/p')" "the ship shows the sky for the browser's local time"
 
-  out=$(chrome-devtools-axi eval "(async () => { const b = document.querySelector('#flDeckBand'); const out = []; for (const w of [1400, 900, 600, 400, 1100, 1400]) { b.style.width = w + 'px'; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const sc = b.firstElementChild; const s = Number(getComputedStyle(sc).getPropertyValue('--s')); const fits = sc.querySelector('.dk-ship').offsetWidth <= b.clientWidth || s <= 1.5; const stern = sc.scrollWidth - sc.clientWidth - sc.scrollLeft <= 1; out.push({ s, fits, stern, easing: sc.classList.contains('is-easing') }); } b.style.width = ''; const ss = out.map((o) => o.s); return [ss[3] <= ss[2] && ss[2] <= ss[1] && ss[1] <= ss[4] && ss[4] <= ss[5], ss[0] === ss[5], out.every((o) => o.fits), out.every((o) => o.stern), out.some((o) => o.easing), new Set(ss).size > 2].join('|'); })()" 2>&1)
-  assert_contains "$out" "true|true|true|true|false|true" "resizing scales the ship continuously at once, keeps it fitting with the stern in view, and returns to the same size"
+  out=$(chrome-devtools-axi eval "(async () => { const b = document.querySelector('#flDeckBand'); const out = []; for (const w of [1400, 900, 600, 400, 1100, 1400]) { b.style.width = w + 'px'; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); const g = FmFleet.geometry(); out.push(g); } b.style.width = ''; const ks = out.map((g) => g.k); return [ks[3] <= ks[2] && ks[2] <= ks[1] && ks[1] <= ks[4] && ks[4] <= ks[5], ks[0] === ks[5], out.every((g) => Number.isInteger(g.k) && g.k >= 1), out.every((g) => !g.problems.length), out.every((g) => g.scroll[0] === g.scroll[1] && g.scroll[2] === g.scroll[3]), new Set(ks).size > 1].join('|'); })()" 2>&1)
+  assert_contains "$out" "true|true|true|true|true|true" "resizing picks the largest whole-pixel scale that holds the whole ship, never scrolls, and returns to the same size"
+
+  for tod in dawn day dusk night; do
+    chrome-devtools-axi open "about:blank" >/dev/null 2>&1
+    chrome-devtools-axi open "${url}#tod=$tod" >/dev/null 2>&1
+    sleep 1.2
+    out=$(page_js "const g = FmFleet.geometry(); const sc = document.querySelector('#flDeckBand .dk-ship-scene'); return [sc.dataset.sky, g.problems.length, g.scroll[0] === g.scroll[1] && g.scroll[2] === g.scroll[3] && g.scroll[4] === g.scroll[5]].join('|')")
+    assert_contains "$out" "$tod|0|true" "at $tod the ship is whole and in frame with nothing to scroll"
+  done
 
   deck_watch
   deck_mate "$TMP_ROOT/deck-sails-mate-1" '[{"id":"m1-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""}]' || fail "wake mate-1"
-  wait_for deck_settled 3 || fail "a waking mate gets a mast: $(page_js "return document.querySelector('#flDeckBand').innerHTML.length")"
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); return [__deck.raised.join(), __deck.struck.join(), b.querySelectorAll('.dk-boat').length].join('|')")
-  assert_contains "$out" "mate-1||0" "a mate whose crew start leaves the jolly boat and its mast is raised"
+  sleep 0.4
+  page_js "document.querySelector('#flDeckBand').style.width = '700px'; setTimeout(() => { document.querySelector('#flDeckBand').style.width = ''; }, 500); return 1" >/dev/null
+  wait_for deck_settled 3 || fail "a waking mate gets a mast: $(deck_geo "JSON.stringify(g)")"
+  out=$(deck_geo "[__deck.raised.join(), __deck.struck.join(), g.resting, g.zones['home:mate-1'], __deck.walked > 0, __deck.bad.join()].join('|')")
+  assert_contains "$out" "mate-1||0|deck|true|" "a mate whose crew start climbs out of the wardroom over the decks and ladders and its mast is raised whole, even when the band is resized meanwhile"
   deck_watch
   deck_mate "$TMP_ROOT/deck-sails-mate-0" '[]' || fail "rest mate-0"
   wait_for deck_settled 2 || fail "a mate whose crew finish loses its mast"
-  out=$(page_js "const b = document.querySelector('#flDeckBand'); return [__deck.raised.join(), __deck.struck.join(), b.querySelectorAll('.dk-boat [data-home=mate-0]').length].join('|')")
-  assert_contains "$out" "|mate-0|1" "a mate whose crew all finish has its mast struck and goes to the jolly boat"
+  out=$(deck_geo "[__deck.raised.join(), __deck.struck.join(), g.zones['home:mate-0'], __deck.walked > 0, __deck.fadeTo - __deck.fadeFrom >= 300, g.fading, __deck.bad.join()].join('|')")
+  assert_contains "$out" "|mate-0|wardroom|true|true|0|" "a mate whose crew all finish has its mast struck whole, its crew fade out over a moment rather than vanish, and it walks below to the wardroom"
+
+  chrome-devtools-axi resize 1280 720 >/dev/null 2>&1
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  page_js "if (document.querySelector('#flModalKey').hidden) document.querySelector('#flKeyBtn').click(); return 1" >/dev/null
+  sleep 0.8
+  out=$(page_js "const key = document.querySelector('#flModalKey'); const cv = document.querySelector('#flDeckModal canvas.dk-cv'); const g = FmFleet.geometry(); const top = cv.getBoundingClientRect().top + (g.wl + g.top) * g.css; return [key.hidden, top >= key.getBoundingClientRect().bottom, g.problems.length].join('|')")
+  assert_contains "$out" "false|true|0" "with the key open the full fleet frames the whole ship below it"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
 
   chrome-devtools-axi open "about:blank" >/dev/null 2>&1
   chrome-devtools-axi open "${url}#motion=reduced&tod=dusk" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
@@ -1803,10 +2059,109 @@ test_page_ship_sails_sky_and_size_follow_the_fleet() {
   wait_for deck_settled 3 || fail "with reduced motion the mast still appears"
   page_js "FmFleet.resetStats(); return 1" >/dev/null
   sleep 1
-  out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); const sc = b.querySelector('.dk-ship-scene'); return [s.running, s.frames, b.querySelectorAll('.is-live, [class*=fx-], .is-ringing').length, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, __deck.raised.length, sc.dataset.sky, sc.classList.contains('dk-t-dusk')].join('|')")
-  assert_contains "$out" "false|0|0|0|0|dusk|true" "reduced motion keeps the sky still and changes the fleet with no effects or mast animation"
+  out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); const sc = b.querySelector('.dk-ship-scene'); return [s.running, s.frames, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, __deck.raised.length, sc.dataset.sky].join('|')")
+  assert_contains "$out" "false|0|0|0|dusk" "reduced motion keeps the sky still and changes the fleet with no mast animation"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "the Ship's sails, sky, size and masts follow the fleet"
+}
+
+deck_scale() {  # starts recording, on every frame, each scale the ship is drawn at and whether walking mates ever overlap
+  page_js "cancelAnimationFrame(window.__ksT); window.__ks = []; window.__met = 0; const f = () => { const g = FmFleet.geometry(); if (g) { if (__ks[__ks.length - 1] !== g.k) __ks.push(g.k); const ws = g.walkers.filter((w) => w.pose !== 'wait'); for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) if (Math.abs(ws[i].x - ws[j].x) < 16 && Math.abs(ws[i].y - ws[j].y) < 22) __met++; } window.__ksT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+}
+
+deck_quiet() {  # <mate> <zone>; true once that mate is in that zone and nothing on the ship moves
+  deck_geo "g.zones['home:$1'] + ' moving=' + (g.raising.length + g.striking.length + g.walking.length)" | grep -q "$2 moving=0"
+}
+
+test_ship_holds_its_scale_through_a_change() {
+  local home url out size view w h
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-scale-$$"
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS="--force-device-scale-factor=2"
+  home=$(deck_home deck-scale 3)
+  deck_mate "$TMP_ROOT/deck-scale-mate-2" '[]' || fail "rest mate-2"
+  url=$(deck_open "$home" ship)
+  for size in modal:1440:900 modal:1920:1080 band:1920:1080 band:900:800 band:1440:900; do
+    IFS=: read -r view w h <<<"$size"
+    chrome-devtools-axi resize "$w" "$h" >/dev/null 2>&1
+    sleep 0.5
+    if [ "$view" = modal ]; then page_js "if (!FmFleet.state.modal) document.querySelector('#flExpand').click(); return 1" >/dev/null; else chrome-devtools-axi press Escape >/dev/null 2>&1; fi
+    sleep 0.8
+    deck_watch
+    deck_scale
+    # each pair rests one mate before waking the other: published apart, the ship in between is never wider than at either end
+    deck_mate "$TMP_ROOT/deck-scale-mate-1" '[]' || fail "rest mate-1"
+    deck_mate "$TMP_ROOT/deck-scale-mate-2" '[{"id":"m2-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""},{"id":"m2-b","kind":"ship","project":"acme/web","title":"Second job","state":"working","detail":""}]' || fail "wake mate-2"
+    wait_for deck_quiet mate-1 wardroom || wait_for deck_quiet mate-1 wardroom || fail "$size: mate-1 goes below and mate-2 comes up: $(deck_geo "JSON.stringify(g.zones)")"
+    sleep 1.2
+    deck_mate "$TMP_ROOT/deck-scale-mate-2" '[]' || fail "rest mate-2"
+    deck_mate "$TMP_ROOT/deck-scale-mate-1" '[{"id":"m1-a","kind":"ship","project":"acme/web","title":"Back again","state":"working","detail":""}]' || fail "wake mate-1"
+    wait_for deck_quiet mate-2 wardroom || wait_for deck_quiet mate-2 wardroom || fail "$size: mate-2 goes below and mate-1 comes up"
+    sleep 1.2
+    out=$(page_js "return [devicePixelRatio, FmFleet.state.modal, __ks.length, __met, __deck.bad.join(), __ks.join('>')].join('|')")
+    assert_contains "$out" "2|$([ "$view" = modal ] && echo true || echo false)|1|0||" "at ${w}x$h in the $view view a mate waking and another resting, and back, never change the ship's scale, and walking mates never pass through each other"
+  done
+
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  sleep 0.8
+  deck_watch
+  page_js "cancelAnimationFrame(window.__ksT); window.__ks = []; const b = document.querySelector('#flDeckBand'); const f = () => { const g = FmFleet.geometry(); if (g) { if (g.raising.length + g.striking.length + g.walking.length && __ks[__ks.length - 1] !== g.k) __ks.push(g.k); if (g.raising.length && !window.__shrink) { let n = 0; window.__shrink = setInterval(() => { b.style.width = (b.getBoundingClientRect().width - 40) + 'px'; if (++n === 12) clearInterval(__shrink); }, 50); } } window.__ksT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+  deck_mate "$TMP_ROOT/deck-scale-mate-2" '[{"id":"m2-c","kind":"ship","project":"acme/web","title":"Up again","state":"working","detail":""}]' || fail "wake mate-2 again"
+  deck_mate "$TMP_ROOT/deck-scale-mate-1" '[]' || fail "rest mate-1 again"
+  wait_for deck_quiet mate-1 wardroom || wait_for deck_quiet mate-1 wardroom || fail "mate-2 comes up and mate-1 goes below while the band shrinks"
+  out=$(page_js "const ks = __ks; return [ks.length > 1, ks.every((k, i) => !i || k < ks[i - 1]), __deck.bad.join(), ks.join('>')].join('|')")
+  assert_contains "$out" "true|true||" "shrinking the band while one mast is raised and another struck steps the ship down one scale at a time, never back up"
+  page_js "document.querySelector('#flDeckBand').style.width = ''; return 1" >/dev/null
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the Ship holds its scale through every change of fleet and steps only when the room changes"
+}
+
+deck_sight() {  # starts recording, on every frame, each scale the ship is drawn at, any mate who drops out of sight, a new mast rising on someone, and mates on the move touching each other or a mate still at their post
+  page_js "cancelAnimationFrame(window.__siT); window.__si = { ks: [], gone: [], onMast: 0, met: 0 }; const keys = Object.keys(FmFleet.geometry().zones).filter((k) => /^home:mate-/.test(k)); const near = (a, b) => Math.abs(a.x - b.x) < 18 && Math.abs(a.y - b.y) < 20; const f = () => { const g = FmFleet.geometry(); if (g) { if (__si.ks[__si.ks.length - 1] !== g.k) __si.ks.push(g.k); for (const k of keys) if (!g.zones[k] && !g.walkers.some((w) => w.key === k) && !__si.gone.includes(k)) __si.gone.push(k); const ws = g.walkers.filter((w) => !(w.dir === 'wake' && w.pose === 'wait')); for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) if (near(ws[i], ws[j])) __si.met++; for (const m of g.rising) for (const p of [...ws, ...g.mates]) if (p.key !== 'home:' + m.id && p.x + 18 > m.x0 && p.x + 4 < m.x1) __si.onMast++; } window.__siT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+}
+
+test_ship_change_keeps_every_mate_in_sight_and_settles() {
+  local home url out view w
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-sight-$$"
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS="--force-device-scale-factor=2"
+  home=$(deck_home deck-sight 3)
+  deck_mate "$TMP_ROOT/deck-sight-mate-2" '[]' || fail "rest mate-2"
+  url=$(deck_open "$home" ship)
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  for view in band modal; do
+    sleep 0.5
+    if [ "$view" = modal ]; then page_js "if (!FmFleet.state.modal) document.querySelector('#flExpand').click(); return 1" >/dev/null; fi
+    sleep 1
+    deck_watch
+    deck_sight
+    # mate-1 goes to rest in the berth mate-2 wakes from, as one change of fleet
+    if [ "$view" = band ]; then w=2; else w=1; fi
+    deck_mate "$TMP_ROOT/deck-sight-mate-$((3 - w))" '[]' || fail "rest a mate"
+    deck_mate "$TMP_ROOT/deck-sight-mate-$w" '[{"id":"up-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""},{"id":"up-b","kind":"ship","project":"acme/web","title":"Second job","state":"working","detail":""}]' || fail "wake a mate"
+    wait_for deck_quiet "mate-$((3 - w))" wardroom || wait_for deck_quiet "mate-$((3 - w))" wardroom || fail "$view: one mate goes below and the other comes up: $(deck_geo "JSON.stringify(g.zones)")"
+    out=$(page_js "return [__si.ks.length, __si.gone.join(), __si.met, __si.onMast, __deck.bad.join(), FmFleet.geometry().zones['home:mate-$w']].join('|')")
+    assert_contains "$out" "1||0|0||deck" "in the $view view a mate waking while another rests in their berth stays in sight the whole way, no new mast rises on anyone, and no mates on the move touch"
+  done
+
+  out=$(chrome-devtools-axi eval "(async () => { const clip = document.querySelector('#flDeckModal .dk-clip'); const holes = () => { const c = clip.getBoundingClientRect(); const rs = [...clip.querySelectorAll('canvas')].map((e) => e.getBoundingClientRect()); const pts = []; for (let i = 0; i <= 10; i++) pts.push([c.left + 1 + (c.width - 2) * i / 10, c.top + 1], [c.left + 1 + (c.width - 2) * i / 10, c.bottom - 1], [c.left + 1, c.top + 1 + (c.height - 2) * i / 10], [c.right - 1, c.top + 1 + (c.height - 2) * i / 10]); return pts.filter(([x, y]) => !rs.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)).length; }; const out = []; for (let n = 0; n < 2; n++) { document.querySelector('#flKeyBtn').click(); await new Promise((r) => requestAnimationFrame(r)); const an = document.getAnimations().filter((a) => clip.contains(a.effect && a.effect.target)); let h = 0; for (const t of [100, 200, 300, 400]) { for (const a of an) { a.pause(); a.currentTime = t; } await new Promise((r) => requestAnimationFrame(r)); h += holes(); } for (const a of an) a.play(); out.push(an.length > 0, h); await new Promise((r) => setTimeout(r, 900)); } return out.join('|'); })()" 2>&1)
+  assert_contains "$out" "true|0|true|0" "as the key opens and closes the ship glides to its new place, and any edge the canvas uncovers on the way shows sky and sea, never the page"
+
+  deck_sight
+  chrome-devtools-axi eval "(() => { window.__ez = null; (async () => { const sc = document.querySelector('#flDeckModal'); const cv = sc.querySelector('.dk-cv'); const un = sc.querySelector('.dk-under'); const clip = sc.querySelector('.dk-clip'); const t0 = performance.now(); let a = null; while (!a && performance.now() - t0 < 30000) { await new Promise((r) => requestAnimationFrame(r)); a = cv.getAnimations().find((x) => /scale\\(0\\./.test(x.effect.getKeyframes()[0].transform)); } if (!a) { window.__ez = 'no ease'; return; } const an = document.getAnimations().filter((x) => x.effect && sc.contains(x.effect.target)); let holes = 0; let seam = 0; for (const t of [0, 120, 225, 350]) { for (const x of an) { x.pause(); x.currentTime = t; } await new Promise((r) => requestAnimationFrame(r)); await new Promise((r) => requestAnimationFrame(r)); const c = clip.getBoundingClientRect(); const rs = [cv, un].filter((e) => !e.hidden).map((e) => e.getBoundingClientRect()); for (let i = 0; i <= 20; i++) for (const [x, y] of [[c.left + 1 + (c.width - 2) * i / 20, c.top + 1], [c.left + 1 + (c.width - 2) * i / 20, c.bottom - 1], [c.left + 1, c.top + 1 + (c.height - 2) * i / 20], [c.right - 1, c.top + 1 + (c.height - 2) * i / 20]]) if (!rs.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) holes++; if (un.hidden) { seam = -1; continue; } const p = cv.getBoundingClientRect(); const q = un.getBoundingClientRect(); const px = p.width / cv.width; if (Math.abs(q.width / un.width - px) > 0.01) seam += 1000; const ml = Math.round((p.left - q.left) / px); const mt = Math.round((p.top - q.top) / px); const A = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; const B = un.getContext('2d').getImageData(0, 0, un.width, un.height).data; for (let y = 0; y < cv.height; y++) for (const x of [0, cv.width - 1]) { const i = (y * cv.width + x) * 4; const j = ((y + mt) * un.width + x + ml) * 4; if (A[i] !== B[j] || A[i + 1] !== B[j + 1] || A[i + 2] !== B[j + 2]) seam++; } } for (const x of an) x.play(); window.__ez = [an.length, holes, seam].join('|'); })(); return 1; })()" >/dev/null 2>&1
+  deck_mate "$TMP_ROOT/deck-sight-mate-0" '[]' || fail "rest mate-0"
+  deck_mate "$TMP_ROOT/deck-sight-mate-1" '[]' || fail "rest mate-1"
+  wait_for deck_quiet mate-0 wardroom || wait_for deck_quiet mate-0 wardroom || fail "every mate goes below"
+  sleep 1
+  out=$(page_js "return String(window.__ez)")
+  assert_contains "$out" '\"3|0|0\"' "as the quiet ship eases back up to full scale the sky and sea run on past the growing canvas at its own scale, so the scene stays edge to edge with no seam"
+  out=$(page_js "return ['k' + FmFleet.geometry().k, __si.ks.join('>')].join('|')")
+  page_js "document.querySelector('#flDeckModal').style.width = (document.querySelector('#flDeckModal').getBoundingClientRect().width - 1) + 'px'; return 1" >/dev/null
+  sleep 0.5
+  assert_contains "$out" "$(page_js "return 'k' + FmFleet.geometry().k" | grep -o 'k[0-9]*')|" "once every mate has gone below the quiet ship eases back up to the largest scale that fits it, the same scale a fresh fit picks"
+  page_js "document.querySelector('#flDeckModal').style.width = ''; return 1" >/dev/null
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a change of fleet keeps every mate in sight and apart, the key glides with the scene covered, and a quiet ship settles at its full scale with the scene edge to edge"
 }
 
 add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 sign-off, Q5 wait, Q6 legacy record with no kind
@@ -1905,13 +2260,17 @@ fm_test_run \
   test_page_shows_browser_steps_as_do_this_and_commands_as_terminal \
   test_page_fleet_band_folds_switches_style_and_expands \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
+  test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \
+  test_ship_holds_its_scale_through_a_change \
+  test_ship_change_keeps_every_mate_in_sight_and_settles \
   test_fleet_is_built_from_each_homes_published_summary \
   test_an_idle_mate_stays_on_deck_and_only_a_down_one_greys_out \
   test_reviews_have_their_own_order_count_and_press_wording \
   test_page_shows_your_queue_with_reviews_first_and_urgent_marked \
   test_signoff_press_goes_to_firstmate_per_item_and_settles \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
+  test_a_design_sign_off_press_on_one_option_names_only_that_option \
   test_a_merge_question_releases_its_task_only_on_the_merge_option \
   test_the_server_keeps_serving_while_an_answer_is_delivered \
   test_an_open_branch_sign_off_becomes_a_land_question_once \
@@ -1924,6 +2283,8 @@ fm_test_run \
   test_an_answered_draft_is_not_filed_again_until_its_head_changes \
   test_signoff_plan_path_opens_from_its_card \
   test_page_shows_the_signoff_section_folds_and_signs_off_one_item \
+  test_signoff_media_is_served_from_data_folders_only \
+  test_page_shows_signoff_images_inline_and_opens_live_pages \
   test_lifecycle_start_status_url_stop \
   test_state_api_serves_records_holds_and_refuses_foreign_hosts \
   test_events_push_a_new_ask_live \

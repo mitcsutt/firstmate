@@ -880,6 +880,11 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 .thing__main { flex: 1; min-width: 180px; }
 .thing__t { font-weight: 600; color: var(--text); font-size: 13.5px; }
 .thing__p { font-family: var(--mono); font-size: 11.5px; color: var(--text-3); word-break: break-all; }
+.thing__t a { color: var(--text); }
+.thing__t a:hover { color: var(--accent-text); }
+.thumb { display: inline-block; margin-top: 8px; border: 1px solid var(--line-2); border-radius: var(--r-1); overflow: hidden; background: var(--surface-3); cursor: zoom-in; line-height: 0; }
+.thumb img { display: block; max-width: min(100%, 360px); max-height: 200px; width: auto; height: auto; object-fit: contain; }
+.thumb:hover { border-color: var(--accent-line); }
 .acts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: stretch; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
 .abtn { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 1px; min-height: 44px; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--surface-2); color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer; text-align: left; }
 .abtn:hover { background: var(--surface-3); }
@@ -1127,157 +1132,39 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 .dk-tok:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
 .dk-quiet { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 20px); z-index: 4; font-size: 12.5px; color: oklch(90% 0.02 240); background: oklch(17% 0.03 250 / 0.8); padding: 3px 10px; border-radius: 6px; pointer-events: none; text-align: center; }
 
-/* Ship: the flagship, side-on. Names stay off the deck so everyone stands on it; hovering or focusing
-   anyone shows who they are and what they are doing. */
-.dk-ship-scene { --rig: 86; --deck-h: 36; --keel: 9; --sea: 14; --sky: linear-gradient(#070c16, #0d1626); --canvas: #ddd5c0; --sea1: #12233a; --sea2: #0f1c2e; display: flex; flex-direction: column; justify-content: flex-end; align-items: safe center; padding: calc(6px * var(--s)) 0 0; background: var(--sky); }
-.dk-ship-scene.is-easing:not(.is-measuring) { transition: --s .5s ease-out; }
-.dk-ship-scene .dk-nm { position: absolute; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); display: none; z-index: 6; margin: 0; max-width: 200px; padding: 2px 7px; border-radius: 6px; background: #10151fee; color: #f3efe6; font-size: 11.5px; font-weight: 650; text-shadow: none; box-shadow: 0 1px 0 #0008; pointer-events: none; }
-.dk-ship-scene .dk-nm[data-word]::after { content: attr(data-word); display: block; font-weight: 400; font-size: 10.5px; color: #b9c2d3; }
-.dk-ship-scene .dk-ch:hover, .dk-ship-scene .dk-ch:focus-visible { z-index: 7; }
-.dk-ship-scene .dk-ch:hover .dk-nm, .dk-ship-scene .dk-ch:focus-visible .dk-nm { display: block; }
-.dk-col:has(.dk-mate:hover, .dk-mate:focus-visible) .dk-crew canvas { filter: drop-shadow(0 0 calc(1px * var(--s)) var(--hue)); }
-.dk-stars { position: absolute; inset: 0; pointer-events: none; opacity: var(--stars, 1); background: radial-gradient(1px 1px at 12% 18%, #c9d6f0 50%, transparent 51%), radial-gradient(1px 1px at 33% 9%, #8fa3c7 50%, transparent 51%), radial-gradient(1px 1px at 57% 22%, #c9d6f0 50%, transparent 51%), radial-gradient(1px 1px at 78% 12%, #8fa3c7 50%, transparent 51%), radial-gradient(1px 1px at 91% 30%, #c9d6f0 50%, transparent 51%), radial-gradient(1px 1px at 4% 40%, #8fa3c7 50%, transparent 51%), radial-gradient(1px 1px at 46% 34%, #8fa3c7 50%, transparent 51%), radial-gradient(1px 1px at 68% 5%, #c9d6f0 50%, transparent 51%); }
-.dk-orb { position: absolute; left: calc(2% + var(--sky-x, .85) * 92%); top: calc(6% + (1 - var(--sky-y, .7)) * 34%); width: calc(10px * var(--s)); height: calc(10px * var(--s)); border-radius: 50%; background: #e9e3c9; box-shadow: 0 0 30px 8px #e9e3c922, inset calc(-3px * var(--s)) calc(-1px * var(--s)) 0 #cfc7a6; pointer-events: none; }
-.dk-ship-scene[data-orb="sun"] .dk-orb { width: calc(12px * var(--s)); height: calc(12px * var(--s)); background: #ffe28a; box-shadow: 0 0 40px 14px #ffd76a55; }
-.dk-t-dawn[data-orb="sun"] .dk-orb, .dk-t-dusk[data-orb="sun"] .dk-orb { background: #ffb36b; box-shadow: 0 0 40px 16px #ff9a5a55; }
-.dk-cloud { display: none; position: absolute; top: calc(9px * var(--s)); left: 10%; width: calc(26px * var(--s)); height: calc(6px * var(--s)); border-radius: calc(3px * var(--s)); background: var(--cloud, #ffffffd9); box-shadow: calc(5px * var(--s)) calc(-3px * var(--s)) 0 calc(-1px * var(--s)) var(--cloud, #ffffffd9), calc(13px * var(--s)) calc(-4px * var(--s)) 0 0 var(--cloud, #ffffffd9); pointer-events: none; }
-.dk-cloud.dk-k2 { top: calc(24px * var(--s)); left: 58%; scale: .7; }
-.dk-gull { display: none; position: absolute; top: calc(18px * var(--s)); left: 12%; width: calc(6px * var(--s)); height: calc(2px * var(--s)); border-top: calc(1px * var(--s)) solid var(--gull, #2b3445); border-radius: 50% 50% 0 0; opacity: .75; }
-.dk-gull.dk-g2 { top: calc(28px * var(--s)); left: 64%; transform: scale(.7); }
-.dk-shoot { position: absolute; top: 12%; left: 30%; width: calc(14px * var(--s)); height: 1px; background: linear-gradient(90deg, transparent, #f3efe6); opacity: 0; rotate: 18deg; pointer-events: none; }
-/* The sky by time of day: night by default. */
-.dk-t-dawn { --sky: linear-gradient(#26305e, #8d5a86 45%, #f0a582 85%, #f7cf9a); --canvas: #eee0cc; --stars: .2; --sea1: #3a4f7a; --sea2: #25365a; --cloud: #f7d3c4e6; }
-.dk-t-day { --sky: linear-gradient(#4f9be0, #9fd0f3 70%, #cfe8f7); --canvas: #f3ecda; --stars: 0; --sea1: #2f78b8; --sea2: #215a92; --rope: #5e4a33bb; }
-.dk-t-dusk { --sky: linear-gradient(#1e2150, #6b3a72 45%, #d97a5a 85%, #f0a870); --canvas: #eadcc8; --stars: .4; --sea1: #2c3f6b; --sea2: #1d2b4f; --cloud: #f4b9a2d9; --gull: #1b1430; }
-.dk-t-day .dk-cloud, .dk-t-dawn .dk-cloud, .dk-t-dusk .dk-cloud, .dk-t-day .dk-gull, .dk-t-dawn .dk-gull, .dk-t-dusk .dk-gull { display: block; }
-.dk-t-day .dk-shoot, .dk-t-dawn .dk-shoot, .dk-t-dusk .dk-shoot { display: none; }
-.dk-t-day .dk-lamp, .dk-t-day .dk-lantern { background: #7a6a4a; box-shadow: none; }
-.dk-t-day .dk-win i { background: #9fc3dd; box-shadow: none; }
-.dk-ship { position: relative; flex: none; text-align: left; padding: 0 14px; }
-.dk-ship.has-tow { padding-right: calc(14px + var(--tow) * 1px * var(--s)); }
-.dk-stays { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.dk-stays line { stroke: var(--rope); }
-.dk-stays .sprit { stroke: #53371f; }
-.dk-stays .furled { stroke: #c9bfa6; }
-.dk-stays .jib { fill: var(--canvas); stroke: #0000002a; }
-.dk-row { display: flex; align-items: stretch; justify-content: center; position: relative; }
-.dk-col { position: relative; display: flex; flex-direction: column; min-width: calc(64px * var(--s)); }
-.dk-rig { position: relative; height: calc(var(--rig) * 1px * var(--s)); }
-.dk-mast { position: absolute; left: calc(50% - 1px * var(--s)); top: calc(5px * var(--s)); bottom: 0; width: calc(2px * var(--s)); background: var(--mastc); }
-/* The shrouds reach down through the deck to the rail. */
-.dk-shrouds { position: absolute; left: 0; top: calc(14px * var(--s)); width: 100%; height: calc((var(--rig) - 14 + var(--deck-h) - var(--rope-end, 0)) * 1px * var(--s)); overflow: visible; }
-.dk-shrouds line { stroke: var(--rope); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.dk-shrouds line.rat { stroke-width: .8; opacity: .75; }
-.dk-flag { position: absolute; left: calc(50% + 1px * var(--s)); top: calc(3px * var(--s)); width: calc(11px * var(--s)); height: calc(5px * var(--s)); background: var(--hue); clip-path: polygon(0 0, 100% 50%, 0 100%); transform-origin: 0 50%; }
-.dk-flag.is-gold { clip-path: polygon(0 0, 100% 0, 80% 50%, 100% 100%, 0 100%); }
-/* With no crew running the flag hangs limp. */
-.dk-col:not(.dk-full) .dk-flag:not(.is-alarm) { width: calc(4px * var(--s)); height: calc(9px * var(--s)); clip-path: polygon(0 0, 100% 0, 80% 100%, 0 85%); filter: saturate(.6) brightness(.85); }
-.dk-flag.is-alarm { background: #ff6b5e; width: calc(14px * var(--s)); }
-.dk-nest { position: absolute; left: 50%; top: calc(10px * var(--s)); transform: translateX(-50%); display: flex; align-items: flex-end; justify-content: center; gap: 1px; min-width: calc(18px * var(--s)); height: calc(20px * var(--s)); z-index: 3; }
-.dk-nest::after { content: ""; position: absolute; left: calc(-2px * var(--s)); right: calc(-2px * var(--s)); bottom: calc(-2px * var(--s)); height: calc(8px * var(--s)); background: repeating-linear-gradient(90deg, #7a5433 0 calc(3px * var(--s)), #5e4026 0 calc(4px * var(--s))); border-top: calc(1px * var(--s)) solid #b8895a; border-radius: 0 0 calc(3px * var(--s)) calc(3px * var(--s)); z-index: 2; pointer-events: none; }
-.dk-nest .dk-ch, .dk-nest .dk-tok { z-index: 1; }
-.dk-nest .dk-bub { top: -12px; }
-/* Sails: set full with a belly while crew run, flat and reefed while they only wait, furled on the yard otherwise. */
-.dk-sail { --canvas-c: var(--canvas); --band-c: var(--hue); position: absolute; left: 50%; transform: translateX(-50%); transform-origin: 50% 0; display: grid; place-items: center; background: linear-gradient(transparent 60%, #0000001f), repeating-linear-gradient(90deg, transparent 0 calc(7px * var(--s)), #0000001a 0 calc(7.5px * var(--s))), linear-gradient(90deg, var(--canvas-c) 0 36%, var(--band-c) 36% 64%, var(--canvas-c) 64%); border-radius: 0 0 45% 45% / 0 0 24% 24%; }
-.dk-s1 { top: calc(36px * var(--s)); width: calc(40px * var(--s)); height: calc(19px * var(--s)); }
-.dk-s2 { top: calc(58px * var(--s)); width: calc(52px * var(--s)); height: calc(24px * var(--s)); }
-.dk-sail b { font-size: 11px; color: #1b130c; background: #f3ecdacc; padding: 0 5px; border-radius: 3px; white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
-.dk-yard { position: absolute; left: 50%; transform: translateX(-50%); height: calc(1px * var(--s)); background: var(--mastc); }
-.dk-y1 { top: calc(35px * var(--s)); width: calc(44px * var(--s)); } .dk-y2 { top: calc(57px * var(--s)); width: calc(56px * var(--s)); }
-.dk-col.dk-reef .dk-sail { --canvas-c: #cfc8b4; --band-c: color-mix(in oklab, var(--hue) 45%, #9a9384); border-radius: 0; background: linear-gradient(transparent calc(100% - 3px * var(--s)), #0000002a 0), radial-gradient(circle, #6b5a40 45%, transparent 50%) 0 calc(3px * var(--s)) / calc(6px * var(--s)) calc(1px * var(--s)) repeat-x, linear-gradient(90deg, var(--canvas-c) 0 36%, var(--band-c) 36% 64%, var(--canvas-c) 64%); }
-.dk-col.dk-reef .dk-s1 { display: none; } .dk-col.dk-reef .dk-s2 { height: calc(13px * var(--s)); }
-.dk-ship-scene .dk-col.dk-furl .dk-sail.dk-sail { height: calc(3px * var(--s)); background: repeating-linear-gradient(90deg, #cfc4a8 0 calc(6px * var(--s)), #7a6a4a 0 calc(7px * var(--s))); border-radius: calc(2px * var(--s)); }
-.dk-col.dk-furl .dk-s2 b { display: none; }
-.dk-furl .dk-rig::after { content: attr(data-name); position: absolute; left: 50%; top: calc(66px * var(--s)); transform: translateX(-50%); font-size: 11px; color: #f3e6c8; background: #3a2614; border: 1px solid #6b4a2b; border-radius: 3px; padding: 0 6px; white-space: nowrap; max-width: calc(100% - 4px); overflow: hidden; text-overflow: ellipsis; }
-.dk-deck { position: relative; display: flex; align-items: flex-end; justify-content: center; gap: calc(1px * var(--s)); height: calc(var(--deck-h) * 1px * var(--s)); padding: 0 calc(5px * var(--s)); }
-.dk-deck::before { content: ""; position: absolute; left: 0; right: 0; bottom: calc(1px * var(--s)); height: calc(5px * var(--s)); border-top: calc(1px * var(--s)) solid var(--rail); background: repeating-linear-gradient(90deg, var(--rail) 0 calc(1px * var(--s)), transparent 0 calc(6px * var(--s))); opacity: .5; z-index: -1; }
-.dk-deck > * { position: relative; }
-/* Boots on the planks: the sprite's own outline row overlaps the deck's top edge. */
-.dk-deck > .dk-ch, .dk-deck > .dk-tok { margin-bottom: calc(-1px * var(--s)); }
-.dk-plank { position: relative; height: calc(3px * var(--s)); background: repeating-linear-gradient(90deg, var(--deckc) 0 calc(12px * var(--s)), var(--deck2) 0 calc(13px * var(--s))); border-top: calc(1px * var(--s)) solid #c49662; }
-.dk-hold { position: relative; height: calc(27px * var(--s)); background: linear-gradient(#00000055, transparent 30%), #2a1c10; border-right: calc(1px * var(--s)) solid #140d08; display: flex; align-items: flex-end; justify-content: center; gap: calc(1px * var(--s)); padding: 0 calc(4px * var(--s)) calc(2px * var(--s)); box-shadow: inset 0 calc(-2px * var(--s)) 0 #1a110a; }
-.dk-lamp { position: absolute; top: calc(3px * var(--s)); left: calc(4px * var(--s)); width: calc(2px * var(--s)); height: calc(3px * var(--s)); background: #ffd27a; box-shadow: 0 0 12px 5px #ffd27a33; }
-.dk-hold.is-stopped .dk-lamp { background: #f2c14e; box-shadow: 0 0 14px 6px #f2c14e55; }
-.dk-beam { position: absolute; left: 0; right: 0; top: calc(2px * var(--s)); height: calc(1px * var(--s)); background: #4a321e; }
-.dk-hold .dk-nm { color: #e9dcc0; }
-.dk-empty { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 11px; color: #f3e6c866; white-space: nowrap; }
-.dk-keel { height: calc(var(--keel) * 1px * var(--s)); margin: 0 calc(6px * var(--s)) 0 calc(30px * var(--s)); background: linear-gradient(var(--wood2) 0 60%, #a8673a 60%); clip-path: polygon(0 0, 100% 0, 98% 100%, 6% 100%); }
-/* The sea laps over the keel so the hull sits in the water. */
-.dk-sea { position: relative; height: calc(var(--sea) * 1px * var(--s)); margin: calc(-3px * var(--s)) -14px 0; background: repeating-linear-gradient(90deg, #ffffff40 0 calc(3px * var(--s)), transparent 0 calc(14px * var(--s))) 0 0 / auto calc(1px * var(--s)) repeat-x, repeating-linear-gradient(90deg, #ffffff22 0 calc(2px * var(--s)), transparent 0 calc(19px * var(--s))) 0 calc(6px * var(--s)) / auto calc(1px * var(--s)) repeat-x, linear-gradient(var(--sea1), var(--sea2)); box-shadow: 0 0 0 100vmax var(--sea2); clip-path: inset(0 -100vmax -100vmax); }
-.dk-bow { min-width: calc(52px * var(--s)); }
-.dk-bow .dk-plank { margin-left: 25%; }
-.dk-bow .dk-deck::before { left: 25%; }
-.dk-bow .dk-plank::after { content: ""; position: absolute; left: calc(-5px * var(--s)); top: calc(2px * var(--s)); width: calc(6px * var(--s)); height: calc(9px * var(--s)); background: linear-gradient(#e0b84a, #a8873a); clip-path: polygon(100% 0, 100% 100%, 40% 75%, 0 25%); }
-.dk-bow .dk-hold { clip-path: polygon(25% 0, 100% 0, 100% 100%, 62% 100%); background: var(--wood); border: 0; }
-.dk-bow .dk-hold::after { content: ""; position: absolute; left: 58%; top: calc(4px * var(--s)); width: calc(4px * var(--s)); height: calc(4px * var(--s)); border-radius: 50%; background: #1b130c; box-shadow: 0 0 0 calc(1px * var(--s)) #c9a36a; }
-.dk-wake { position: absolute; left: calc(22px * var(--s)); bottom: calc(-4px * var(--s)); width: calc(20px * var(--s)); height: calc(4px * var(--s)); background: repeating-linear-gradient(90deg, #dfe9f6aa 0 calc(2px * var(--s)), transparent 0 calc(5px * var(--s))); opacity: 0; }
-.dk-wake.is-on { opacity: .8; }
-.dk-stern { --rope-end: 10; min-width: calc(60px * var(--s)); }
-.dk-stern .dk-deck { justify-content: flex-start; gap: calc(3px * var(--s)); padding-bottom: calc(10px * var(--s)); }
-.dk-stern .dk-deck::before { bottom: calc(11px * var(--s)); }
-.dk-quarter { position: absolute !important; left: 0; right: 0; bottom: 0; height: calc(10px * var(--s)); background: repeating-linear-gradient(90deg, var(--deckc) 0 calc(12px * var(--s)), var(--deck2) 0 calc(13px * var(--s))) top / 100% calc(2px * var(--s)) no-repeat, linear-gradient(#5e4026, #4a321e); border-left: calc(2px * var(--s)) solid #3a2614; z-index: 0; }
-.dk-quarter::after { content: ""; position: absolute; left: calc(8px * var(--s)); right: calc(8px * var(--s)); top: calc(4px * var(--s)); height: calc(3px * var(--s)); background: repeating-linear-gradient(90deg, #ffd27a 0 calc(4px * var(--s)), transparent 0 calc(7px * var(--s))); opacity: .7; }
-.dk-t-day .dk-quarter::after, .dk-t-day .dk-tier2::after { background: repeating-linear-gradient(90deg, #3a2614 0 calc(4px * var(--s)), transparent 0 calc(7px * var(--s))); }
-.dk-stern .dk-s1, .dk-stern .dk-y1 { display: none; }
-.dk-stern .dk-s2 { top: calc(40px * var(--s)); width: calc(36px * var(--s)); height: calc(18px * var(--s)); }
-.dk-stern .dk-y2 { top: calc(39px * var(--s)); width: calc(40px * var(--s)); }
-.dk-stern.dk-furl .dk-rig::after { top: calc(46px * var(--s)); }
-/* Climbers hold the ratlines: their height is a fraction of the shroud's length, their place along it the shroud's slope. */
-.dk-climb { position: absolute; z-index: 2; top: calc((14 + var(--ry) * (var(--rig) - 14 + var(--deck-h) - var(--rope-end, 0)) - 10) * 1px * var(--s)); }
-.dk-c0 { --ry: .78; left: calc(16.6% - 7.5px * var(--s)); } .dk-c1 { --ry: .2; left: calc(58.6% - 7.5px * var(--s)); }
-.dk-cap { min-width: calc(62px * var(--s)); }
-.dk-staff { position: absolute; left: calc(50% - 1px * var(--s)); top: calc(22px * var(--s)); bottom: 0; width: calc(1px * var(--s)); background: var(--mastc); }
-.dk-ensign { position: absolute; left: 50%; top: calc(22px * var(--s)); width: calc(18px * var(--s)); height: calc(11px * var(--s)); background: radial-gradient(circle at 45% 45%, #f3ecda 0 calc(2px * var(--s)), transparent calc(2px * var(--s))), #1d1820; border: calc(1px * var(--s)) solid #e0b84a; transform-origin: 0 50%; }
-.dk-cap .dk-deck { justify-content: center; gap: calc(3px * var(--s)); padding-bottom: calc(20px * var(--s)); }
-.dk-cap .dk-deck::before { bottom: calc(21px * var(--s)); }
-.dk-tier1 { position: absolute !important; left: 0; right: 0; bottom: 0; height: calc(10px * var(--s)); background: linear-gradient(#5e4026, #4a321e); border-left: calc(2px * var(--s)) solid #3a2614; }
-.dk-tier2 { position: absolute !important; left: calc(4px * var(--s)); right: 0; bottom: calc(10px * var(--s)); height: calc(10px * var(--s)); background: repeating-linear-gradient(90deg, var(--deckc) 0 calc(12px * var(--s)), var(--deck2) 0 calc(13px * var(--s))) top / 100% calc(2px * var(--s)) no-repeat, linear-gradient(#6b4a2b, #53371f); border-left: calc(2px * var(--s)) solid #3a2614; }
-.dk-tier2::after { content: ""; position: absolute; left: calc(5px * var(--s)); right: calc(5px * var(--s)); top: calc(4px * var(--s)); height: calc(3px * var(--s)); background: repeating-linear-gradient(90deg, #ffd27a 0 calc(3px * var(--s)), transparent 0 calc(6px * var(--s))); opacity: .75; }
-.dk-cap .dk-hold { clip-path: polygon(0 0, 100% 0, 88% 100%, 0 100%); background: linear-gradient(#00000055, transparent 30%), #33210f; }
-.dk-win { position: absolute; top: calc(4px * var(--s)); right: calc(10px * var(--s)); display: flex; gap: calc(2px * var(--s)); }
-.dk-win i { width: calc(4px * var(--s)); height: calc(6px * var(--s)); background: #ffd27a; box-shadow: 0 0 10px 2px #ffd27a33; border: calc(1px * var(--s)) solid #6b4a2b; }
-.dk-lantern { position: absolute !important; left: calc(7px * var(--s)); bottom: calc(20px * var(--s)); width: calc(3px * var(--s)); height: calc(5px * var(--s)); background: #ffd27a; box-shadow: 0 0 16px 6px #ffd27a33; z-index: 2; }
-/* The ship's bell on its post, which swings when someone new needs the captain. */
-.dk-bell { position: absolute !important; right: calc(3px * var(--s)); bottom: calc(20px * var(--s)); width: calc(5px * var(--s)); height: calc(12px * var(--s)); background: linear-gradient(#5e4026, #5e4026) 50% 100% / calc(1px * var(--s)) calc(8px * var(--s)) no-repeat, linear-gradient(#5e4026, #5e4026) 50% 0 / 100% calc(1px * var(--s)) no-repeat; z-index: 2; pointer-events: none; }
-.dk-bell::after { content: ""; position: absolute; left: 0; top: calc(1px * var(--s)); width: calc(5px * var(--s)); height: calc(5px * var(--s)); background: linear-gradient(90deg, #a8873a, #f0cf6a 45%, #a8873a); clip-path: polygon(30% 0, 70% 0, 100% 100%, 0 100%); transform-origin: 50% 0; }
-.dk-wheel { display: block; image-rendering: pixelated; width: calc(15px * var(--s)); height: calc(15px * var(--s)); margin-bottom: calc(4px * var(--s)); }
-.dk-col.is-down .dk-rig, .dk-col.is-down .dk-deck, .dk-col.is-down .dk-hold { filter: grayscale(0.8) brightness(0.75); }
-.dk-col.is-down::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, #aab3c214 0 calc(1px * var(--s)), transparent 0 calc(3px * var(--s))), #9aa4b51c; pointer-events: none; }
-.dk-fog { position: absolute; left: 50%; top: calc(20px * var(--s)); transform: translateX(-50%); font-size: 11px; color: oklch(83% 0.15 80); background: oklch(17% 0.03 250 / 0.85); padding: 0 6px; border-radius: 4px; white-space: nowrap; max-width: calc(100% - 4px); overflow: hidden; text-overflow: ellipsis; z-index: 4; pointer-events: none; }
-/* The jolly boat in tow astern, where mates with no crew rest; it floats on the sea behind the stern. */
-.dk-tow { position: absolute; right: 14px; bottom: calc((var(--sea) - 5) * 1px * var(--s)); width: calc(var(--tow) * 1px * var(--s)); display: flex; align-items: flex-end; z-index: 1; }
-.dk-towline { position: absolute; left: calc(-14px * var(--s)); bottom: calc(14px * var(--s)); width: calc(20px * var(--s)); height: calc(1px * var(--s)); background: #c9b48a; transform-origin: 0 0; rotate: 32deg; }
-.dk-boat { position: relative; margin-left: calc(4px * var(--s)); display: flex; align-items: flex-end; gap: calc(1px * var(--s)); padding: 0 calc(4px * var(--s)) calc(2px * var(--s)); }
-.dk-boat::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: calc(8px * var(--s)); background: linear-gradient(#a86e35 0 calc(1px * var(--s)), #8a5a2b 0 calc(3px * var(--s)), #6b4a2b 0); border-radius: 0 0 calc(10px * var(--s)) calc(10px * var(--s)) / 0 0 calc(7px * var(--s)) calc(7px * var(--s)); z-index: 2; pointer-events: none; }
-.dk-boat .dk-tok { margin-bottom: calc(6px * var(--s)); z-index: 3; }
+/* Ship: one canvas, the ship drawn at a whole number of device pixels per art pixel, with a button over
+   each character for focus, clicks and names. Nothing in the scene scrolls. */
+.dk-ship-scene { overflow: hidden; background: #0f1c2e; contain: strict; }
+/* The scaled canvas may overhang the scene by part of one art pixel; the overhang is clipped, never scrollable. */
+.dk-clip { position: absolute; inset: 0; overflow: clip; }
+.dk-cv { position: absolute; left: 0; top: 0; display: block; image-rendering: pixelated; }
+.dk-under { position: absolute; image-rendering: pixelated; }
+.dk-ov { position: absolute; inset: 0; }
+.dk-hit { position: absolute; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 3px; color: inherit; font: inherit; }
+.dk-hit:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+.dk-hit.is-dim { pointer-events: none; }
+.dk-badge { position: absolute; top: -9px; right: -9px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff6b5e; color: #1a0b09; font-size: 11px; font-weight: 800; line-height: 18px; text-align: center; box-shadow: 0 1px 0 #0007; pointer-events: none; }
+.dk-chip { position: absolute; left: 50%; bottom: calc(100% + 2px); transform: translateX(-50%); padding: 0 5px; border-radius: 7px; background: #10151fe6; color: #f3e3bf; font-size: 10.5px; font-weight: 750; line-height: 15px; white-space: nowrap; pointer-events: none; }
+.dk-tip { position: absolute; z-index: 8; max-width: 240px; padding: 4px 8px; border-radius: 6px; background: #10151ff0; color: #f3efe6; font-size: 11.5px; line-height: 1.25; pointer-events: none; box-shadow: 0 2px 8px #0008; }
+.dk-tip b { display: block; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-tip span { display: block; color: #b9c2d3; font-size: 10.5px; }
 
-/* The band is short: one sail per mast and a lower rig, so the whole ship still fits. */
-.dk-scene.is-compact { --rig: 58; --deck-h: 30; --keel: 5; --sea: 8; padding-top: calc(3px * var(--s)); }
-.is-compact .dk-flag { top: calc(1px * var(--s)); }
-.is-compact .dk-nest { top: calc(6px * var(--s)); height: calc(18px * var(--s)); }
-.is-compact .dk-s1, .is-compact .dk-y1 { display: none; }
-.is-compact .dk-s2 { top: calc(30px * var(--s)); height: calc(24px * var(--s)); }
-.is-compact .dk-y2 { top: calc(29px * var(--s)); }
-.is-compact .dk-col.dk-reef .dk-s2 { height: calc(15px * var(--s)); }
-.is-compact .dk-furl .dk-rig::after { top: calc(36px * var(--s)); }
-.is-compact .dk-stern .dk-s2 { top: calc(30px * var(--s)); height: calc(18px * var(--s)); }
-.is-compact .dk-stern .dk-y2 { top: calc(29px * var(--s)); }
-.is-compact .dk-stern.dk-furl .dk-rig::after { top: calc(34px * var(--s)); }
-.is-compact .dk-staff, .is-compact .dk-ensign { top: calc(8px * var(--s)); }
-.is-compact .dk-hold { height: calc(24px * var(--s)); }
-.is-compact .dk-fog { top: calc(12px * var(--s)); }
-
-/* A mast is raised from below deck when its mate gets crew, and struck when the crew are gone. The
-   column eases between no width and its own measured width (--cw), clipped only at its sides. */
-.is-measuring .dk-col { animation: none !important; }
-.dk-col.is-new { animation: dk-raise .7s ease-in-out var(--mast) backwards; }
-.dk-col.is-new .dk-rig { animation: dk-rise .7s steps(7) var(--mast) backwards; }
-.dk-col.is-leaving { animation: dk-strike .7s ease-in-out var(--mast) both; pointer-events: none; }
-.dk-col.is-leaving .dk-rig { animation: dk-lower .7s steps(7) var(--mast) both; }
-@keyframes dk-raise { from { min-width: 0; max-width: 0; clip-path: inset(-100vmax 0); } to { max-width: calc(var(--cw, 64) * 1px * var(--s)); clip-path: inset(-100vmax 0); } }
-@keyframes dk-strike { from { max-width: calc(var(--cw, 64) * 1px * var(--s)); clip-path: inset(-100vmax 0); } to { min-width: 0; max-width: 0; clip-path: inset(-100vmax 0); } }
-@keyframes dk-rise { from { transform: translateY(calc(var(--rig) * 1px * var(--s))); } }
-@keyframes dk-lower { to { transform: translateY(calc(var(--rig) * 1px * var(--s))); } }
+/* The pop-up a mate opens: who they are, their status and each crew member. */
+.dk-pop { position: absolute; z-index: 9; width: min(300px, calc(100% - 12px)); max-height: calc(100% - 12px); overflow: auto; padding: 10px 12px 10px; border-radius: 10px; border: 1px solid oklch(100% 0 0 / 0.16); background: #161d29f5; color: oklch(94% 0.01 258); box-shadow: 0 10px 30px #000a; font-size: 12.5px; }
+.dk-pop h3 { margin: 0 22px 4px 0; font-size: 14px; display: flex; gap: 8px; align-items: baseline; }
+.dk-pop h3 small { font-weight: 500; color: oklch(75% 0.02 258); font-size: 11.5px; }
+.dk-pop__x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: inherit; font-size: 17px; line-height: 1; cursor: pointer; }
+.dk-pop__x:hover, .dk-pop__x:focus-visible { background: oklch(100% 0 0 / 0.1); outline: none; box-shadow: 0 0 0 2px var(--accent-line); }
+.dk-pop__m { margin: 0 0 4px; color: oklch(80% 0.02 258); }
+.dk-pop__s { margin: 0 0 8px; }
+.dk-pop__s.is-down { color: #f2c14e; }
+.dk-pop__l { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; }
+.dk-pop__w { width: 100%; display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 5px 6px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dk-pop__w b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-pop__w span:last-child { color: oklch(76% 0.02 258); font-size: 11.5px; white-space: nowrap; }
+.dk-pop__w:hover, .dk-pop__w:focus-visible { background: oklch(100% 0 0 / 0.08); outline: none; }
+.dk-pop__w:focus-visible { box-shadow: 0 0 0 2px var(--accent-line); }
+.dk-pop__a { display: flex; justify-content: flex-end; gap: 6px; }
 
 /* What just changed plays once: boarding, cheering with a sparkle, a red ring for needing the captain, a slump. */
 .fx-board canvas, .fx-hop canvas { animation: dk-board .6s steps(3) var(--fx) both; }
@@ -1296,38 +1183,8 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 @keyframes dk-smoke { from { transform: translate(-50%, 0); opacity: 1; } to { transform: translate(-50%, -18px) scale(1.6); opacity: 0; } }
 @keyframes dk-ring { 0% { transform: rotate(-22deg); } 100% { transform: rotate(22deg); } }
 
-/* Motion runs only while the scene is live: shown, unfolded and not reduced. Every loop is slow and
-   stepped like the sprites: a smooth CSS loop repaints at the display rate, measured at about 10% CPU each.
-   The ship itself does not sway: moving the whole hull cost more than every other loop together. */
-.dk-scene.is-live .dk-full .dk-flag, .dk-scene.is-live .dk-flag.is-alarm { animation: dk-flap 1.6s steps(2) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-ensign { animation: dk-flap 2.2s steps(2) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-full .dk-sail { animation: dk-billow 3.2s steps(2) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-c0 { animation: dk-climb0 9s steps(5) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-c1 { animation: dk-climb1 9s steps(5) infinite; animation-delay: calc(var(--clock, 0) * -1ms - 4s); }
-.dk-scene.is-live .dk-gull { animation: dk-gull 38s steps(38) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-g2 { animation-duration: 52s; animation-delay: calc(var(--clock, 0) * -1ms - 20s); }
-.dk-scene.is-live .dk-cloud { animation: dk-drift 180s steps(90) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-k2 { animation-duration: 240s; animation-delay: calc(var(--clock, 0) * -1ms - 90s); }
-.dk-scene.is-live .dk-shoot { animation: dk-shoot 26s steps(52) infinite; animation-delay: calc(var(--clock, 0) * -1ms - 9s); }
-.dk-scene.is-live .dk-sea { animation: dk-sea 6s steps(6) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-wake.is-on { animation: dk-wake 0.9s steps(3) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live:not(.dk-t-day) .dk-lamp { animation: dk-lamp 3s steps(2) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-bub.s-blocked { animation: dk-bob 1.1s steps(2) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-wheel { animation: dk-wheel 9s steps(4) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-.dk-scene.is-live .dk-boat { animation: dk-float 3.4s steps(2) infinite; animation-delay: calc(var(--clock, 0) * -1ms); }
-@keyframes dk-flap { 50% { transform: scaleX(.8) skewY(6deg); } }
-@keyframes dk-billow { 50% { transform: translateX(-50%) scaleX(1.04) scaleY(.98); } }
-@keyframes dk-climb0 { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(calc(2.6px * var(--s)), calc(-9px * var(--s))); } }
-@keyframes dk-climb1 { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(calc(-2.6px * var(--s)), calc(-9px * var(--s))); } }
-@keyframes dk-gull { from { translate: -40vw 0; } to { translate: 60vw 0; } }
-@keyframes dk-drift { from { translate: -30vw 0; } to { translate: 90vw 0; } }
-@keyframes dk-shoot { 0%, 92% { opacity: 0; translate: 0 0; } 94% { opacity: 1; translate: 0 0; } 98% { opacity: 0; translate: 12vw 4vw; } 100% { opacity: 0; } }
-@keyframes dk-sea { to { background-position: calc(42px * var(--s)) 0, calc(-57px * var(--s)) calc(6px * var(--s)), 0 0; } }
-@keyframes dk-wake { to { background-position: calc(15px * var(--s)) 0; } }
-@keyframes dk-lamp { 50% { box-shadow: 0 0 10px 4px #ffd27a22; } }
+.dk-scene.is-live .dk-bub.s-blocked { animation: dk-bob 1.1s steps(2) infinite; }
 @keyframes dk-bob { 50% { transform: translateX(-10%) translateY(-3px); } }
-@keyframes dk-wheel { 0%, 100% { transform: rotate(0); } 40% { transform: rotate(18deg); } 70% { transform: rotate(-12deg); } }
-@keyframes dk-float { 50% { transform: translateY(calc(1px * var(--s))); } }
 
 /* Muster: a card per mate. */
 .dk-muster { padding: 12px; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); grid-auto-rows: max-content; align-content: start; background: #141b26; }
