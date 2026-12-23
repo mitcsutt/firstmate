@@ -6902,8 +6902,14 @@ BUSY_GEN=
       fi
       printf '{%s%s}\n' "$session_keys" "$hooks_json" >"$STATE_REAL/$ID.claude-settings.json"
     else
+      # A ship or scout worker also gets the captain's standing "never on my
+      # screen, never infra writes" rules as permissions.deny, which Claude
+      # Code enforces under every permission mode. Read-only commands (plain
+      # gh, git, kubectl get/describe/logs, pulumi preview/stack output) stay
+      # allowed, and a secondmate (the branch above) gets none of this.
+      worker_deny='"permissions":{"deny":["Bash(open:*)","Bash(osascript:*)","Bash(gh * --web*)","Bash(pulumi up:*)","Bash(pulumi destroy:*)","Bash(pulumi refresh:*)","Bash(kubectl apply:*)","Bash(kubectl delete:*)","Bash(kubectl edit:*)","Bash(kubectl patch:*)","Bash(kubectl -* apply*)","Bash(kubectl -* delete*)","Bash(kubectl -* edit*)","Bash(kubectl -* patch*)","Bash(devbox restart:*)","Bash(devbox build:*)"]},'
       mkdir -p "$WT/.claude"
-      printf '{%s}\n' "$hooks_json" >"$WT/.claude/settings.local.json"
+      printf '{%s%s}\n' "$worker_deny" "$hooks_json" >"$WT/.claude/settings.local.json"
       exclude_path '.claude/settings.local.json'
     fi
     ;;
