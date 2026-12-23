@@ -1455,7 +1455,7 @@ body > .sr-only { top: 0; left: 0; }
   #view-now .so[data-open="false"] .so__t { flex: 1 1 auto; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
   #view-now .so[data-open="false"] .urgent { flex: none; }
   #view-now .so__ago { display: inline; flex: none; font-size: 11.5px; font-weight: 650; }
-  #view-now .so[data-open="false"] .so__go { display: block; flex: none; max-width: 150px; height: 26px; line-height: 24px; padding: 0 9px; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+  #view-now .so[data-open="false"] .so__go { display: block; flex: none; height: 26px; line-height: 24px; padding: 0 9px; margin: 0; white-space: nowrap; }
   #view-now .so[data-open="false"] .so__more { height: 26px; width: 26px; }
   /* When the rows still do not all fit, the question stage and the rows tighten a step at a time. */
   #view-now #paneMove[data-fit] .pane__b { padding-top: 6px; }
@@ -1495,7 +1495,7 @@ body > .sr-only { top: 0; left: 0; }
 @container w-move (max-width: 480px) {
   #view-now .so .go__l { display: none; }
   #view-now .so .go__s { display: inline; }
-  #view-now .so[data-open="false"] .so__go { max-width: 96px; padding: 0 8px; }
+  #view-now .so[data-open="false"] .so__go { padding: 0 8px; }
 }
 
 /* ===== Widgets: at 1280 px and up the Now panes sit where the saved layout puts them (layout.js). ===== */
@@ -1539,7 +1539,7 @@ body > .sr-only { top: 0; left: 0; }
 .w-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .is-wdrag, .is-wdrag * { cursor: grabbing !important; user-select: none; }
 #view-now > .is-dragging { opacity: 0.55; }
-.w-drop { position: absolute; z-index: 6; pointer-events: none; border: 2px solid var(--accent); border-radius: var(--r-3); background: color-mix(in oklab, var(--accent) 14%, transparent); display: grid; place-items: center; }
+.w-drop { position: absolute; left: var(--wx); top: var(--wy); width: var(--ww); height: var(--wh); z-index: 6; pointer-events: none; border: 2px solid var(--accent); border-radius: var(--r-3); background: color-mix(in oklab, var(--accent) 14%, transparent); display: grid; place-items: center; }
 .w-drop span { padding: 4px 10px; border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 650; box-shadow: var(--shadow-1, 0 2px 8px #0003); }
 .w-drop[hidden] { display: none; }
 
@@ -1571,6 +1571,8 @@ body > .sr-only { top: 0; left: 0; }
 .dk-zoom { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; }
 .dk-space { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
 .dk-scene.is-zoomed { scrollbar-width: none; cursor: grab; }
+/* Zoomed past Fit, the wheel, a trackpad and touch pan the ship natively. */
+.dk-scene.dk-ship-scene.is-zoomed { overflow: auto; overscroll-behavior: contain; }
 .dk-scene.is-zoomed::-webkit-scrollbar { display: none; }
 .dk-scene.is-pan, .dk-scene.is-pan * { cursor: grabbing; }
 

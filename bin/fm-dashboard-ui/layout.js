@@ -15,7 +15,7 @@
   const V = 1;
   const WIDGETS = ['move', 'fleet', 'prs', 'crew'];
   const NAMES = { move: 'Your move', fleet: 'Fleet', prs: 'Pull requests', crew: 'Crew' };
-  const MIN = { move: { w: 360, h: 480 }, fleet: { w: 320, h: 160 }, prs: { w: 320, h: 200 }, crew: { w: 320, h: 200 } };
+  const MIN = { move: { w: 360, h: 480 }, fleet: { w: 480, h: 160 }, prs: { w: 320, h: 200 }, crew: { w: 320, h: 200 } };
   const MAX_DEPTH = 4;
   const GAP = 12;
   const DEFAULT = { d: 'row', k: [
@@ -436,7 +436,7 @@
       commit(t, `${NAMES[id]} grown ${dir}`);
     } else {
       const other = neighbour(layout().rects, id, dir);
-      if (!other) { say(`Nothing ${dir === 'up' ? 'above' : dir === 'down' ? 'below' : 'to the ' + dir} of ${NAMES[id]}`); return; }
+      if (!other) { say(`Nothing ${dir === 'up' ? 'above' : dir === 'down' ? 'below' : 'to the ' + dir + ' of'} ${NAMES[id]}`); return; }
       commit(swap(L.tree, id, other), `${NAMES[id]} swapped with ${NAMES[other]}`);
       sec(id).querySelector('.w-grip')?.focus({ preventScroll: true });
     }
@@ -597,7 +597,8 @@
     place();
     settle(WIDGETS);
     L.deps.toast('Layout reset', { label: 'Undo', fn: () => commit(was, 'Layout restored'), ms: 6000 });
-    $('#view-now').focus?.({ preventScroll: true });
+    // Reset hides itself, so focus goes to Your move's grip rather than falling to the page.
+    sec('move').querySelector('.w-grip')?.focus({ preventScroll: true });
   }
 
   function init(deps) {

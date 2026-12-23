@@ -2824,7 +2824,7 @@ function soCard(r) {
     go ? h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', disabled: SO.sending.has(r.id) || null, title: [goLabel, go.detail].filter(Boolean).join(': '), onclick: () => soAct(r, 'go', { note: '' }) },
       ...(soSendingAs(r, 'go') ? [spinner(), SENDING] : [h('span', { class: 'go__l' }, goLabel), h('span', { class: 'go__s' }, goShort(goLabel))])) : null,
     pickOne ? h('button', { type: 'button', class: 'btn btn--sm so__go so__pick', title: `Open the card to pick one of the ${n} designs`, onclick: () => { setSoOpen(r.id, true); renderSignoff(); } },
-      h('span', { class: 'go__l' }, 'Pick one…'), h('span', { class: 'go__s' }, 'Pick…')) : null,
+      h('span', { class: 'go__l' }, 'Pick one'), h('span', { class: 'go__s' }, 'Pick')) : null,
     open ? null : soMore(r)));
   if (!open && SO.menus.has('card:' + r.id)) el.append(soMenu(r));
   if (rv || r.urgent) {
