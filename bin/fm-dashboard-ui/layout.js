@@ -312,7 +312,7 @@
   const KEY = 'layout';
   const SECTIONS = { move: '#paneMove', fleet: '#flBand', prs: '#panePrs', crew: '#paneCrew' };
   const HEADS = { move: '#paneMove > .pane__h', fleet: '#flBand > .fl-band__bar', prs: '#panePrs > .pane__h', crew: '#paneCrew > .pane__h' };
-  const L = { tree: clone(DEFAULT), on: false, deps: null, gutters: [], drag: null, resizing: false, last: {}, ro: null };
+  const L = { tree: clone(DEFAULT), on: false, deps: null, gutters: [], drag: null, gesture: null, gutCancel: null, resizing: false, last: {}, ro: null };
   const $ = (q) => document.querySelector(q);
   const sec = (id) => $(SECTIONS[id]);
   const hiddenIds = () => WIDGETS.filter((id) => !sec(id) || sec(id).hidden);
@@ -388,15 +388,20 @@
     let raf = 0, latest = base;
     L.resizing = true;
     el.classList.add('is-on');
+    let cancelled = false;
     const move = (ev) => {
+      if (cancelled) return;
       latest = resize(base, g.path, g.i, (g.d === 'row' ? ev.clientX : ev.clientY) - start, g.span);
       if (!raf) raf = requestAnimationFrame(() => { raf = 0; L.tree = latest; place(); });
     };
+    // Esc puts the gap back where the drag started; the rest of the drag does nothing.
+    L.gutCancel = () => { cancelled = true; cancelAnimationFrame(raf); raf = 0; latest = base; L.tree = base; place(); say('Resize cancelled'); };
     const up = () => {
       el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
       cancelAnimationFrame(raf);
       el.classList.remove('is-on');
       L.resizing = false;
+      L.gutCancel = null;
       if (same(latest, base, 0.0005)) { L.tree = base; place(); return; }
       commit(latest);
       settle(WIDGETS);
@@ -440,21 +445,33 @@
   const CONTROLS = 'button:not(.w-grip), a, input, select, textarea, label, summary, [role="tab"], .pseg, .fl-seg, .seg';
   function headDown(id, e) {
     if (!L.on || e.button !== 0 || (e.target.closest(CONTROLS) && !e.target.closest('.w-grip'))) return;
-    const head = e.currentTarget;
     const sx = e.clientX, sy = e.clientY, pid = e.pointerId;
+    // The gesture listens on the window, so a release anywhere ends it; once Esc has cancelled it,
+    // later moves do nothing until that release.
+    let cancelled = false;
+    const stop = () => {
+      removeEventListener('pointermove', move, true); removeEventListener('pointerup', end, true); removeEventListener('pointercancel', end, true);
+      if (L.gesture === gesture) L.gesture = null;
+    };
     const move = (ev) => {
+      if (ev.pointerId !== pid) return;
+      if (!ev.buttons) { end(ev); return; }
+      if (cancelled) return;
       if (!L.drag) {
         if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 4) return;
-        head.setPointerCapture(pid);
         startDrag(id);
       }
       dragOver(ev.clientX, ev.clientY);
     };
     const end = (ev) => {
-      head.removeEventListener('pointermove', move); head.removeEventListener('pointerup', end); head.removeEventListener('pointercancel', end);
-      if (L.drag) finishDrag(ev.type === 'pointerup');
+      if (ev.pointerId !== pid) return;
+      stop();
+      if (L.drag) finishDrag(ev.type === 'pointerup' && !cancelled);
     };
-    head.addEventListener('pointermove', move); head.addEventListener('pointerup', end); head.addEventListener('pointercancel', end);
+    const gesture = { cancel() { cancelled = true; if (L.drag) finishDrag(false); } };
+    if (L.gesture) L.gesture.cancel();
+    L.gesture = gesture;
+    addEventListener('pointermove', move, true); addEventListener('pointerup', end, true); addEventListener('pointercancel', end, true);
   }
   function startDrag(id) {
     const ghost = document.createElement('div');
@@ -511,7 +528,10 @@
     setTimeout(() => removeEventListener('click', eat, true), 0);
   }
   function onKeyCapture(e) {
-    if (e.key === 'Escape' && L.drag) { e.preventDefault(); e.stopPropagation(); finishDrag(false); }
+    if (e.key !== 'Escape' || !(L.drag || L.resizing)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (L.gesture) L.gesture.cancel(); else if (L.drag) finishDrag(false);
+    if (L.gutCancel) L.gutCancel();
   }
 
   /* resize hooks: the sign-off fit and truncation follow each widget's own size */
@@ -562,7 +582,7 @@
       while (L.gutters.length) L.gutters.pop().remove();
       for (const id of WIDGETS) if (sec(id)) for (const p of ['--wx', '--wy', '--ww', '--wh']) sec(id).style.removeProperty(p);
       const reset = $('#layoutReset'); if (reset) reset.hidden = true;
-      if (L.drag) finishDrag(false);
+      if (L.gesture) L.gesture.cancel(); else if (L.drag) finishDrag(false);
       return;
     }
     place();

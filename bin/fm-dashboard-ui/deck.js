@@ -1726,26 +1726,30 @@
     }, { passive: false });
     scene.addEventListener('scroll', () => { if (opts.onView && st.z > 1) opts.onView(view()); }, { passive: true });
     // Dragging pans once zoomed; under 4 px it stays a click, so a press on someone still opens them.
+    // The pan listens on the window, so a release anywhere ends it.
     scene.addEventListener('pointerdown', (e) => {
       if (st.z === 1 || e.button !== 0 || e.pointerType === 'touch') return;
-      const x0 = e.clientX, y0 = e.clientY, l0 = scene.scrollLeft, t0 = scene.scrollTop;
+      const x0 = e.clientX, y0 = e.clientY, l0 = scene.scrollLeft, t0 = scene.scrollTop, pid = e.pointerId;
       let panning = false;
       const mv = (ev) => {
+        if (ev.pointerId !== pid) return;
+        if (!ev.buttons) { up(ev); return; }
         if (!panning) {
           if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
-          panning = true; scene.setPointerCapture(e.pointerId); scene.classList.add('is-pan'); tip.hidden = true;
+          panning = true; scene.classList.add('is-pan'); tip.hidden = true;
         }
         scene.scrollLeft = l0 - (ev.clientX - x0); scene.scrollTop = t0 - (ev.clientY - y0);
       };
-      const up = () => {
-        scene.removeEventListener('pointermove', mv); scene.removeEventListener('pointerup', up); scene.removeEventListener('pointercancel', up);
+      const up = (ev) => {
+        if (ev.pointerId !== pid) return;
+        removeEventListener('pointermove', mv, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true);
         if (!panning) return;
         scene.classList.remove('is-pan');
         const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
         scene.addEventListener('click', eat, true);
         setTimeout(() => scene.removeEventListener('click', eat, true), 0);
       };
-      scene.addEventListener('pointermove', mv); scene.addEventListener('pointerup', up); scene.addEventListener('pointercancel', up);
+      addEventListener('pointermove', mv, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
     });
     // A new room size picks the scale afresh; when only what covers the scene changed (the full view's
     // key opening or closing), the ship eases to its new place.
