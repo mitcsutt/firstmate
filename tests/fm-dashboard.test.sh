@@ -6,7 +6,9 @@
 # ask back, start requests and nudges, plain backlog fields, the done feed,
 # opening files the page shows, serving sign-off images and pages from data/
 # folders, the captain surface switch, the PR block and its pane, the crew
-# pane, the header counters, the one-screen Now layout, and the desktop nudge
+# pane, the header counters, the one-screen Now layout and its movable widgets,
+# the overlap sweep and short progress-line links, the ship's zoom, saved
+# layouts, and the desktop nudge
 # for a sign-off a day old.
 set -u
 
@@ -1617,6 +1619,9 @@ test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
 # labels and header counters are cut off.
 SIGNOFFS_IN_VIEW="((b, so) => so.filter((a) => { const r = a.getBoundingClientRect(); return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5; }).length + '/' + so.length)(document.querySelector('#moveBody').getBoundingClientRect(), [...document.querySelectorAll('#grp-signoff article.so')])"
+# The default widget layout: Your move takes the left column top to bottom, the fleet the top of the right,
+# and the PR and crew panes share the rest of the right side by side.
+DEFAULT_LAYOUT="((r) => { const m = r('#paneMove'), f = r('#flBand'), p = r('#panePrs'), c = r('#paneCrew'), near = (a, b) => Math.abs(a - b) < 1.5; return [near(m.top, f.top) && near(m.bottom, c.bottom) && m.right < f.left ? 'move-left-full' : 'move?', near(f.left, p.left) && near(f.right, c.right) && f.bottom < p.top ? 'fleet-top-right' : 'fleet?', near(p.top, c.top) && p.right < c.left && near(p.bottom, c.bottom) ? 'prs-crew-below' : 'prs?'].join(); })((q) => document.querySelector(q).getBoundingClientRect())"
 LABELS_CLIPPED="[[...document.querySelectorAll('#prStages .stg em')].filter((e) => e.scrollWidth > e.clientWidth).length, [...document.querySelectorAll('#ctrs .ctr')].filter((b) => b.offsetParent && b.getBoundingClientRect().right > document.querySelector('#ctrs').getBoundingClientRect().right + 0.5).length].join('|')"
 
 test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
@@ -1637,8 +1642,8 @@ test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
   chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
-  out=$(page_js "return [innerWidth, document.documentElement.scrollHeight <= innerHeight, $SIGNOFFS_IN_VIEW, new Set(['#paneMove', '#panePrs', '#paneCrew'].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().top))).size].join('|')")
-  assert_contains "$out" "1440|true|3/3|1" "at 1440x900 the Now view fits the screen with every sign-off in view and the three panes side by side"
+  out=$(page_js "return [innerWidth, document.documentElement.scrollHeight <= innerHeight, $SIGNOFFS_IN_VIEW, $DEFAULT_LAYOUT].join('|')")
+  assert_contains "$out" "1440|true|3/3|move-left-full,fleet-top-right,prs-crew-below" "at 1440x900 the Now view fits the screen with every sign-off in view, Your move down the left, the fleet top right and the PR and crew panes side by side under it"
   page_js "document.querySelector('#Q3 .so__more').click(); return 1" >/dev/null
   out=$(page_js "return [...document.querySelectorAll('#Q3 .so__menu button')].map((b) => b.firstChild.textContent).join(',')")
   assert_contains "$out" "Add a note,Open the full card" "a sign-off row keeps its other choices behind its menu"
@@ -1736,20 +1741,269 @@ test_page_a_question_keeps_its_context_beside_nine_sign_offs() {
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-bridge-ctx-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
-  ctx="((c) => { const b = c && c.nextElementSibling && c.nextElementSibling.querySelector('button'); return [!!c && c.getBoundingClientRect().height > 0, !!b && !!b.offsetParent && b.textContent].join('|'); })(document.querySelector('#stage .ctx'))"
+  ctx="((c) => { const b = c && c.nextElementSibling && c.nextElementSibling.querySelector('button'); return [!!c && c.getBoundingClientRect().height > 0, c && c.scrollHeight <= c.clientHeight + 1 ? 'whole' : !!b && !!b.offsetParent && b.textContent].join('|'); })(document.querySelector('#stage .ctx'))"
   for size in "1440 900" "1280 800"; do
     # shellcheck disable=SC2086
     chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
     chrome-devtools-axi open "$url" >/dev/null 2>&1
     sleep 1.5
     out=$(page_js "return $SIGNOFFS_IN_VIEW + '|' + $ctx")
-    assert_contains "$out" "9/9|true|Read the rest" "at ${size/ /x} the question keeps a line of its context and a control to read the rest, beside all nine sign-offs"
+    case $out in
+      *'9/9|true|whole'*|*'9/9|true|Read the rest'*) ;;
+      *) fail "at ${size/ /x} the question keeps its whole context, or a line of it and a control to read the rest, beside all nine sign-offs (got: $out)" ;;
+    esac
   done
+  page_js "FmLayout.apply({ d: 'row', k: [{ f: 0.5, n: { d: 'col', k: [{ f: 0.62, n: 'move' }, { f: 0.38, n: 'crew' }] } }, { f: 0.5, n: { d: 'col', k: [{ f: 0.4, n: 'fleet' }, { f: 0.6, n: 'prs' }] } }] }); return 1" >/dev/null
+  sleep 0.5
+  out=$(page_js "return document.querySelector('#paneMove').dataset.fit + '|' + $ctx")
+  assert_contains "$out" "3|true|Read the rest" "in a short Your move the question keeps one line of its context and a control to read the rest"
   page_js "document.querySelector('#stage .ctx + .ctx__more button').click(); return 1" >/dev/null
   out=$(page_js "const c = document.querySelector('#stage .ctx'); return [c.classList.contains('ctx--full'), c.getBoundingClientRect().height > 40, c.nextElementSibling.querySelector('button').textContent].join('|')")
   assert_contains "$out" "true|true|Show less" "the control opens the whole context"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "a question keeps its context beside nine sign-offs"
+}
+
+noisy_home() {  # <name>; a busy fleet: rows that need a look with long reasons, progress lines with PR links, long titles, sign-offs and two held ones
+  local home now
+  home=$(prs_home "$1")
+  now=$(date +%s)
+  jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '{generated:$gen,valid:true,workers:([
+      {id:"fm-landing",kind:"ship",project:"acme/web",title:"Self-audit fix #1: A released held-task answer reaches the owning second mate",state:"blocked",
+       detail:"local-only done head could not be recorded or differs from the branch tip; Firstmate is untangling the branch before it lands",since:($now-3600),last_event_at:($now-500)},
+      {id:"fm-reap",kind:"ship",project:"acme/web",title:"Self-audit fix #8: Reap leaked browser bridges between teardowns",state:"working",detail:"suites running",since:($now-7200),last_event_at:($now-2820),active_at:($now-2820)},
+      {id:"fm-pr",kind:"ship",project:"acme/web",title:"Contact export: stream large CSVs",state:"working",detail:"[pr=https://github.com/acme/web/pull/5412] PR open, waiting on review",
+       since:($now-3600),last_event_at:($now-60),active_at:($now-60),pr:"https://github.com/acme/web/pull/5412"},
+      {id:"fm-k8s",kind:"ship",project:"acme/k8s",title:"k8s: stop demo pods reaching the host role",state:"working",detail:"draft PR https://github.com/acme/k8s/pull/2417 is up; javascript:alert(1) stays text",
+       since:($now-3600),last_event_at:($now-60),active_at:($now-60)},
+      {id:"fm-report",kind:"scout",project:"acme/web",title:"Audit setup docs",state:"working",detail:"wrote it [report=data/fm-report/report.md]",since:($now-3600),last_event_at:($now-60),active_at:($now-60)},
+      {id:"fm-long",kind:"ship",project:"acme/k8s",title:"ACME-21589: Gate A, preview the sample web apps on every pull request in the garden repository and its sibling repositories",
+       state:"working",detail:"Checking: tests 4 of 6",since:($now-3600),last_event_at:($now-60),active_at:($now-60)}]
+      + [range(1; 9) | {id:("fm-row-"+tostring),kind:"ship",project:"acme/web",title:("Background chore number "+tostring+" for the web app"),state:"working",detail:"Reading the code",
+       since:($now-3600),last_event_at:($now-60),active_at:($now-60)}])}' > "$home/state/home-summary.json"
+  ask "$home" add --kind question --title "Merge acme/k8s 2231 (bigger cache for runners)?" --option "Merge it" --option "Needs changes" >/dev/null || fail "add question"
+  ask "$home" add --kind question --title "Which rounding rule for cart totals?" --option "Half up" --option "Bankers" >/dev/null || fail "add question 2"
+  ask "$home" add --kind signoff --subject plan --title "Firstmate: deliver answers as notes to the worker that asked" --item "Answer notes change" >/dev/null || fail "add sign-off"
+  ask "$home" add --kind signoff --subject plan --title "CI move: steps 2-4 plan" --item "CI plan" >/dev/null || fail "add sign-off 2"
+  ask "$home" add --kind signoff --subject plan --title "ACME-21589: Gate A, preview the sample web apps on every pull request" --item "Gate A plan" >/dev/null || fail "add sign-off 3"
+  ask "$home" add --kind signoff --subject plan --title "Held plan one" --item "Held one" >/dev/null || fail "add held sign-off"
+  ask "$home" add --kind signoff --subject plan --title "Held plan two" --item "Held two" >/dev/null || fail "add held sign-off 2"
+  hold_ask "$home" Q6
+  hold_ask "$home" Q7
+  age_ask "$home" Q3 90000
+  printf '%s\n' "$home"
+}
+
+hold_ask() {  # <home> <id>; parks a sign-off as signed off and held
+  jq '.status = "sleeping"' "$1/state/asks/$2.json" > "$1/state/asks/$2.next" && mv "$1/state/asks/$2.next" "$1/state/asks/$2.json"
+}
+
+# Overlap sweep: with every element of Now hit-testable, scrolls the crew and PR panes 0-300 px in 4 px
+# steps and counts sticky headers drawn over by rows, row labels drawn over by something else, labels
+# in one row that meet, an On hold line that meets or sits under a sign-off, answer buttons that meet,
+# and widgets that meet. Prints the count, then the first few cases.
+OVERLAPS=$(cat <<'JSEOF'
+(() => {
+  const sheet = document.styleSheets[0];
+  const at = sheet.insertRule('#view-now * { pointer-events: auto !important; }', sheet.cssRules.length);
+  const bad = [];
+  const inside = (r, x, y) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  const cross = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+  const LABELS = '.wk__t, .wk__r, .wk__st, .pr__t, .pr__m, .pr__r, .hm__l, .hm__r, .prg';
+  const check = (body, where) => {
+    const br = body.getBoundingClientRect();
+    const heads = [...body.querySelectorAll('.hm, .prg')].filter((e) => e.offsetParent);
+    const hr = heads.map((e) => e.getBoundingClientRect());
+    heads.forEach((head, i) => {
+      const r = hr[i];
+      if (r.bottom <= br.top || r.top >= br.bottom || r.height < 4) return;
+      for (const fx of [0.08, 0.3, 0.5, 0.7, 0.92]) for (const fy of [0.3, 0.7]) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy;
+        if (y <= br.top || y >= br.bottom) continue;
+        const el = document.elementFromPoint(x, y);
+        if (!el || head.contains(el) || heads.some((o, j) => j !== i && o.contains(el))) continue;
+        bad.push(where + ': header ' + head.textContent.slice(0, 20) + ' under ' + (el.textContent || el.className).slice(0, 20));
+      }
+    });
+    for (const lab of body.querySelectorAll(LABELS)) {
+      if (!lab.offsetParent || lab.matches('.hm *, .prg')) continue;
+      const r = lab.getBoundingClientRect();
+      const x = r.left + Math.min(r.width / 2, 24), y = r.top + r.height / 2;
+      if (r.width < 2 || y <= br.top + 1 || y >= br.bottom - 1 || hr.some((h) => inside(h, x, y))) continue;
+      const el = document.elementFromPoint(x, y);
+      if (el && !lab.contains(el) && !el.contains(lab) && !el.closest('.wk, .pr')?.contains(lab)) bad.push(where + ': label ' + lab.textContent.slice(0, 20) + ' under ' + el.className);
+    }
+    for (const row of body.querySelectorAll('.wk, .pr')) {
+      const kids = [...row.children].filter((k) => k.matches(LABELS) && k.offsetParent).map((k) => [k, k.getBoundingClientRect()]);
+      for (let i = 0; i < kids.length; i++) for (let j = i + 1; j < kids.length; j++) if (cross(kids[i][1], kids[j][1])) bad.push(where + ': ' + kids[i][0].className + ' meets ' + kids[j][0].className);
+    }
+  };
+  for (const id of ['#crewBody', '#prBody']) {
+    const body = document.querySelector(id);
+    const top = Math.min(300, body.scrollHeight - body.clientHeight);
+    for (let s = 0; s <= top; s += 4) { body.scrollTop = s; check(body, id + '@' + s); }
+    body.scrollTop = 0;
+  }
+  const hold = document.querySelector('#paneMove .onhold > summary');
+  if (hold && hold.offsetParent) {
+    const r = hold.getBoundingClientRect(), mb = document.querySelector('#moveBody').getBoundingClientRect();
+    for (const so of document.querySelectorAll('#grp-signoff article.so')) if (cross(r, so.getBoundingClientRect())) bad.push('On hold line meets ' + so.id);
+    const el = r.bottom <= mb.bottom && r.top >= mb.top ? document.elementFromPoint(r.left + 30, r.top + r.height / 2) : hold;
+    if (!hold.contains(el)) bad.push('On hold line under ' + (el && el.className));
+  }
+  for (const row of document.querySelectorAll('#paneMove .q .actions, #paneMove .so__head')) {
+    const kids = [...row.children].filter((k) => k.offsetParent && !k.matches('.grow')).map((k) => [k, k.getBoundingClientRect()]);
+    for (let i = 0; i < kids.length; i++) for (let j = i + 1; j < kids.length; j++) if (cross(kids[i][1], kids[j][1])) bad.push('move: ' + kids[i][0].textContent.slice(0, 12) + ' meets ' + kids[j][0].textContent.slice(0, 12));
+  }
+  const panes = ['#paneMove', '#flBand', '#panePrs', '#paneCrew'].map((q) => [q, document.querySelector(q)]).filter(([, e]) => e && !e.hidden).map(([q, e]) => [q, e.getBoundingClientRect()]);
+  for (let i = 0; i < panes.length; i++) for (let j = i + 1; j < panes.length; j++) if (cross(panes[i][1], panes[j][1])) bad.push(panes[i][0] + ' meets ' + panes[j][0]);
+  sheet.deleteRule(at);
+  return bad.length + (bad.length ? ': ' + [...new Set(bad)].slice(0, 4).join(' ; ') : '');
+})()
+JSEOF
+)
+
+test_page_rows_never_overlap_and_progress_lines_show_short_links() {
+  local home url out size n
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(noisy_home noisy)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-noisy-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  n=0
+  for size in "1440 900" "1280 800"; do
+    n=$((n + 1))
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "${url}?fresh=$n" >/dev/null 2>&1
+    sleep 1.5
+    out=$(page_js "return [document.querySelectorAll('#crewBody .wk').length, $SIGNOFFS_IN_VIEW, !!document.querySelector('#paneMove .onhold'), document.documentElement.scrollHeight <= innerHeight].join('|')")
+    assert_contains "$out" "14|3/3|true|true" "at ${size/ /x} the busy fleet shows every crew row and every sign-off on the first screen, with the held ones grouped"
+    assert_equals "0" "$(page_js "return $OVERLAPS" | sed -n 's/^result: "\\"\(.*\)\\""$/\1/p')" "at ${size/ /x} no header, row label, On hold line, answer button or widget is drawn over another"
+  done
+  out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); const t = [...document.querySelectorAll('#crewBody .wk__line')].map((e) => e.textContent).join(' '); return [t.includes('http://') || t.includes('https://'), t.includes('[pr='), r('fm-pr').querySelectorAll('.wk__line a').length, r('fm-pr').querySelector('.wk__st > .ref').textContent, r('fm-k8s').querySelector('.wk__line a').textContent, r('fm-k8s').querySelector('.wk__line a').href, document.querySelectorAll('a[href^=javascript]').length, r('fm-k8s').querySelector('.wk__line').textContent.includes('javascript:alert(1)'), r('fm-report').querySelector('.wk__line .inline-file').title].join('|')")
+  assert_contains "$out" "false|false|0|acme/web#5412|acme/k8s#2417|https://github.com/acme/k8s/pull/2417|0|true|data/fm-report/report.md" "progress lines show no raw URL or PR marker: a link becomes a short chip, the row's own PR is not chipped twice, a report becomes a file chip, and a script URL stays plain text"
+  out=$(page_js "const c = document.querySelector('#crewBody [data-w=fm-long] .wk__t .cut'); const rest = c.querySelector('.cut__rest'); const full = c.title; const vis = c.textContent.slice(0, c.textContent.length - (rest ? rest.textContent.length : 0)); return [!!c.dataset.cut, full.startsWith('ACME-21589: Gate A'), full.slice(0, vis.length) === vis, ' ,;:'.includes(full.charAt(vis.length)), vis + (rest ? rest.textContent : '') === full].join('|')")
+  assert_contains "$out" "true|true|true|true|true" "a long title is cut at a whole word, keeps the rest for screen readers and shows the whole title on hover"
+  out=$(page_js "const w = document.querySelector('#crewBody [data-w=fm-landing]'); return [w.classList.contains('look-stuck'), w.querySelector('.wk__why').textContent.startsWith('local-only done head')].join('|')")
+  assert_contains "$out" "true|true" "a row that needs a look says why on its second line"
+  for size in 0.6 0.5; do
+    page_js "FmLayout.apply({ d: 'row', k: [{ f: 0.5, n: { d: 'col', k: [{ f: $size, n: 'move' }, { f: $(awk "BEGIN { print 1 - $size }"), n: 'crew' }] } }, { f: 0.5, n: { d: 'col', k: [{ f: 0.4, n: 'fleet' }, { f: 0.6, n: 'prs' }] } }] }); return 1" >/dev/null
+    sleep 0.5
+    out=$(page_js "return (document.querySelector('#paneMove').dataset.fit || 0) + '|' + ($OVERLAPS)" | sed -n 's/^result: "\\"\(.*\)\\""$/\1/p')
+    case $out in [0-3]'|0') ;; *) fail "a squeezed Your move keeps its On hold line clear of the sign-offs (got: $out)" ;; esac
+  done
+  assert_equals '3|0' "$out" "at the tightest fit the On hold line and the rows still keep clear of each other"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "rows never overlap at either size, and progress lines show short links instead of raw URLs"
+}
+
+test_page_widgets_move_resize_reset_and_stack_below_1280() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(noisy_home widgets)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-widgets-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  page_js "localStorage.setItem('fm-dash-layout', JSON.stringify({ v: 99, tree: 'from a newer page' })); return 1" >/dev/null
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return FmLayout.state.isDefault + '|' + (localStorage.getItem('fm-dash-layout') === JSON.stringify({ v: 99, tree: 'from a newer page' }))")" 'true|true' "a layout saved by a newer page shows the default and is left as it was"
+  page_js "localStorage.removeItem('fm-dash-layout'); return 1" >/dev/null
+  out=$(page_js "return [FmLayout.state.on, FmLayout.state.isDefault, document.querySelector('#layoutReset').hidden, document.querySelectorAll('.w-gut').length, getComputedStyle(document.querySelector('#flFold')).display, [...document.querySelectorAll('.w-gut')].map((g) => g.getAttribute('aria-label')).join(',')].join('|')")
+  assert_contains "$out" "true|true|true|3|none|Resize Your move and Fleet and Pull requests and Crew,Resize Fleet and Pull requests and Crew,Resize Pull requests and Crew" "at 1440 the panes are widgets in the default layout, with a labelled gap between each pair, no fold on the fleet and no Reset until something moves"
+  out=$(page_js "const g = document.querySelector('#paneCrew .w-grip'); g.focus(); g.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); return [document.querySelector('#paneCrew').getBoundingClientRect().left < document.querySelector('#panePrs').getBoundingClientRect().left, document.activeElement === g, document.querySelector('#layoutReset').hidden].join('|')")
+  assert_contains "$out" "true|true|false" "the Move Crew button swaps Crew with its left neighbour by keyboard, keeps focus, and Reset appears"
+  sleep 0.2
+  assert_contains "$(page_js "return document.querySelector('#sr').textContent")" "Crew swapped with Pull requests" "the swap is announced"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return document.querySelector('#paneCrew').getBoundingClientRect().left < document.querySelector('#panePrs').getBoundingClientRect().left")" "true" "the swap survives a reload"
+  chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
+  sleep 0.5
+  assert_contains "$(page_js "return !document.querySelector('#layoutReset').hidden + '|' + $LABELS_CLIPPED")" "true|0|0" "at 1280 with Reset layout in the header, no PR stage label or header counter is cut off"
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  sleep 0.5
+  out=$(page_js "const g = document.querySelector('.w-gut[data-d=row]'); const r = g.getBoundingClientRect(); const y = r.top + 200; const P = (t, x) => g.dispatchEvent(new PointerEvent(t, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1, pointerType: 'mouse' })); let writes = 0; const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === 'fm-dash-layout') writes++; return set.call(this, k, v); }; P('pointerdown', r.left + 4); for (let i = 1; i <= 20; i++) P('pointermove', r.left + 4 - i * 30); P('pointerup', r.left - 600); Storage.prototype.setItem = set; return [Math.round(document.querySelector('#paneMove').getBoundingClientRect().width), writes].join('|')")
+  assert_contains "$out" "360|1" "dragging the gap past Your move's minimum stops at 360 px and saves once, at the end"
+  page_js "FmLayout.apply({ d: 'row', k: [{ f: 0.5, n: { d: 'col', k: [{ f: 0.75, n: 'move' }, { f: 0.25, n: 'crew' }] } }, { f: 0.5, n: { d: 'col', k: [{ f: 0.4, n: 'fleet' }, { f: 0.6, n: 'prs' }] } }] }); return 1" >/dev/null
+  sleep 0.5
+  out=$(page_js "const before = document.querySelector('#paneMove').dataset.fit || '0'; const g = [...document.querySelectorAll('.w-gut[data-d=col]')].find((e) => e.getAttribute('aria-controls').includes('paneMove')); const r = g.getBoundingClientRect(); const x = r.left + 100; const P = (t, y) => g.dispatchEvent(new PointerEvent(t, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1, pointerType: 'mouse' })); P('pointerdown', r.top + 4); P('pointermove', r.top - 100); P('pointermove', r.top - 200); P('pointerup', r.top - 200); return new Promise((res) => setTimeout(() => res(before + '>' + (document.querySelector('#paneMove').dataset.fit || '0') + '|' + innerWidth), 400))")
+  case $out in *'0>'[123]'|1440'*|*'1>'[23]'|1440'*|*'2>3|1440'*) ;; *) fail "a gap drag that makes Your move shorter tightens its rows with no window resize (got: $out)" ;; esac
+  out=$(page_js "const h = document.querySelector('#paneCrew .pane__t'); const r = h.getBoundingClientRect(); const m = document.querySelector('#paneMove').getBoundingClientRect(); const P = (t, x, y) => h.dispatchEvent(new PointerEvent(t, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1, pointerType: 'mouse' })); const before = localStorage.getItem('fm-dash-layout'); P('pointerdown', r.left + 5, r.top + 5); P('pointermove', r.left + 12, r.top + 8); P('pointermove', m.left + m.width / 2, m.top + m.height / 2); const label = document.querySelector('.w-drop').textContent; const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }); document.activeElement.dispatchEvent(esc); P('pointerup', m.left + m.width / 2, m.top + m.height / 2); return [label, localStorage.getItem('fm-dash-layout') === before, !document.querySelector('.w-drop:not([hidden])'), document.documentElement.classList.contains('is-wdrag'), FmFleet.state.modal].join('|')")
+  assert_contains "$out" "Swap with Your move|true|true|false|false" "dragging a header shows a labelled drop target, and Esc cancels the move without closing anything else"
+  out=$(page_js "const h = document.querySelector('#paneCrew .pane__t'); const r = h.getBoundingClientRect(); const m = document.querySelector('#paneMove').getBoundingClientRect(); const P = (t, x, y) => h.dispatchEvent(new PointerEvent(t, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons: 1, pointerType: 'mouse' })); P('pointerdown', r.left + 5, r.top + 5); P('pointermove', r.left + 12, r.top + 8); P('pointermove', m.left + 8, m.top + m.height / 2); const label = document.querySelector('.w-drop').textContent; P('pointerup', m.left + 8, m.top + m.height / 2); const s = FmLayout.state.rects; return [label, Math.round(s.crew.x) < Math.round(s.move.x), Math.round(s.crew.w) >= 320, Math.round(s.move.w) >= 360].join('|')")
+  assert_contains "$out" "Put Crew left of Your move|true|true|true" "dropping on an edge puts the widget beside the target, each at least its minimum size"
+  out=$(page_js "document.querySelector('#panePrs').hidden = true; return new Promise((res) => setTimeout(() => { const s = FmLayout.state.rects; res([!s.prs, Math.round(s.fleet.h + 12 + (s.prs ? s.prs.h : 0)) > 0, document.querySelector('#flBand').getBoundingClientRect().bottom > 700].join('|')); document.querySelector('#panePrs').hidden = false; }, 200))")
+  assert_contains "$out" "true|true|true" "a hidden widget gives its room to its neighbour"
+  sleep 0.3
+  page_js "localStorage.setItem('fm-dash-fleet-zoom', JSON.stringify({ v: 1, z: 2, cx: 0.5, cy: 0.5 })); document.querySelector('#layoutReset').click(); return 1" >/dev/null
+  sleep 0.4
+  out=$(page_js "return [FmLayout.state.isDefault, localStorage.getItem('fm-dash-layout'), localStorage.getItem('fm-dash-fleet-zoom'), document.querySelector('#layoutReset').hidden, [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join()].join('|')")
+  assert_contains "$out" "true|||true|Layout resetUndo" "Reset layout puts every widget back, clears the saved layout and zoom, hides itself and offers Undo"
+  page_js "document.querySelector('#paneCrew .w-grip').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); return 1" >/dev/null
+  chrome-devtools-axi resize 1200 900 >/dev/null 2>&1
+  sleep 0.6
+  out=$(page_js "return [FmLayout.state.on, document.querySelectorAll('.w-gut').length, document.querySelector('#panePrs').getBoundingClientRect().top > document.querySelector('#nowMain').getBoundingClientRect().bottom, !!localStorage.getItem('fm-dash-layout'), getComputedStyle(document.querySelector('#paneCrew')).position].join('|')")
+  assert_contains "$out" "false|0|true|true|static" "below 1280 the stacked layout returns unchanged and the saved layout is kept"
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  sleep 0.6
+  assert_contains "$(page_js "return document.querySelector('#paneCrew').getBoundingClientRect().left < document.querySelector('#panePrs').getBoundingClientRect().left")" "true" "back at 1440 the saved layout returns"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "widgets move by drag and keyboard, resize within their minimums, reset, and stack below 1280"
+}
+
+test_page_ship_zooms_in_whole_steps_without_moving_the_page() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(noisy_home zoom)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-zoom-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 2
+  out=$(page_js "const s = document.querySelector('#flDeckBand .dk-scene'); const ev = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true, clientX: 900, clientY: 200 }); s.dispatchEvent(ev); const z = document.querySelector('#flBandZoom'); return [ev.defaultPrevented, z.hidden, z.querySelector('[data-bz=\"-1\"]').disabled, z.querySelector('[data-bz=\"1\"]').disabled].join('|')")
+  assert_contains "$out" "false|false|true|false" "at Fit a plain scroll over the ship is left to the page, and only zoom in is offered"
+  out=$(page_js "const rect = (q) => { const b = document.querySelector(q).getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round).join(','); }; const qs = ['#paneMove', '#panePrs', '#paneCrew', '#flBand']; const before = qs.map(rect).join(' '); const k = FmFleet.geometry().k; document.querySelector('#flBandZoom [data-bz=\"1\"]').click(); return [document.querySelector('#flDeckBand .dk-zoom').style.transform, FmFleet.zoom().z, FmFleet.geometry().k === k, qs.map(rect).join(' ') === before].join('|')")
+  assert_contains "$out" "scale(2)|2|true|true" "zoom in doubles the ship in a whole step, over the same fitted scale, and moves nothing else on the page"
+  out=$(page_js "const s = document.querySelector('#flDeckBand .dk-scene'); const r = s.getBoundingClientRect(); const px = 200, py = 80; const z0 = FmFleet.zoom().z; const a = [(s.scrollLeft + px) / z0, (s.scrollTop + py) / z0]; const ev = new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true, clientX: r.left + px, clientY: r.top + py }); s.dispatchEvent(ev); const z1 = FmFleet.zoom().z; const b = [(s.scrollLeft + px) / z1, (s.scrollTop + py) / z1]; return [ev.defaultPrevented, z1, Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])) * z1 * devicePixelRatio <= 1].join('|')")
+  assert_contains "$out" "true|3|true" "Ctrl with the wheel zooms about the pointer, keeping the spot under it within a device pixel"
+  sleep 0.5
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 2
+  assert_contains "$(page_js "return FmFleet.zoom().z + '|' + document.querySelector('#flDeckBand .dk-zoom').style.transform")" "3|scale(3)" "the zoom survives a reload"
+  out=$(page_js "document.querySelector('#flBandZoom [data-bz=\"0\"]').click(); return new Promise((res) => setTimeout(() => res([FmFleet.zoom().z, document.querySelector('#flDeckBand .dk-zoom').style.transform || 'none', localStorage.getItem('fm-dash-fleet-zoom')].join('|')), 500))")
+  assert_contains "$out" "1|none|" "Fit puts the ship back to its fitted frame and forgets the zoom"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the ship zooms in whole steps about the pointer, keeps the rest of the page still, and remembers its zoom"
+}
+
+test_saved_layouts_load_safely() {
+  local out
+  out=$(node -e '
+    const L = require(process.argv[1]);
+    const show = (raw) => { const r = L.load(raw); return (r.saved ? "saved:" : "default:") + L.leaves(r.tree).sort().join(","); };
+    const tree = (n) => ({ v: 1, tree: n });
+    const deep = { d: "row", k: [{ f: 1, n: { d: "col", k: [{ f: 1, n: { d: "row", k: [{ f: 1, n: { d: "col", k: [{ f: 1, n: { d: "row", k: [{ f: 1, n: "move" }, { f: 1, n: "crew" }] } }, { f: 1, n: "prs" }] } }, { f: 1, n: "fleet" }] } }] } }] };
+    console.log([
+      show(null), show("x"), show({ v: 99, tree: L.DEFAULT }), show({ v: "1", tree: L.DEFAULT }),
+      show(tree({ d: "row", k: [{ f: -1, n: "move" }, { f: 1, n: "crew" }] })),
+      show(tree(deep)),
+      show(tree({ d: "row", k: [{ f: 1, n: "move" }, { f: 1, n: "move" }, { f: 1, n: "crew" }] })),
+      show(tree({ d: "row", k: [{ f: 1, n: "move" }, { f: 1, n: "chat" }, { f: 1, n: "crew" }, { f: 1, n: "prs" }] })),
+      L.same(L.load(tree({ d: "row", k: [{ f: 0.4, n: "move" }, { f: 0.6, n: { d: "row", k: [{ f: 0.5, n: "prs" }, { f: 0.5, n: "crew" }] } }] })).tree, L.DEFAULT),
+    ].join(" "));
+  ' "$ROOT/bin/fm-dashboard-ui/layout.js") || fail "layout.js loads under node"
+  assert_equals "default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs saved:crew,fleet,move,prs false" "$out" \
+    "null, junk, a newer or untyped version, a bad share, five levels deep and a repeated widget all load the default; an unknown widget is dropped and a missing one is added back"
+  pass "saved layouts load safely"
 }
 
 nudges() {  # <home>; the day-old sign-off nudges raised so far
@@ -2221,7 +2475,7 @@ deck_home() {  # <name> <mates>; this home runs three workers, and each local ma
 }
 
 deck_room() {  # gives the band the room of the old tall band, so the scene tests see the whole fleet rather than the slim strip's crates
-  page_js "document.querySelector('#flBand').style.height = '380px'; return 1" >/dev/null
+  page_js "if (FmLayout.state.on) { const h = document.querySelector('#view-now').clientHeight; FmLayout.apply({ d: 'col', k: [{ f: 392 / h, n: 'fleet' }, { f: 1 - 392 / h, n: { d: 'row', k: [{ f: 0.4, n: 'move' }, { f: 0.3, n: 'prs' }, { f: 0.3, n: 'crew' }] } }] }); } else document.querySelector('#flBand').style.height = '380px'; return 1" >/dev/null
   sleep 0.3
 }
 
@@ -2616,6 +2870,10 @@ fm_test_run \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \
   test_page_a_question_keeps_its_context_beside_nine_sign_offs \
+  test_page_rows_never_overlap_and_progress_lines_show_short_links \
+  test_page_widgets_move_resize_reset_and_stack_below_1280 \
+  test_page_ship_zooms_in_whole_steps_without_moving_the_page \
+  test_saved_layouts_load_safely \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \

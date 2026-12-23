@@ -679,6 +679,8 @@ function setCount(sel, n, hot) {
 
 /* ================= render: Now ================= */
 function renderNow() {
+  $('#clearMore').replaceChildren();
+  $('#clearMore').hidden = true;
   renderNowHead();
   renderBanner();
   const stage = $('#stage');
@@ -696,6 +698,7 @@ function renderNowHead() {
   const hard = hardAsks(), n = hard.length, s = softAsks().length;
   const oldest = hard.reduce((m, a) => Math.min(m, a.created), Infinity);
   const onSoft = S.mode === 'focus' && cur()?.soft;
+  $('#nowMain').classList.toggle('is-clear', !n && !onSoft);
   $('#nowTitle').textContent = onSoft ? 'Backlog calls' : n ? `${n} need${n === 1 ? 's' : ''} your answer` : sessionCleared() ? 'All clear' : 'Nothing needs your answer';
   const sub = [];
   if (onSoft) sub.push(`${s} left · when you have time`);
@@ -750,13 +753,28 @@ function clearEl(fresh) {
   const calls = S.backlog.filter((it) => groupOf(it) === 'call').length;
   const oldestWait = S.waits.reduce((m, w) => Math.min(m, w.since), Infinity);
   const tiles = [];
-  const queued = qWaiting('review').length + qWaiting('signoff').length;
+  // On the one-screen Now view the card is one line; the queue and waits tiles repeat the groups and
+  // the pane foot beside it, and the rest become rows under the queue.
+  const line = bridgeOn();
+  const queued = line ? 0 : qWaiting('review').length + qWaiting('signoff').length;
   if (queued) tiles.push(tile('inbox', h('span', null, h('b', null, `${plural(queued, 'thing')} in your queue.`), ' Reviews and sign-offs for when you have time. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: () => { setFold('sec:signoff', true); renderSignoff(); $('#soSec')?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); } }, 'See them'))));
   if (soft.length) tiles.push(tile('layers', h('span', null, h('b', null, `${plural(soft.length, 'backlog call')} when you have time.`), ' Nothing is blocked on them. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: startSoft }, 'Go through them'))));
   if (calls) tiles.push(tile('decide', h('span', null, h('b', null, `${plural(calls, 'backlog item')} ${calls === 1 ? 'waits' : 'wait'} on your call.`), ' Nothing urgent. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: () => { setView('backlog'); later(() => $('#g-call')?.focus({ preventScroll: true }), 60); } }, 'See them'))));
   if (working) tiles.push(tile('send', h('span', null, h('b', null, `Firstmate is on ${plural(working, 'answer')}.`), ' Progress shows under Handed to Firstmate.')));
-  if (S.waits.length) tiles.push(tile('hourglass', h('span', null, h('b', null, `${plural(S.waits.length, 'thing')} waiting on others`), `, the oldest for ${dur(NOW() - oldestWait)}. Nothing for you to do.`)));
+  if (S.waits.length && !line) tiles.push(tile('hourglass', h('span', null, h('b', null, `${plural(S.waits.length, 'thing')} waiting on others`), `, the oldest for ${dur(NOW() - oldestWait)}. Nothing for you to do.`)));
   if (dated) tiles.push(tile('clock', h('span', null, 'Next on a date: ', h('b', null, dated.title), '. It comes back by itself.')));
+  const note = done ? `you answered ${plural(handled, 'question')} in ${plural(mins, 'minute')}` : 'nothing is blocked on you';
+  const more = $('#clearMore');
+  // As rows, a tile keeps its bold lead and its button; the explaining sentence is dropped.
+  if (line) for (const t of tiles) for (const n of [...t.querySelectorAll(':scope > span')].flatMap((sp) => [...sp.childNodes])) if (n.nodeType === 3) n.remove();
+  more.replaceChildren(...(line ? tiles : []));
+  more.hidden = !line || !tiles.length;
+  if (line) {
+    return h('div', { class: 'q clear clear--line' + (fresh && !reduced() ? ' is-fresh' : ''), id: 'clearCard' },
+      h('span', { class: 'clear__mark' }, checkMark()),
+      h('h2', { class: 'clear__t', tabindex: '-1', id: 'clearTitle' }, done ? 'All clear' : 'Nothing needs your answer'),
+      h('span', { class: 'clear__s' }, note));
+  }
   return h('div', { class: 'q clear' + (fresh && !reduced() ? ' is-fresh' : ''), id: 'clearCard' },
     h('div', { class: 'clear__mark' }, checkMark()),
     h('h2', { class: 'clear__t', tabindex: '-1', id: 'clearTitle' }, done ? 'All clear' : 'Nothing needs your answer'),
@@ -2284,8 +2302,9 @@ setInterval(() => {
 /* ================= small utilities ================= */
 function announce(msg) { const sr = $('#sr'); sr.textContent = ''; later(() => { sr.textContent = msg; }, 30); }
 // Toasts are not a live region (#sr is the one voice), never outlive the action they offer, and sit clear of the answer buttons.
-function toast(msg, action, { tone = 'ok', sticky = false, silent = false, key = '' } = {}) {
+function toast(msg, action, { tone = 'ok', sticky = false, silent = false, key = '', ms = 0 } = {}) {
   if (action && action.tone) { tone = action.tone; sticky = !!action.sticky; silent = !!action.silent; key = action.key || ''; }
+  if (action && action.ms) ms = action.ms;
   if (key) dropToast(key);
   const t = h('div', { class: 'toast toast--' + tone }, ico(tone === 'warn' ? 'alert' : 'check-c'), h('span', { class: 'toast__t' }, msg),
     action ? h('button', { type: 'button', class: 'btn btn--sm', onclick: () => { dismiss(); action.fn(); } }, action.label) : null,
@@ -2303,7 +2322,7 @@ function toast(msg, action, { tone = 'ok', sticky = false, silent = false, key =
     (reduced() ? Promise.resolve() : t.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(6px)' }], { duration: 160, easing: EASE_IN, fill: 'forwards' }).finished).then(() => t.remove());
     if (had && refocus !== false) (from && document.contains(from) ? from : $('#stage .q__title, #clearTitle') || $('#tab-' + S.view))?.focus({ preventScroll: true });
   };
-  const timer = sticky ? null : setTimeout(() => dismiss(), action ? 8000 : 4200);
+  const timer = sticky ? null : setTimeout(() => dismiss(), ms || (action ? 8000 : 4200));
   t.addEventListener('pointerenter', () => clearTimeout(timer));
   if (key) { t.dataset.key = key; t._dismiss = dismiss; }
 }
@@ -2893,6 +2912,7 @@ function renderSignoff() {
     if (!open) host.querySelector('.fold__b').hidden = true;
   });
   if (SO.focus) { const t = host.querySelector(`[data-f="${SO.focus}"]`); SO.focus = null; t?.focus(); }
+  cutSoon(host);
   updateSoJump();
 }
 function initFolds() {
@@ -2988,7 +3008,8 @@ function cks(p) {
 function revPill(p) {
   if (p.review === 'approved') return h('span', { class: 'pill ok' }, 'approved');
   if (p.review === 'changes') return h('span', { class: 'pill warn' }, 'changes asked');
-  if ((p.requested || []).length) return h('span', { class: 'pill ghost' }, p.requested.join(', '));
+  const rq = p.requested || [];
+  if (rq.length) return h('span', { class: 'pill ghost pr__rv', title: rq.join(', ') }, rq.length > 1 ? `${rq[0]} +${rq.length - 1}` : rq[0]);
   return p.stage === 'draft' ? null : h('span', { class: 'pill ghost' }, 'no reviewer');
 }
 function stagePill(p) {
@@ -3004,7 +3025,7 @@ function prRow(p, asked) {
     class: 'pr' + (need ? ' need' + (need.level === 'warn' ? ' w' : '') : ''), 'data-key': p.url, 'data-pr': p.url,
     onmouseenter: () => linkRows(w && `#crewBody [data-w="${CSS.escape(w.id)}"]`, true), onmouseleave: () => linkRows(w && `#crewBody [data-w="${CSS.escape(w.id)}"]`, false),
   },
-  h('div', { class: 'pr__t' }, h('a', { href: p.url, target: '_blank', rel: 'noopener', class: 'trunc' }, p.title)),
+  h('div', { class: 'pr__t' }, h('a', { href: p.url, target: '_blank', rel: 'noopener', class: 'pr__a' }, cut(p.title))),
   h('div', { class: 'pr__m' }, h('span', { class: 'ref' }, p.ref),
     asked ? [h('span', null, `by ${p.author || 'someone'}`), p.why ? h('span', { class: 'why' + (p.review === 'changes' ? ' warn' : '') }, p.why) : null]
       : need ? h('span', { class: 'why ' + need.level }, need.text) : [revPill(p), p.sync === 'conflict' ? h('span', { class: 'pill bad' }, 'conflict') : p.sync === 'behind' ? h('span', { class: 'pill ghost' }, 'behind') : null],
@@ -3056,7 +3077,7 @@ function renderPrs() {
   else {
     const need = mine.filter((x) => x.need);
     if (need.length && !BR.stage) {
-      kids.push(h('div', { class: 'prg prg--need' }, 'Needs you ', h('span', { class: 'n' }, String(need.length)), h('span', { class: 'grow' }), h('span', { class: 'n n--quiet' }, 'nobody else is moving these')));
+      kids.push(h('div', { class: 'prg prg--need' }, 'Needs you ', h('span', { class: 'n' }, String(need.length))));
       kids.push(...need.map((x) => prRow(x, false)));
     }
     for (const s of PR_STAGES) {
@@ -3068,6 +3089,7 @@ function renderPrs() {
     }
   }
   keepFocus(body, () => body.replaceChildren(...kids));
+  cutSoon(body);
   const foot = [];
   if (off) foot.push(h('span', null, 'GitHub read off'));
   else {
@@ -3088,13 +3110,84 @@ function stepper(w, look) {
   return h('span', { class: 'step s-' + (look === 'silent' ? 'waiting' : look || w.state), role: 'img', 'aria-label': `Step ${i + 1} of ${k.names.length}: ${k.names[i]}`, title: k.names.map((s, j) => (j === i ? `[${s}]` : s)).join(' → ') },
     k.names.map((_, j) => h('i', { class: j < i ? 'd' : j === i ? 'c' : '' })));
 }
+// Text that may not fit its row is cut at the last whole word that fits, so an id such as ACME-21589
+// or acme/web#5412 is never split; the cut-off rest stays in the page for screen readers, and the
+// full text is on hover. One pass restores every cut in a pane, reads every width, then writes.
+function cut(content, cls = '') {
+  const el = h('span', { class: ('cut ' + cls).trim() }, content);
+  el.cutParts = [...el.childNodes];
+  return el;
+}
+const CUT = { font: new Map(), ctx: null, roots: new Set(), raf: 0 };
+function measureWith(el) {
+  const cs = getComputedStyle(el);
+  const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  if (!CUT.ctx) CUT.ctx = document.createElement('canvas').getContext('2d');
+  let m = CUT.font.get(font);
+  if (!m) {
+    const cache = new Map();
+    m = (s) => { let w = cache.get(s); if (w == null) { CUT.ctx.font = font; w = CUT.ctx.measureText(s).width; if (cache.size > 4000) cache.clear(); cache.set(s, w); } return w; };
+    CUT.font.set(font, m);
+  }
+  return m;
+}
+function fitCuts(root) {
+  const els = [...root.querySelectorAll('.cut, .so__t')].filter((el) => el.isConnected);
+  for (const el of els) {
+    if (el.classList.contains('so__t')) { if (!el.cutParts) el.cutParts = [...el.childNodes]; el.classList.add('cut'); }
+    if (el.dataset.cut) { el.replaceChildren(...el.cutParts); delete el.dataset.cut; }
+  }
+  const jobs = els.map((el) => {
+    if (!el.offsetParent || getComputedStyle(el).whiteSpace !== 'nowrap') return null;
+    const width = el.clientWidth;
+    if (el.scrollWidth <= width + 0.5) return null;
+    const measure = measureWith(el);
+    const tokens = el.cutParts.flatMap((n) => (n.nodeType === 3 ? n.textContent.split(/(\s+)/).filter(Boolean).map((s) => ({ s, w: measure(s) })) : [{ n, s: n.textContent, w: n.getBoundingClientRect().width }]));
+    return { el, width, tokens, measure };
+  }).filter(Boolean);
+  for (const { el, width, tokens, measure } of jobs) {
+    const room = width - measure('…') - 1;
+    let used = 0, k = 0;
+    for (; k < tokens.length; k++) { if (used + tokens[k].w > room) break; used += tokens[k].w; }
+    while (k > 0 && /^[\s,;:·–-]+$/.test(tokens[k - 1].s)) k--;
+    if (!k) continue;
+    const full = el.cutParts.map((n) => n.textContent).join('');
+    const shown = tokens.slice(0, k).map((t) => t.n || t.s);
+    if (typeof shown[k - 1] === 'string') shown[k - 1] = shown[k - 1].replace(/[,;:·–-]+$/, '');
+    const rest = tokens.slice(k).map((t) => t.s).join('');
+    el.replaceChildren(...shown.map((x) => (typeof x === 'string' ? document.createTextNode(x) : x)), h('span', { class: 'cut__rest' }, rest));
+    el.dataset.cut = '1';
+    if (!el.title) el.title = full;
+  }
+  for (const el of els) if (!el.dataset.cut && el.classList.contains('cut') && !el.classList.contains('so__t')) el.removeAttribute('title');
+}
+function cutSoon(root) {
+  if (root) CUT.roots.add(root);
+  if (CUT.raf) return;
+  CUT.raf = requestAnimationFrame(() => { CUT.raf = 0; const roots = [...CUT.roots]; CUT.roots.clear(); for (const r of roots) fitCuts(r); });
+}
+// A worker's line as text and short link chips: no raw URL or [pr=] marker reaches the row, and the PR
+// the row already shows on its right is not chipped twice.
+function lineParts(text, skip) {
+  return FmLayout.parseLine(text, { skip }).map((p) => (p.t === 'text' ? p.v
+    : p.t === 'file' ? h('button', { type: 'button', class: 'inline-file', title: p.path, 'data-label': p.label, onclick: (e) => { e.stopPropagation(); openFile(p.path); } }, ico('file', 'ico--xs'), p.label)
+      : p.dup ? p.label : h('a', { class: 'inline-ref', href: p.url, target: '_blank', rel: 'noopener', title: p.url, 'data-label': p.label }, p.label)));
+}
+// Why a row needs a look, in place of its progress line.
+function lookReason(w, look, note) {
+  if (look === 'blocked') return w.question || w.detail || 'Waiting on your answer';
+  if (look === 'stuck') return w.stuck || w.detail || 'Firstmate is untangling it';
+  if (look === 'unknown') return 'Its state cannot be read';
+  if (look === 'silent') return `No sign of life lately${note || w.detail ? ': last said ' + (note ? note.note : w.detail) : ''}`;
+  return w.detail;
+}
 function workerRow(w, hm, look, withHome) {
   const t = NOW();
   const seen = Date.parse(w.active_at || w.last_event_at || '');
   const pr = w.pr ? prRefOf(w.pr) || 'PR' : null;
   const open = BR.open.has(w.id);
-  const line = w.tangled ? w.stuck || w.detail : w.detail;
   const note = (w.notes || [])[0];
+  const line = look ? lookReason(w, look, note) : w.detail || (note ? note.note : '');
   let life = null;
   if (Number.isFinite(seen)) {
     life = look === 'silent' ? h('span', { class: 'age a2' }, `silent ${short(t - seen)}`)
@@ -3105,11 +3198,10 @@ function workerRow(w, hm, look, withHome) {
     onmouseenter: () => linkRows(w.pr && `#prBody [data-pr="${CSS.escape(w.pr)}"]`, true), onmouseleave: () => linkRows(w.pr && `#prBody [data-pr="${CSS.escape(w.pr)}"]`, false),
   },
   h('button', { type: 'button', class: 'wk__hit', 'aria-expanded': String(open), 'aria-label': `${w.title}: ${open ? 'hide' : 'show'} its timeline`, onclick: () => { if (open) BR.open.delete(w.id); else BR.open.add(w.id); renderCrew(); } }),
-  h('div', { class: 'wk__t' }, withHome ? h('span', { class: 'homechip' }, hm.kind === 'main' ? 'Firstmate' : hm.label) : null, h('span', { class: 'trunc' }, w.title), w.kind === 'scout' ? h('span', { class: 'pill ghost' }, 'scout') : null),
+  h('div', { class: 'wk__t' }, withHome ? h('span', { class: 'homechip' }, hm.kind === 'main' ? 'Firstmate' : hm.label) : null, cut(w.title), w.kind === 'scout' ? h('span', { class: 'pill ghost' }, 'scout') : null),
   h('div', { class: 'wk__r' }, h('span', { class: 'state s-' + (look || w.state) }, LOOK_WORD[look] || STATE_WORD[w.state] || 'Waiting')),
-  h('div', { class: 'wk__st' }, stepper(w, look), h('span', { class: 'trunc wk__line' }, line || (note ? note.note : '')), h('span', { class: 'grow' }),
-    pr ? h('a', { class: 'ref', href: w.pr, target: '_blank', rel: 'noopener', title: 'Open the PR' }, pr) : null, life),
-  note && note.note !== line ? h('div', { class: 'wk__n trunc' }, note.note) : null);
+  h('div', { class: 'wk__st' }, stepper(w, look), cut(lineParts(line, [w.pr]), 'wk__line' + (look ? ' wk__why' : '')),
+    pr ? h('a', { class: 'ref', href: w.pr, target: '_blank', rel: 'noopener', title: 'Open the PR' }, pr) : null, life));
   if (open) {
     el.append(h('div', { class: 'tl' },
       (w.notes || []).length ? w.notes.map((n) => h('div', null, h('b', null, n.at ? time(Date.parse(n.at)) : ''), h('span', null, `${n.state}: ${n.note}`))) : h('div', null, h('b'), h('span', null, 'No status lines yet.')),
@@ -3134,25 +3226,35 @@ function renderCrew() {
   const pin = sort(all.filter((x) => x.look));
   if (pin.length && BR.crew !== 'running') {
     const mine = pin.filter((x) => x.look === 'blocked').length;
-    kids.push(h('div', { class: 'hm hm--look' }, 'Needs a look ', h('span', { class: 's' }, String(pin.length)), h('span', { class: 'grow' }),
-      h('span', { class: 's' }, [mine ? `${mine} need${mine === 1 ? 's' : ''} you` : '', pin.length - mine ? `${pin.length - mine} Firstmate is checking` : ''].filter(Boolean).join(' · '))));
+    kids.push(h('div', { class: 'hm hm--look' }, h('span', { class: 'hm__l' }, 'Needs a look ', h('span', { class: 's' }, String(pin.length))), h('span', { class: 'grow' }),
+      h('span', { class: 's hm__r' }, [mine ? `${mine} need${mine === 1 ? 's' : ''} you` : '', pin.length - mine ? `${pin.length - mine} Firstmate is checking` : ''].filter(Boolean).join(' · '))));
     kids.push(...pin.map((x) => workerRow(x.w, x.hm, x.look, f.homes.length > 1)));
   }
+  const homeName = (hm) => (hm.kind === 'main' ? 'Firstmate' : hm.label);
+  const idle = [];
   if (BR.crew !== 'look') {
     for (const hm of f.homes) {
       const ws = sort(all.filter((x) => x.hm === hm && !x.look && shown(x)));
-      const pinned = all.filter((x) => x.hm === hm && x.look).length;
       const run = ws.filter((x) => x.w.state === 'working').length;
-      if (BR.crew === 'running' && !ws.length) continue;
-      const sub = !hm.reachable ? hm.reason || 'not answering' : ws.length ? `${run} running${ws.length - run ? ` · ${ws.length - run} other` : ''}${pinned ? ` · ${pinned} above` : ''}` : pinned ? `${pinned} above` : 'idle, nothing assigned';
-      kids.push(h('div', { class: 'hm' + (hm.reachable ? '' : ' is-off') }, h('span', { class: 'hm__sq' }), hm.kind === 'main' ? 'Firstmate' : hm.label,
-        hm.scope ? h('span', { class: 's trunc' }, hm.scope) : null, h('span', { class: 'grow' }), h('span', { class: 's' + (hm.reachable ? '' : ' warn') }, sub)));
+      if (!ws.length && hm.reachable) {
+        if (!hm.workers.length && BR.crew === 'all') idle.push(hm);
+        continue;
+      }
+      const sub = !hm.reachable ? hm.reason || 'not answering' : `${run} running${ws.length - run ? ` · ${ws.length - run} other` : ''}`;
+      kids.push(h('div', { class: 'hm' + (hm.reachable ? '' : ' is-off') }, h('span', { class: 'hm__sq' }),
+        h('span', { class: 'hm__l', title: hm.scope || null, 'aria-label': hm.scope ? `${homeName(hm)}: ${hm.scope}` : null }, homeName(hm)),
+        h('span', { class: 'grow' }), h('span', { class: 's hm__r' + (hm.reachable ? '' : ' warn') }, sub)));
       kids.push(...ws.map((x) => workerRow(x.w, x.hm, x.look, false)));
     }
+  }
+  if (idle.length) {
+    kids.push(h('div', { class: 'hm hm--idle' }, h('span', { class: 'hm__l' }, 'Idle'),
+      h('span', { class: 's hm__r' }, idle.map((hm, i) => [i ? ', ' : '', h('span', { title: hm.scope || null, 'aria-label': hm.scope ? `${homeName(hm)}: ${hm.scope}` : null }, homeName(hm))]))));
   }
   if (!kids.length) kids.push(h('div', { class: 'empty' }, BR.crew === 'look' ? 'Nothing stuck or silent.' : 'Nothing running.'));
   const body = $('#crewBody');
   keepFocus(body, () => body.replaceChildren(...kids));
+  cutSoon(body);
 }
 // At 1280 px and up every sign-off row belongs on the first screen: when the rows do not all fit, the
 // question stage and the rows tighten a step at a time.
@@ -3196,13 +3298,27 @@ async function init() {
   window.FmFleet.init({
     h, ico, store, foldOf, setFold, reduced, setView, time,
     showBacklog: (title) => { setView('backlog'); $('#blSearch').value = title; S.blQuery = title; renderBacklog(); },
+    widgets: () => $('#view-now').classList.contains('is-widgets'),
+  });
+  // At 1280 px and up the Now panes are widgets the captain can move and resize; below, they stack.
+  window.FmLayout.init({
+    store, announce, toast,
+    onResize: (id) => { if (id === 'move') updateSoJump(); else if (id === 'prs') cutSoon($('#prBody')); else if (id === 'crew') cutSoon($('#crewBody')); },
+    onReset: () => window.FmFleet.resetZoom(),
   });
   de.dataset.bridge = String($('#app').clientWidth >= 1280);
+  window.FmLayout.enable(bridgeOn());
   new ResizeObserver(() => {
     const w = $('#app').clientWidth, bridge = String(w >= 1280);
     de.dataset.narrow = String(w <= 980);
-    if (de.dataset.bridge !== bridge) { de.dataset.bridge = bridge; if (S.snap) { renderSignoff(); renderQueue(); } }
+    if (de.dataset.bridge !== bridge) {
+      de.dataset.bridge = bridge;
+      window.FmLayout.enable(bridgeOn());
+      window.FmFleet.update();
+      if (S.snap) { renderSignoff(); renderQueue(); if (!hardAsks().length) renderNow(); }
+    }
     renderDock(); updateSoJump();
+    cutSoon($('#prBody')); cutSoon($('#crewBody')); cutSoon($('#moveBody'));
   }).observe($('#app'));
   $('#moveBody').addEventListener('scroll', () => updateSoJump({ refit: false }), { passive: true });
   if (p.get('v')) setView(p.get('v'), { silent: true });

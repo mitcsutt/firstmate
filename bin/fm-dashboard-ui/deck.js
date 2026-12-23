@@ -32,6 +32,7 @@
   const MAST_MS = 900;
   const GHOST_MS = 600;
   const EASE_MS = 450;
+  const ZOOM_MAX = 4;
   // A mate walks the decks at WALK and climbs ladders at CLIMB art pixels a second.
   const WALK = 70; const CLIMB = 40;
 
@@ -776,7 +777,11 @@
     const tip = el('div', 'dk-tip'); tip.hidden = true; tip.setAttribute('aria-hidden', 'true');
     const under = el('canvas', 'dk-under'); under.hidden = true; under.setAttribute('aria-hidden', 'true');
     const clip = el('div', 'dk-clip', [under, cv]);
-    scene.append(clip, ov, tip);
+    // Zoom scales the drawn frame by a whole number on top of the fitted scale; the spacer gives the
+    // scene that much room to scroll, so panning is the scene's own scrolling.
+    const zoomBox = el('div', 'dk-zoom', [clip, ov]);
+    const space = el('div', 'dk-space'); space.hidden = true;
+    scene.append(zoomBox, space, tip);
     const ctx = cv.getContext('2d', { alpha: false });
     const buf = document.createElement('canvas'); const g = buf.getContext('2d');
     const sb = document.createElement('canvas'); const s = sb.getContext('2d');
@@ -1520,9 +1525,9 @@
       tip.hidden = false;
       const r = scene.getBoundingClientRect(); const a = b.getBoundingClientRect();
       const w = tip.offsetWidth; const h = tip.offsetHeight;
-      tip.style.left = `${Math.round(Math.max(4, Math.min(r.width - w - 4, a.left - r.left + a.width / 2 - w / 2)))}px`;
+      tip.style.left = `${Math.round(scene.scrollLeft + Math.max(4, Math.min(r.width - w - 4, a.left - r.left + a.width / 2 - w / 2)))}px`;
       const top = a.top - r.top - h - 6;
-      tip.style.top = `${Math.round(top >= 2 ? top : a.bottom - r.top + 6)}px`;
+      tip.style.top = `${Math.round(scene.scrollTop + (top >= 2 ? top : a.bottom - r.top + 6))}px`;
     }
     function placeButtons() {
       const L = st.L; const F = st.F; if (!L || !F) return;
@@ -1670,8 +1675,77 @@
       if (box) { st.deviceBox = true; st.back = [box.inlineSize, box.blockSize]; }
       measure();
       if (box) st.back = [box.inlineSize, box.blockSize];
+      sizeSpace();
       if (!st.fleet || scene.parentNode !== root) return;
       refit();
+    });
+    st.z = 1;
+    function sizeSpace() {
+      const w = scene.clientWidth, h = scene.clientHeight;
+      space.hidden = st.z === 1;
+      space.style.width = `${w * st.z}px`; space.style.height = `${h * st.z}px`;
+    }
+    // Zooms to a whole-number step around a point of the scene's visible box (its centre by default).
+    function setZoom(z, ax, ay) {
+      const was = st.z;
+      const next = Math.max(1, Math.min(ZOOM_MAX, Math.round(z)));
+      if (next === was) return was;
+      const w = scene.clientWidth, h = scene.clientHeight;
+      const px = ax ?? w / 2, py = ay ?? h / 2;
+      const sx = scene.scrollLeft, sy = scene.scrollTop;
+      st.z = next;
+      zoomBox.style.transform = next === 1 ? '' : `scale(${next})`;
+      scene.classList.toggle('is-zoomed', next > 1);
+      sizeSpace();
+      scene.scrollLeft = ((sx + px) * next) / was - px;
+      scene.scrollTop = ((sy + py) * next) / was - py;
+      tip.hidden = true;
+      return next;
+    }
+    // The zoom and the visible centre as shares of the zoomed scene, so a view survives a resize.
+    function view() {
+      const w = scene.clientWidth || 1, h = scene.clientHeight || 1;
+      return { z: st.z, cx: (scene.scrollLeft + w / 2) / (w * st.z), cy: (scene.scrollTop + h / 2) / (h * st.z) };
+    }
+    function setView(v) {
+      setZoom(v.z);
+      const w = scene.clientWidth, h = scene.clientHeight;
+      scene.scrollLeft = v.cx * w * st.z - w / 2;
+      scene.scrollTop = v.cy * h * st.z - h / 2;
+    }
+    let wheelAcc = 0;
+    scene.addEventListener('wheel', (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      wheelAcc += e.deltaY;
+      if (Math.abs(wheelAcc) < 40) return;
+      const r = scene.getBoundingClientRect();
+      setZoom(st.z + (wheelAcc < 0 ? 1 : -1), e.clientX - r.left, e.clientY - r.top);
+      wheelAcc = 0;
+      if (opts.onView) opts.onView(view());
+    }, { passive: false });
+    scene.addEventListener('scroll', () => { if (opts.onView && st.z > 1) opts.onView(view()); }, { passive: true });
+    // Dragging pans once zoomed; under 4 px it stays a click, so a press on someone still opens them.
+    scene.addEventListener('pointerdown', (e) => {
+      if (st.z === 1 || e.button !== 0 || e.pointerType === 'touch') return;
+      const x0 = e.clientX, y0 = e.clientY, l0 = scene.scrollLeft, t0 = scene.scrollTop;
+      let panning = false;
+      const mv = (ev) => {
+        if (!panning) {
+          if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+          panning = true; scene.setPointerCapture(e.pointerId); scene.classList.add('is-pan'); tip.hidden = true;
+        }
+        scene.scrollLeft = l0 - (ev.clientX - x0); scene.scrollTop = t0 - (ev.clientY - y0);
+      };
+      const up = () => {
+        scene.removeEventListener('pointermove', mv); scene.removeEventListener('pointerup', up); scene.removeEventListener('pointercancel', up);
+        if (!panning) return;
+        scene.classList.remove('is-pan');
+        const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        scene.addEventListener('click', eat, true);
+        setTimeout(() => scene.removeEventListener('click', eat, true), 0);
+      };
+      scene.addEventListener('pointermove', mv); scene.addEventListener('pointerup', up); scene.addEventListener('pointercancel', up);
     });
     // A new room size picks the scale afresh; when only what covers the scene changed (the full view's
     // key opening or closing), the ship eases to its new place.
@@ -1699,7 +1773,7 @@
     }, 60000);
 
     return {
-      st, setData, start, stop, refit,
+      st, setData, start, stop, refit, setZoom, view, setView,
       attached: () => scene.parentNode === root,
       closePopup: () => closePopup(root),
       geometry() {
@@ -1895,6 +1969,10 @@
       stop() { ship.stop(); must.stop(); },
       closePopup: () => closePopup(root),
       refit() { if (style === 'ship') ship.refit(); },
+      zoom: (z, x, y) => ship.setZoom(z, x, y),
+      view: () => ship.view(),
+      setView: (v) => ship.setView(v),
+      zoomMax: ZOOM_MAX,
       geometry: () => (style === 'ship' ? ship.geometry() : null),
       stats() { return { ...cur().stats(), style }; },
       resetStats() { ship.resetStats(); must.resetStats(); },

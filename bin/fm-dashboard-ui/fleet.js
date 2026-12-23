@@ -39,7 +39,9 @@
   const busy = (hm) => hm.workers.some((w) => w.state === 'working' || w.state === 'blocked' || w.state === 'waiting');
   const matches = (w) => (!F.states.size || F.states.has(w.state)) && (!F.project || w.project === F.project);
   const filterCount = () => F.homes.size + F.states.size + (F.project ? 1 : 0) + (F.hideIdle ? 1 : 0);
-  const bandOpen = () => D.foldOf('sec:fleet');
+  // In the widget layout the fleet has no fold: its gutters and Expand do that job.
+  const widgets = () => Boolean(D && D.widgets && D.widgets());
+  const bandOpen = () => widgets() || D.foldOf('sec:fleet');
   const harbour = () => F.style === 'harbour';
   const decky = () => F.style === 'ship' || F.style === 'muster';
   const STYLES = ['ship', 'muster', 'list'];
@@ -98,6 +100,7 @@
     onHome: (id) => { if (F.homes.size === 1 && F.homes.has(id)) F.homes.clear(); else { F.homes.clear(); F.homes.add(id); } update(); },
     onMore: () => setModal(true),
     onCaptain: () => nextNeed(),
+    onView: mode === 'band' ? (v) => saveZoom(v) : null,
     // The full view's key floats over the top of the scene; the Ship frames itself below it.
     inset: () => { const k = $('#flModalKey'); return mode === 'modal' && !k.hidden ? k.offsetTop + k.offsetHeight + 8 : 0; },
   });
@@ -295,7 +298,7 @@
     }
     if (decky()) {
       if (F.modal) deckModal.setData(F.fleet, sceneHomes(), F.open, F.style);
-      else if (bandOpen()) deckBand.setData(F.fleet, sceneHomes(), F.open, F.style);
+      else if (bandOpen()) { deckBand.setData(F.fleet, sceneHomes(), F.open, F.style); restoreZoom(); }
     }
     const quiet = !F.fleet.counts.workers;
     for (const id of ['#flSceneBand', '#flSceneModal']) {
@@ -325,6 +328,8 @@
     $('#flKey').hidden = !open || !(harbour() || decky());
     $('#flKey').setAttribute('aria-expanded', String(F.key));
     $('#flBandSeg').hidden = !open;
+    fold.hidden = widgets();
+    renderZoom(open);
     if (!open) { band.stop(); deckBand.stop(); return; }
     $('#flFilters').hidden = !F.filt;
     if (F.filt) renderFilters($('#flFilters'), false);
@@ -335,6 +340,46 @@
     $('#flListBand').hidden = F.style !== 'list';
     if (F.style === 'list') renderList($('#flListBand'), false);
   }
+  // The band's Ship zoom: whole-number steps over the fitted ship, saved per browser.
+  const ZKEY = 'fleet-zoom';
+  let zoomTimer = 0, zoomRestored = false;
+  function renderZoom(open) {
+    const box = $('#flBandZoom');
+    box.hidden = !open || F.style !== 'ship';
+    if (box.hidden) return;
+    const z = deckBand.view().z;
+    box.querySelector('[data-bz="-1"]').disabled = z <= 1;
+    box.querySelector('[data-bz="0"]').disabled = z <= 1;
+    box.querySelector('[data-bz="1"]').disabled = z >= deckBand.zoomMax;
+    box.dataset.z = String(z);
+  }
+  function saveZoom(v) {
+    renderZoom(bandOpen());
+    clearTimeout(zoomTimer);
+    zoomTimer = setTimeout(() => {
+      if (v.z <= 1) { try { localStorage.removeItem('fm-dash-' + ZKEY); } catch { /* private mode */ } return; }
+      D.store.set(ZKEY, { v: 1, z: v.z, cx: +v.cx.toFixed(4), cy: +v.cy.toFixed(4) });
+    }, 300);
+  }
+  function restoreZoom() {
+    if (zoomRestored || F.style !== 'ship' || !bandOpen() || F.modal) return;
+    zoomRestored = true;
+    const v = D.store.get(ZKEY, null);
+    if (!v || v.v !== 1 || !Number.isFinite(v.z) || v.z <= 1) return;
+    const c = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0.5);
+    requestAnimationFrame(() => { deckBand.setView({ z: Math.round(v.z), cx: c(v.cx), cy: c(v.cy) }); renderZoom(bandOpen()); });
+  }
+  function resetZoom() {
+    clearTimeout(zoomTimer);
+    deckBand.zoom(1);
+    try { localStorage.removeItem('fm-dash-' + ZKEY); } catch { /* private mode */ }
+    renderZoom(bandOpen());
+  }
+  function zoomBy(step) {
+    if (step === 0) deckBand.zoom(1); else deckBand.zoom(deckBand.view().z + step);
+    saveZoom(deckBand.view());
+  }
+
   function renderModal() {
     if (!F.modal) return;
     put($('#flModalSub'), ...line(F.fleet.counts, false), F.fleet.homes.length > 1 ? ` · Firstmate and ${F.fleet.homes.length - 1} second mate${F.fleet.homes.length > 2 ? 's' : ''}` : '');
@@ -394,6 +439,7 @@
     $('#flFilter').onclick = () => { F.filt = !F.filt; update(); };
     $('#flKey').onclick = () => { F.key = !F.key; update(); };
     $('#flExpand').onclick = () => setModal(true);
+    for (const b of document.querySelectorAll('#flBandZoom [data-bz]')) b.onclick = () => zoomBy(Number(b.dataset.bz));
     $('#flClose').onclick = () => setModal(false);
     $('#flKeyBtn').onclick = () => { F.mkey = !F.mkey; D.store.set('fleet-key', F.mkey); update(); };
     for (const b of document.querySelectorAll('#flZoom [data-z]')) b.onclick = () => { const z = Number(b.dataset.z); if (z) modal.zoom(z); else modal.fit(); F.cam = modal.camera(); };
@@ -424,7 +470,8 @@
 
   const scene = () => (decky() ? (F.modal ? deckModal : deckBand) : F.modal ? modal : band);
   window.FmFleet = {
-    init, update, open: (id) => openWorker(id),
+    init, update, open: (id) => openWorker(id), resetZoom,
+    zoom: () => deckBand.view(),
     get state() { return { style: F.style, modal: F.modal, open: F.open, pop: F.pop, homes: [...F.homes], states: [...F.states], project: F.project, camera: F.modal ? modal.camera() : F.cam, bandOpen: D ? bandOpen() : null }; },
     stats: () => scene().stats(),
     geometry: () => (decky() ? scene().geometry() : null),

@@ -7,6 +7,7 @@
   <link rel="icon" id="favicon" href="data:,">
   <link rel="stylesheet" href="/style.css">
   <script src="/order.cjs" defer></script>
+  <script src="/layout.js" defer></script>
   <script src="/harbour.js" defer></script>
   <script src="/deck.js" defer></script>
   <script src="/fleet.js" defer></script>
@@ -76,6 +77,7 @@
       <div class="ctrs" id="ctrs" role="group" aria-label="Everything at a glance"></div>
       <div class="top__r">
         <button type="button" class="fl-strip" id="flStrip" aria-haspopup="dialog" aria-expanded="false" aria-controls="flPop" hidden></button>
+        <button type="button" class="btn btn--sm layout-reset" id="layoutReset" aria-label="Reset layout" title="Reset layout: put the panels back where they started and the ship back to Fit" hidden><svg class="ico ico--sm" aria-hidden="true"><use href="#i-undo"/></svg><span class="layout-reset__l">Reset layout</span></button>
         <span class="clock" id="clock"></span>
         <span class="live" id="live" data-state="live" title=""><span class="live__dot"></span><span class="live__label" id="liveLabel">Live</span></span>
         <button class="iconbtn" id="themeBtn" aria-label="Switch to light theme"><svg class="ico"><use href="#i-sun"/></svg></button>
@@ -104,6 +106,11 @@
         </div>
         <button type="button" class="fl-ib" id="flFilter" aria-expanded="false" aria-controls="flFilters"></button>
         <button type="button" class="fl-ib" id="flKey" aria-expanded="false" aria-controls="flKeyBox" title="What the pictures mean"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-legend"/></svg><span class="fl-hide-n">Key</span></button>
+        <div class="fl-zoom fl-band__zoom" id="flBandZoom" role="group" aria-label="Zoom the ship">
+          <button type="button" class="fl-ib" data-bz="-1" aria-label="Zoom out"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-minus"/></svg></button>
+          <button type="button" class="fl-ib" data-bz="0" aria-label="Fit the ship">Fit</button>
+          <button type="button" class="fl-ib" data-bz="1" aria-label="Zoom in"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        </div>
         <button type="button" class="fl-ib" id="flExpand" title="Open the full fleet (F)"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-expand"/></svg><span class="fl-hide-n">Expand</span></button>
       </div>
       <div class="fl-band__main" id="flBody">
@@ -140,6 +147,7 @@
       <div class="queue" id="queue" hidden></div>
       </div>
       <section class="fold" id="soSec" aria-labelledby="h-signoff" hidden></section>
+      <div class="clear-more" id="clearMore" hidden></div>
     </section>
 
     <aside class="rail" aria-label="What else is moving">
@@ -260,6 +268,13 @@
       <dt><kbd>g</kbd> then <kbd>n</kbd> <kbd>b</kbd> <kbd>d</kbd></dt><dd>Go to Now, Backlog, Done</dd>
       <dt><kbd>/</kbd></dt><dd>Search (Backlog, Done)</dd>
       <dt><kbd>?</kbd></dt><dd>This list</dd>
+      <dt>Drag a header</dt><dd>Move a panel: drop on the middle of another to swap, on an edge to put it beside</dd>
+      <dt>Drag a gap</dt><dd>Resize the panels either side; double-click evens them out</dd>
+      <dt>Move button, then <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Swap a panel with its neighbour (the button shows on a header when you hover or tab to it)</dd>
+      <dt><kbd>Shift</kbd> + arrow</dt><dd>Grow that panel toward the arrow</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Cancel a move while dragging</dd>
+      <dt>Reset layout</dt><dd>Shows in the top bar once you have moved something; puts every panel and the ship zoom back</dd>
+      <dt><kbd>Ctrl</kbd> + scroll</dt><dd>Zoom the ship; drag it to look around when zoomed</dd>
     </dl>
     <p class="help__foot"><button class="btn btn--sm" id="helpClose">Close</button></p>
   </div>

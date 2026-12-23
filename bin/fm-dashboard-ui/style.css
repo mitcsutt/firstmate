@@ -1491,9 +1491,105 @@ body > .sr-only { top: 0; left: 0; }
   #view-now #paneMove[data-fit="3"] .so[data-open="false"] .kind { height: 20px; }
   #view-now #paneMove[data-fit="3"] .so[data-open="false"] .so__fold { height: 22px; width: 22px; }
 }
-/* Under 1440 px a row's go-ahead takes its short label, so the title keeps its room. */
-@container app (min-width: 1280px) and (max-width: 1439px) {
+/* In a narrow Your move a row's go-ahead takes its short label, so the title keeps its room. */
+@container w-move (max-width: 480px) {
   #view-now .so .go__l { display: none; }
   #view-now .so .go__s { display: inline; }
   #view-now .so[data-open="false"] .so__go { max-width: 96px; padding: 0 8px; }
 }
+
+/* ===== Widgets: at 1280 px and up the Now panes sit where the saved layout puts them (layout.js). ===== */
+.layout-reset { flex: none; gap: 6px; }
+/* Under 1440 px the header has no room to spare beside the counters, so Reset layout shows as its icon. */
+@container app (min-width: 1280px) and (max-width: 1439px) { .layout-reset { width: 30px; padding: 0; justify-content: center; } .layout-reset__l { display: none; } }
+#view-now.is-widgets { display: block; position: relative; }
+#view-now.is-widgets > :is(#paneMove, #panePrs, #paneCrew, #flBand) { position: absolute; left: var(--wx, 0); top: var(--wy, 0); width: var(--ww, 0); height: var(--wh, 0); margin: 0; max-height: none; min-height: 0; }
+#view-now.is-widgets > #paneMove { container: w-move / inline-size; }
+#view-now.is-widgets > #panePrs { container: w-prs / inline-size; }
+#view-now.is-widgets > #paneCrew { container: w-crew / inline-size; }
+#view-now.is-widgets > #flBand { container: w-fleet / inline-size; flex-direction: column; }
+#view-now.is-widgets > #flBand > .fl-band__bar { width: auto; flex-wrap: nowrap; align-content: normal; gap: 8px; padding: 6px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
+#view-now.is-widgets > #flBand > .fl-band__bar > * { order: 0; }
+#view-now.is-widgets > #flBand > .fl-band__bar .fl-band__s { flex: 0 1 auto; white-space: nowrap; }
+#view-now.is-widgets > #flBand > .fl-band__bar .grow { display: block; }
+#view-now.is-widgets #flFold { display: none; }
+@container w-fleet (max-width: 620px) { #view-now .fl-band__bar .fl-band__s { display: none; } }
+@container w-fleet (max-width: 420px) { #view-now .fl-band__bar .fl-hide-n { display: none; } }
+.fl-band__zoom { flex: none; }
+.fl-band__zoom [data-bz="0"] { font-size: 12px; padding: 0 7px; line-height: 26px; }
+.fl-band__zoom .fl-ib:disabled { opacity: 0.45; cursor: default; }
+/* A pane foot that runs out of room ends in an ellipsis rather than a clipped word. */
+.pane__f > span:not(.grow) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Gutters: an 8 px target drawn as a 1 px line, lit on hover, focus or drag. */
+.w-gut { position: absolute; left: var(--wx); top: var(--wy); width: var(--ww); height: var(--wh); z-index: 3; touch-action: none; outline: none; }
+.w-gut[data-d="row"] { cursor: col-resize; margin-left: 2px; width: 8px; }
+.w-gut[data-d="col"] { cursor: row-resize; margin-top: 2px; height: 8px; }
+.w-gut::after { content: ""; position: absolute; background: transparent; transition: background-color 0.12s; }
+.w-gut[data-d="row"]::after { left: 3.5px; top: 0; bottom: 0; width: 1px; }
+.w-gut[data-d="col"]::after { top: 3.5px; left: 0; right: 0; height: 1px; }
+.w-gut:is(:hover, :focus-visible, .is-on)::after { background: var(--accent); }
+.w-gut[data-d="row"]:is(:hover, :focus-visible, .is-on)::after { left: 2.5px; width: 3px; }
+.w-gut[data-d="col"]:is(:hover, :focus-visible, .is-on)::after { top: 2.5px; height: 3px; }
+/* The whole header moves a widget; the grip is its keyboard and hover handle. */
+#view-now.is-widgets .w-head { cursor: grab; user-select: none; }
+#view-now.is-widgets .w-head :is(button, a, input, [role="tab"]) { cursor: pointer; }
+.w-grip { display: none; flex: none; width: 14px; height: 22px; margin: 0 -4px 0 -6px; padding: 0; border: 0; border-radius: 4px; background: radial-gradient(circle, var(--text-3) 1.2px, transparent 1.6px) 0 0 / 7px 6px; background-position: 0 3px; opacity: 0; cursor: grab; }
+#view-now.is-widgets .w-grip { display: block; }
+#view-now.is-widgets .w-head:hover .w-grip, .w-grip:focus-visible { opacity: 1; }
+.w-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.is-wdrag, .is-wdrag * { cursor: grabbing !important; user-select: none; }
+#view-now > .is-dragging { opacity: 0.55; }
+.w-drop { position: absolute; z-index: 6; pointer-events: none; border: 2px solid var(--accent); border-radius: var(--r-3); background: color-mix(in oklab, var(--accent) 14%, transparent); display: grid; place-items: center; }
+.w-drop span { padding: 4px 10px; border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 650; box-shadow: var(--shadow-1, 0 2px 8px #0003); }
+.w-drop[hidden] { display: none; }
+
+/* Rows paint as one layer, so a sticky header above them is never drawn over by a row's text. */
+.wk, .pr { isolation: isolate; }
+.hm, .prg { z-index: 2; }
+.hm__l { flex: none; display: inline-flex; gap: 6px; align-items: baseline; }
+.hm__r { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hm--idle { position: static; color: var(--text-2); font-weight: 600; }
+.hm--idle .hm__r span { cursor: help; }
+/* Text cut at a word: the cut-off rest is for screen readers only. */
+.cut { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cut[data-cut]::after { content: "…"; }
+.cut__rest { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.wk__t > .cut { flex: 0 1 auto; }
+.wk__st > .cut { flex: 1 1 auto; }
+.wk__why { color: var(--text); }
+.wk.look-blocked .wk__why, .wk.look-stuck .wk__why { color: var(--bad); }
+.wk.look-silent .wk__why { color: var(--warn); }
+.wk__line .inline-ref, .wk__line .inline-file { pointer-events: auto; }
+.pr__a { display: block; min-width: 0; }
+.pr__t { min-width: 0; display: flex; }
+.pr__t .cut { display: block; }
+.pr__m > :is(.ref, .cks, .age, .pill:not(.pr__rv), .pr__w) { flex: none; }
+.pr__m > .why { min-width: 0; }
+.pr__rv { min-width: 0; max-width: 16ch; overflow: hidden; text-overflow: ellipsis; }
+
+/* The ship's zoom: a whole-number scale over the fitted frame; the scene scrolls to pan, without bars. */
+.dk-zoom { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; }
+.dk-space { position: absolute; left: 0; top: 0; visibility: hidden; pointer-events: none; }
+.dk-scene.is-zoomed { scrollbar-width: none; cursor: grab; }
+.dk-scene.is-zoomed::-webkit-scrollbar { display: none; }
+.dk-scene.is-pan, .dk-scene.is-pan * { cursor: grabbing; }
+
+/* With nothing to answer on the one-screen view, the clear card is one line and the rest are rows. */
+.clear--line { display: flex; align-items: center; gap: 10px; padding: 8px 12px !important; text-align: left; }
+.clear--line .clear__mark { width: 22px; height: 22px; margin: 0; flex: none; }
+.clear--line .clear__mark svg { width: 13px; height: 13px; }
+.clear--line .clear__t { font-size: 14px; white-space: nowrap; }
+.clear--line .clear__s { margin: 0; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clear--line .clear__s::before { content: "· "; }
+.clear-more { display: grid; gap: 4px; margin-top: 10px; }
+.clear-more[hidden] { display: none; }
+.clear-more .tile { display: flex; gap: 8px; align-items: center; padding: 5px 10px; border-radius: var(--r-2); background: var(--surface-2); border: 1px solid var(--line); font-size: 12.5px; min-width: 0; }
+.clear-more .tile > span { display: flex; flex: 1; gap: 8px; align-items: center; min-width: 0; }
+.clear-more .tile b { flex: 0 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clear-more .tile .tile__btn { flex: none; margin-left: auto; }
+/* A narrow Your move lets the answer buttons take a second line rather than run into each other. */
+@container w-move (max-width: 420px) { #view-now .q .actions { flex-wrap: wrap; } #view-now .q .actions .send { min-width: auto; } }
+/* A narrow Crew drops the PR id beside a progress line, so the line keeps room to say something. */
+@container w-crew (max-width: 400px) { #view-now .wk__st > .ref { display: none; } }
+/* With nothing to answer, the one-line clear card says so; the heading above it would only repeat it. */
+@container app (min-width: 1280px) { #view-now #nowMain.is-clear > .now__h { display: none; } }
