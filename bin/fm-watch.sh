@@ -4067,6 +4067,21 @@ heartbeat_scan_finds_actionable() {
   return "$found"
 }
 
+# Heartbeat browser sweep: bin/fm-browser-reap.sh owns which leaked headless
+# browsers it stops. Its result is logged only and never wakes firstmate, and
+# the same bound as the orphan sweep below keeps it from holding the loop.
+browser_reap_sweep() {
+  local out rc line
+  [ -x "$SCRIPT_DIR/fm-browser-reap.sh" ] || return 0
+  out=$(fm_run_timed "$PROGRESS_SWEEP_TIMEOUT" "$SCRIPT_DIR/fm-browser-reap.sh" 2>&1); rc=$?
+  if [ "$rc" -ne 0 ] && fm_timed_out "$rc"; then
+    out="${out:+$out$'\n'}timed out after ${PROGRESS_SWEEP_TIMEOUT}s"
+  fi
+  [ -n "$out" ] || return 0
+  printf '%s\n' "$out" | while IFS= read -r line; do triage_log "browser reap: $line"; done
+  return 0
+}
+
 # Heartbeat orphan sweep: bin/fm-progress-sweep.sh owns which of this home's
 # backlog items are idle with no typed reason. Each orphan is queued once as
 # `check: progress-orphan <id> <reason>`, keyed so an unacknowledged row is not
@@ -5818,6 +5833,7 @@ EOF
     # every heartbeat. An orphaned item (progress_orphans_enqueue) is never
     # absorbed and resets the backoff streak, so it re-fires every base
     # heartbeat until the item has a typed reason.
+    browser_reap_sweep
     progress_orphans_enqueue
     orphan_rc=$?
     [ "$orphan_rc" -ne 2 ] || exit 1
