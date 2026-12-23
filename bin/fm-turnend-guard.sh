@@ -217,8 +217,70 @@ ASK_BOUNCE_FILE="$STATE/.turnend-ask-bounce"
 ASK_PR_RE='https://[^[:space:]]+/(pull|merge_requests)/[0-9]+'
 ASK_PHRASE_RE='want me to|(shall|should) i([^a-z]|$)|do you want|would you like|awaiting your|your call|your go-ahead|your go ahead|your approval|ok(ay)? to merge|please confirm'
 ASK_CMD_RE='fm-ask\.(sh|mjs)["'"'"']?\s+(add|update|close|reopen)(\s|$)'
+ASK_WAIT_RE='waiting|awaiting|awaits|still needs|needs (your|his|her|their)|pending|outstanding|unanswered|(stays|still|is|are) open|on the dashboard|your (call|answer|decision|pick|go-ahead)'
+ASK_SENTENCES_JQ='def sentences: split("\n")[] | splits("(?<=[.!?])[*_)\"'"'"'`]*\\s+");'
+# Reads the turn's opening prompt entry and whether an fm-ask write ran after it.
+# shellcheck disable=SC2016  # jq program text: $e, $start and $p are jq variables.
+ASK_TURN_JQ='
+  [split("\n")[] | fromjson? | select(type == "object")] as $e
+  | ([range(0; $e | length) | select(
+      $e[.].type == "user" and ($e[.].isMeta != true)
+      and ((($e[.].message.content | type) == "string")
+        or ([$e[.].message.content[]? | select(.type == "tool_result")] | length) == 0))]
+     | last // -1) as $start
+  | (if $start < 0 then null else $e[$start] end) as $p
+  | {origin: ($p.origin.kind? // null | strings // null),
+     compact: ($p.isCompactSummary? == true),
+     prompt: ($p.message.content? | if type == "string" then .
+       elif type == "array" then ([.[] | select(.type? == "text") | .text | strings] | join("\n"))
+       else "" end),
+     ran: ([$e[($start + 1):][] | select(.type == "assistant") | .message.content[]?
+       | select(.type == "tool_use") | (.input.command // empty) | strings | select(test($re))]
+       | length > 0)}'
+
+# The captain's own typed message started the turn: a human (or, in older
+# transcripts, absent) origin, and neither a task notification, a compaction
+# summary nor Firstmate operational input. Either signal of a non-captain turn
+# wins, so a misread leaves the bounce armed rather than silently disabled.
+ask_turn_is_captain_chat() {  # <turn-json>
+  local origin compact prompt kind
+  origin=$(printf '%s' "$1" | jq -r '.origin // ""' 2>/dev/null) || return 1
+  case "$origin" in ''|human) ;; *) return 1 ;; esac
+  compact=$(printf '%s' "$1" | jq -r '.compact' 2>/dev/null) || return 1
+  [ "$compact" = false ] || return 1
+  prompt=$(printf '%s' "$1" | jq -r '.prompt // ""' 2>/dev/null) || return 1
+  [ -n "$prompt" ] || return 1
+  case "$prompt" in '<task-notification>'*) return 1 ;; esac
+  # shellcheck source=bin/fm-operational-input.sh
+  . "$SCRIPT_DIR/fm-operational-input.sh"
+  fm_operational_input_classify "$prompt" kind && return 1
+  fm_operational_doorbell_record_kind "$prompt" kind && return 1
+  return 0
+}
+
+# Prints "Q<n> was answered at <time>" (or closed) for the first ask the reply
+# names as still waiting whose dashboard record says otherwise.
+ask_stale_named() {  # <reply>
+  local id line
+  for id in $(printf '%s' "$1" | jq -R -r -s --arg w "$ASK_WAIT_RE" "$ASK_SENTENCES_JQ"'
+      [sentences | select(test($w; "i")) | match("(?<![A-Za-z0-9])Q[1-9][0-9]*(?![0-9])"; "g").string]
+      | unique | .[]' 2>/dev/null); do
+    [ -f "$STATE/asks/$id.json" ] || continue
+    line=$(jq -r --arg id "$id" '
+      select(.status == "answered" or .status == "closed")
+      | if (.answer.at? | type) == "string" then "\($id) was answered at \(.answer.at)"
+        elif (.closed_at | type) == "string" then "\($id) was closed at \(.closed_at)"
+        else "\($id) is \(.status)" end' "$STATE/asks/$id.json" 2>/dev/null) || continue
+    if [ -n "$line" ]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done
+  return 1
+}
+
 ask_record_bounce() {
-  local surface text transcript sid prompt_id now prior_sid='' prior_prompt='' prior_at=0 ran trigger tmp
+  local surface text transcript sid prompt_id now prior_sid='' prior_prompt='' prior_at=0 turn stale='' trigger tmp
   [ "$CLAUDE_MODE" -eq 1 ] || return 0
   [ -n "${FM_CAPTAIN_SURFACE:-}" ] || [ -f "$CONFIG/captain-surface" ] || return 0
   surface=$(FM_HOME="$FM_HOME" FM_CONFIG_OVERRIDE="$CONFIG" "$SCRIPT_DIR/fm-dashboard.sh" surface 2>/dev/null) || return 0
@@ -232,13 +294,7 @@ ask_record_bounce() {
        | [.message.content[]? | select(.type == "text") | .text] | select(length > 0) | join("\n")]
       | last // empty' 2>/dev/null) || return 0
   fi
-  if printf '%s' "$text" | grep -Eq "$ASK_PR_RE"; then
-    trigger='names a PR'
-  elif printf '%s' "$text" | grep -Eiq "$ASK_PHRASE_RE"; then
-    trigger='asks the captain for something'
-  else
-    return 0
-  fi
+  printf '%s' "$text" | grep -Eiq "$ASK_PR_RE|$ASK_PHRASE_RE|(^|[^a-z0-9])q[1-9]" || return 0
   sid=$(printf '%s' "$PAYLOAD" | jq -r '.session_id // "unknown" | tostring' 2>/dev/null || printf 'unknown')
   prompt_id=$(printf '%s' "$PAYLOAD" | jq -r '.prompt_id // empty | tostring' 2>/dev/null || true)
   now=$(date +%s)
@@ -252,17 +308,21 @@ ask_record_bounce() {
     [ -n "$prompt_id" ] && [ "$prior_prompt" = "$prompt_id" ] && return 0
     [ "$STOP_HOOK_ACTIVE" = true ] && [ $((now - prior_at)) -lt 600 ] && return 0
   fi
-  ran=$(tail -c 2000000 "$transcript" | jq -R -r -s --arg re "$ASK_CMD_RE" '
-    [split("\n")[] | fromjson? | select(type == "object")] as $e
-    | ([range(0; $e | length) | select(
-        $e[.].type == "user" and ($e[.].isMeta != true)
-        and ((($e[.].message.content | type) == "string")
-          or ([$e[.].message.content[]? | select(.type == "tool_result")] | length) == 0))]
-       | last // -1) as $start
-    | [$e[($start + 1):][] | select(.type == "assistant") | .message.content[]?
-       | select(.type == "tool_use") | (.input.command // empty) | strings | select(test($re))]
-    | length > 0' 2>/dev/null) || return 0
-  [ "$ran" = false ] || return 0
+  turn=$(tail -c 2000000 "$transcript" | jq -R -c -s --arg re "$ASK_CMD_RE" "$ASK_TURN_JQ" 2>/dev/null) || return 0
+  [ -n "$turn" ] || return 0
+  ask_turn_is_captain_chat "$turn" && return 0
+  if stale=$(ask_stale_named "$text"); then
+    :
+  elif [ "$(printf '%s' "$turn" | jq -r '.ran' 2>/dev/null)" != false ]; then
+    return 0
+  elif printf '%s' "$text" | grep -Eiq "$ASK_PHRASE_RE"; then
+    trigger='asks the captain for something'
+  elif [ "$(printf '%s' "$text" | jq -R -s --arg pr "$ASK_PR_RE" "$ASK_SENTENCES_JQ"'
+      [sentences | select(test($pr)) | select(test("\\?[*_)\"'"'"'`]*\\s*$"))] | length > 0' 2>/dev/null)" = true ]; then
+    trigger='asks a question about a PR'
+  else
+    return 0
+  fi
   fm_session_lock_foreign_owner_live "$STATE" && return 0
   tmp="$ASK_BOUNCE_FILE.tmp.$$"
   if ! printf 'session=%s\nprompt=%s\nat=%s\n' "$sid" "$prompt_id" "$now" > "$tmp" 2>/dev/null \
@@ -270,8 +330,13 @@ ask_record_bounce() {
     rm -f "$tmp" 2>/dev/null || true
     return 0
   fi
+  if [ -n "$stale" ]; then
+    printf '●  STALE DASHBOARD ASK: this reply names an ask as still waiting, but %s.\n' "$stale" >&2
+    printf '●  Re-read it with bin/fm-ask.sh show, then end the turn with only the corrected line; do not give the reply again. This bounce happens once per turn.\n' >&2
+    exit 2
+  fi
   printf '●  DASHBOARD ASK RECORD FIRST: this reply %s, but no bin/fm-ask.sh add, update, close or reopen ran this turn.\n' "$trigger" >&2
-  printf '●  File or update the dashboard record with bin/fm-ask.sh first, then give the reply again. This bounce happens once per turn.\n' >&2
+  printf '●  File or update the ask with bin/fm-ask.sh, then end the turn with only its Q line (Q<n> on the dashboard: <title>); do not give the reply again. This bounce happens once per turn.\n' >&2
   exit 2
 }
 ask_record_bounce

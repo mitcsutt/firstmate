@@ -23,7 +23,7 @@ Do not infer this guard's scope, loop safety, or compatibility tradeoffs for tho
 | How long a beacon stays fresh | [Guard grace and the poll cadence](#guard-grace-and-the-poll-cadence) |
 | How each harness blocks or follows up | [Harness integrations](#harness-integrations) |
 | Claude's Stop auto-arm cooperation, block budget, and fail-open | [Claude cooperative mode](#claude-cooperative-mode) |
-| Why a Claude reply naming a PR or asking the captain bounced | [Dashboard ask-record bounce](#dashboard-ask-record-bounce) |
+| Why a Claude reply asking the captain or naming an answered ask bounced | [Dashboard ask-record bounce](#dashboard-ask-record-bounce) |
 | Cursor's parked hook | [Cursor park](#cursor-park) |
 | Antigravity's parked hook and opt-in background supervision | [Antigravity park](#antigravity-park) |
 | Known gaps | [Compatibility limits](#compatibility-limits) |
@@ -473,12 +473,18 @@ A Claude failure notice describes the automatic mechanism as broken and does not
 ### Dashboard ask-record bounce
 
 In `--claude` mode only, and only when `bin/fm-dashboard.sh surface` reports `dashboard` (see [captain surface](configuration.md#captain-surface-configcaptain-surface)), the guard checks the reply before its supervision checks.
-It bounces the Stop once with exit status 2 when the payload's `last_assistant_message` (or, without that field, the transcript's last assistant text) names a GitHub `/pull/<n>` or GitLab `/merge_requests/<n>` `https://` URL or contains one of a short list of explicit ask phrases.
-The bounce tells Firstmate to file or update the dashboard record with `bin/fm-ask.sh` first, then give the reply again.
-A Bash tool call running `fm-ask.sh` `add`, `update`, `close` or `reopen` after the turn's last prompt entry in the transcript suppresses it.
+It reads the reply from the payload's `last_assistant_message`, or without that field from the transcript's last assistant text.
+A turn the captain started by typing in chat never bounces, because a direct chat ask is answered in chat, never turned into a dashboard ask.
+The guard reads the turn's opening prompt entry in the transcript: a `human` or absent `origin.kind` counts as the captain unless the text is a `<task-notification>`, a compaction summary, or Firstmate operational input that `bin/fm-operational-input.sh` recognizes, and any other origin kind does not.
+Any one of those non-captain signals keeps the bounce armed, so a changed transcript shape fails back to the bounce rather than silently disabling it.
+In every other turn the guard bounces the Stop once with exit status 2 in two cases.
+First, the reply names a dashboard ask (`Q<n>`) in a sentence that calls it waiting or open, but `state/asks/Q<n>.json` is answered or closed; the bounce names the answer or close time and tells Firstmate to end the turn with only the corrected line.
+Second, the reply contains one of a short list of explicit ask phrases, or names a GitHub `/pull/<n>` or GitLab `/merge_requests/<n>` `https://` URL inside a sentence that ends in a question mark, and no Bash tool call ran `fm-ask.sh` `add`, `update`, `close` or `reopen` after the turn's opening prompt entry.
+A PR URL in a status line or report is not a trigger.
+That bounce tells Firstmate to file or update the ask, then end the turn with only its Q line, so the captain never reads the same reply twice.
 It bounces at most once per turn: a later Stop with the same `prompt_id`, or a `stop_hook_active` Stop within ten minutes of the bounce, goes through, recorded in `state/.turnend-ask-bounce`.
 Every uncertain case lets the Stop through to the supervision checks unchanged: another surface, no readable transcript, no trigger, a live foreign session-lock owner, or an unwritable bounce record.
-The phrase list is deliberately conservative, so a missed ask is preferred over nagging; `tests/fm-turnend-ask-guard.test.sh` holds the phrase table.
+The phrase and waiting lists are deliberately conservative, so a missed ask is preferred over nagging; `tests/fm-turnend-ask-guard.test.sh` holds the phrase table.
 
 ### Passive adapters
 
@@ -639,7 +645,7 @@ That warning uses `bin/fm-supervision-instructions.sh --repair-line`, so it alwa
 - Malformed input.
 - Exactly-one-path safety.
 
-`tests/fm-turnend-ask-guard.test.sh` covers the dashboard ask-record bounce: surface gating, PR and MR URLs, the ask phrase table, suppression by an `fm-ask.sh` record write in the same turn only, the once-per-turn bound, and the unreadable-transcript pass-through.
+`tests/fm-turnend-ask-guard.test.sh` covers the dashboard ask-record bounce: surface gating, PR and MR URLs only inside a question, the ask phrase table, the Q-line instruction, captain chat turns, operational input, answered or closed asks named as waiting, a replay of sanitized replies the earlier guard bounced (`tests/fixtures/turnend-ask-replay.jsonl`), suppression by an `fm-ask.sh` record write in the same turn only, the once-per-turn bound, and the unreadable-transcript pass-through.
 
 `tests/fm-turnend-foreign-owner-arm-fix.test.sh` runs the extracted isolated executable reproduction against real auto-arm and turn-end guard scripts.
 It proves that a live foreign owner still prevents arming while repeated non-owner Stops receive a diagnostic and exit safely.
