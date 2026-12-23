@@ -1427,6 +1427,7 @@ body > .sr-only { top: 0; left: 0; }
   #view-now .q { padding: 10px 12px; }
   #view-now .answer { margin-top: 8px; padding-top: 8px; }
   #view-now .answer__legend { display: none; }
+  #view-now .answer--multi .answer__legend { display: flex; }
   #view-now .note__add { display: inline-flex; }
   #view-now .answer:not(.note-open) .note { display: none; }
   #view-now .q .actions { flex-wrap: nowrap; gap: 4px; min-width: 0; }

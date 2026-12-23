@@ -252,20 +252,49 @@ test_multi_select_answer_lists_every_pick() {
   ask "$home" add --kind question --multi --title "Which tickets next?" \
     --option "Ticket A" --option "Ticket B" --option "Ticket C" >/dev/null || fail "add Q1"
   ask "$home" add --kind question --title "One only" --option A --option B >/dev/null || fail "add Q2"
+  ask "$home" add --kind question --multi --title "Which repos?" --option A --option B >/dev/null || fail "add Q3"
+  ask "$home" add --kind question --multi --title "Which docs?" --option A --option B >/dev/null || fail "add Q4"
   url=$(start "$home") || fail "start: $url"
   assert_equals true "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id=="Q1") | .multi')" "the state marks the ask multi"
   code=$(post "$url" '{"id":"Q2","revision":1,"action":"answer","choices":["A","B"]}')
   assert_equals 400 "$code" "several picks on a single question are refused"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choices":["Ticket A","Nope"]}')
   assert_equals 400 "$code" "a pick the ask does not offer is refused"
-  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Ticket A"}')
-  assert_equals 400 "$code" "a single choice on a multi ask is refused"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choices":[]}')
+  assert_equals 400 "$code" "an empty selection with no note is refused"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"drop","choices":["Ticket A","Ticket B"]}')
+  assert_equals 400 "$code" "choices only go with an answer"
+  code=$(post "$url" '{"id":"Q3","revision":1,"action":"answer","choice":"A"}')
+  assert_equals 200 "$code" "one pick on a multi ask is accepted (the Herdr sidebar sends only choice): $(cat "$POST_OUT")"
+  assert_equals "A" "$(field "$home" Q3 '.answer.choices | join("|")')" "the single pick is recorded as choices[]"
+  code=$(post "$url" '{"id":"Q4","revision":1,"action":"answer","choices":["A","A","B"]}')
+  assert_equals 200 "$code" "duplicate picks are accepted"
+  assert_equals "A|B" "$(field "$home" Q4 '.answer.choices | join("|")')" "duplicates are recorded once"
   code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choices":["Ticket A","Ticket C"],"note":"B waits"}')
   assert_equals 200 "$code" "two picks are accepted: $(cat "$POST_OUT")"
   assert_equals "Ticket A|Ticket C" "$(field "$home" Q1 '.answer.choices | join("|")')" "the answer carries choices[]"
   assert_equals answered "$(field "$home" Q1 .status)" "the ask is answered"
   assert_contains "$(note_of "$home" Q1)" "Ticket A; Ticket C | comment: B waits" "the inbox note lists both picks"
   pass "a multi-select answer carries every pick to firstmate"
+}
+
+test_page_keeps_a_single_pick_when_the_question_updates() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(make_home pageupd)
+  add_notifier "$home"
+  ask "$home" add --kind question --title "Which one?" --option Alpha --option Beta >/dev/null || fail "add question"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-upd-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  page_eval "[...document.querySelectorAll('.opt')].find((o) => o.dataset.label === 'Alpha').click()" >/dev/null
+  ask "$home" update Q1 --context "More detail now." >/dev/null || { chrome-devtools-axi stop >/dev/null 2>&1; fail "update Q1"; }
+  sleep 2
+  out=$(page_eval "[...document.querySelectorAll('.opt')].find((o) => o.dataset.label === 'Alpha').getAttribute('aria-checked') + '+' + (document.querySelector('.strip--warn')?.textContent.includes('updated this question') ? 'strip' : 'nostrip')")
+  chrome-devtools-axi stop >/dev/null 2>&1
+  assert_contains "$out" "true+strip" "the pick survives the update and the updated-question strip shows"
+  pass "a single pick survives a question update on the page"
 }
 
 wait_for_answer() {  # <home> <id>; the page holds a send for a few seconds before posting it
@@ -288,6 +317,10 @@ test_page_checkboxes_send_several_picks() {
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-multi-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1
+  chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
+  sleep 1
+  out=$(page_eval "(document.querySelector('.answer__legend').getBoundingClientRect().height > 0) + ' ' + document.querySelector('.answer__legend').textContent")
+  assert_contains "$out" "true Your answerPick one or more" "a multi question shows its Pick one or more line at 1280 px"
   out=$(page_eval "[...document.querySelectorAll('.opt')].map((o) => o.getAttribute('role')).join('+')")
   assert_contains "$out" 'checkbox+checkbox+checkbox' "a multi question shows checkboxes"
   page_eval "['Ticket A', 'Ticket C'].forEach((l) => document.querySelector('.opt[data-label=\"' + l + '\"]').click())" >/dev/null
@@ -2990,6 +3023,7 @@ fm_test_run \
   test_page_answer_reaches_firstmate_and_is_recorded \
   test_multi_select_answer_lists_every_pick \
   test_page_checkboxes_send_several_picks \
+  test_page_keeps_a_single_pick_when_the_question_updates \
   test_answers_are_refused_when_unsafe_or_stale \
   test_summary_view_drops_bulk_and_adds_counts_and_order \
   test_herdr_header_answers_are_recorded_via_herdr \

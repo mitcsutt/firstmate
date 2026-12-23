@@ -1713,6 +1713,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
 
   async function answerNow(a, via) {
     a = { ...a, choices: a.choices || [] };
+    if (a.choices.length && a.action !== 'answer') throw new HttpError(400, 'choices only go with an answer');
     const t = now();
     if (listAsks(dirs.asks).some((r) => r.id === a.id && isItemized(r))) return answerSignoff(a, t, via);
     let until = null;
@@ -1741,11 +1742,11 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         if (a.choice) throw new HttpError(400, 'send choices or a choice, not both');
         const bad = a.choices.find((c) => !(rec.options || []).some((o) => o.label === c));
         if (bad) throw new HttpError(400, `"${bad}" is not one of ${rec.id}'s options`);
-      } else if (rec.multi && a.action === 'answer' && a.choice) {
-        throw new HttpError(400, `${rec.id} takes several picks; send them as choices`);
       }
     };
     const rec = readAsk(dirs.asks, a.id);
+    // One pick is a valid answer to a pick-several question, and a client that only sends `choice` (the Herdr sidebar) still works.
+    if (rec.multi && a.action === 'answer' && a.choice && !a.choices.length) a = { ...a, choices: [a.choice], choice: '' };
     check(rec);
     const sent = await deliver(rec, { ...a, until });
     return mutateAsk(dirs.asks, a.id, (cur) => {

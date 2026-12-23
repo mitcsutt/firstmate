@@ -512,7 +512,7 @@ function updateAsk(a, r) {
   const n = askFrom(r);
   n.options.forEach((o) => { if (old.size && !old.has(o.raw)) o._new = true; });
   const d = S.drafts[a.id];
-  if (d && d.choices) { d.choices = d.choices.filter((c) => n.options.some((o) => o.label === c)); d.choice = d.choices.join('; ') || null; }
+  if (d && n.multi) { d.choices = d.choices || []; d.choices = d.choices.filter((c) => n.options.some((o) => o.label === c)); d.choice = d.choices.join('; ') || null; }
   else if (d && d.choice && !n.options.some((o) => o.label === d.choice)) d.choice = null;
   const hadDraft = d && (d.choice || (d.note || '').trim());
   Object.assign(a, n, { failed: a.failed });
@@ -895,7 +895,7 @@ function optEl(a, o, i, d) {
   return b;
 }
 function answerEl(a, d) {
-  const sec = h('section', { class: 'answer', id: 'ans-' + a.id, 'aria-label': 'Your answer to ' + a.id });
+  const sec = h('section', { class: 'answer' + (a.multi ? ' answer--multi' : ''), id: 'ans-' + a.id, 'aria-label': 'Your answer to ' + a.id });
   const hasOpts = a.options.length > 0;
   sec.append(h('div', { class: 'answer__legend' }, h('b', { id: 'lg-' + a.id }, hasOpts ? 'Your answer' : 'Your reply'), h('span', null, hasOpts ? (a.multi ? 'Pick one or more, add a note, or both' : 'Pick one, add a note, or both') : 'Write a note')));
   if (hasOpts) sec.append(h('div', { class: 'opts', role: a.multi ? 'group' : 'radiogroup', 'aria-labelledby': 'lg-' + a.id }, a.options.map((o, i) => optEl(a, o, i, d))));
