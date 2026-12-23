@@ -30,9 +30,19 @@ stop_all() {
       [ -n "$home" ] && dash "$home" stop >/dev/null 2>&1
     done < "$STARTED"
   fi
+  if [ -f "$TMP_ROOT/.browser" ]; then
+    command chrome-devtools-axi stop >/dev/null 2>&1
+  fi
   fm_test_cleanup
 }
 trap stop_all EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+chrome-devtools-axi() {  # records that this suite started a browser, so stop_all can stop it on any exit
+  if [ "${1:-}" = open ]; then : > "$TMP_ROOT/.browser"; fi
+  command chrome-devtools-axi "$@"
+}
 
 # shellcheck source=tests/captain-hold-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/captain-hold-helpers.sh"
