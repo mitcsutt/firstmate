@@ -48,7 +48,7 @@ bin/fm-dashboard.sh open                  # opens the page
 
 Every new session runs `bin/fm-dashboard.sh ensure` in the background, so the server follows that file from then on.
 To switch back, write `lavish` to `config/captain-surface` (or delete it) and run `bin/fm-dashboard.sh ensure` to stop the server.
-Optional files: `config/dashboard-port` (default 4390), `config/dashboard-alerts` (`off` silences the desktop alert per question), and `config/dashboard-github` (`off` stops the Done tab reading your merged PRs through `gh`).
+Optional files: `config/dashboard-port` (default 4390), `config/dashboard-alerts` (`off` silences the desktop alert per question), and `config/dashboard-github` (`off` stops the dashboard reading your PRs through `gh`).
 The full reference is the "Captain surface" section of `docs/configuration.md`.
 
 `fm-pr-snapshot.sh` and `fm-prs.sh` need an authenticated `gh`.

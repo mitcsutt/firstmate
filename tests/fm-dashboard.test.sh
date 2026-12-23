@@ -5,7 +5,9 @@
 # and from Herdr, bringing a snoozed
 # ask back, start requests and nudges, plain backlog fields, the done feed,
 # opening files the page shows, serving sign-off images and pages from data/
-# folders, and the captain surface switch.
+# folders, the captain surface switch, the PR block and its pane, the crew
+# pane, the header counters, the one-screen Now layout, and the desktop nudge
+# for a sign-off a day old.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -292,7 +294,7 @@ test_summary_view_drops_bulk_and_adds_counts_and_order() {
   assert_equals null "$(jq -c '.view' <<<"$full")" "the default response has no view field"
   assert_equals null "$(jq -c '.counts' <<<"$full")" "the default response has no counts"
   assert_equals null "$(jq -c '.now' <<<"$full")" "the default response has no order"
-  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1,"review":0,"signoff":0}' "$(jq -c .counts <<<"$sum")" "server-computed counts"
+  assert_equals '{"needs_you":2,"waiting":1,"snoozed":1,"handed_over":1,"review":0,"signoff":0}' "$(jq -c '.counts | {needs_you, waiting, snoozed, handed_over, review, signoff}' <<<"$sum")" "server-computed counts"
   assert_equals '["Q1","Q3"]' "$(jq -c .now <<<"$sum")" "ids that need the captain, in order"
   page_order=$(jq -c '.asks' <<<"$full" | node -e 'const o=require(process.argv[1]);let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(o.nowOrder(JSON.parse(s)))))' "$ROOT/bin/fm-dashboard-ui/order.cjs")
   assert_equals "$(jq -c .now <<<"$sum")" "$page_order" "the page's ordering module gives the same order"
@@ -1330,7 +1332,7 @@ test_signoffs_have_their_own_count_order_and_never_alert() {
   sum=$(curl -sf "${url}api/state?view=summary") || fail "GET summary"
   assert_equals '["Q2","Q3"]' "$(jq -c .signoff <<<"$sum")" "open sign-offs, oldest first"
   assert_equals '["Q1"]' "$(jq -c .now <<<"$sum")" "sign-offs are not questions"
-  assert_equals '{"needs_you":1,"waiting":0,"snoozed":0,"handed_over":0,"review":0,"signoff":2}' "$(jq -c .counts <<<"$sum")" "their own count, and a held one is not snoozed"
+  assert_equals '{"needs_you":1,"waiting":0,"snoozed":0,"handed_over":0,"review":0,"signoff":2}' "$(jq -c '.counts | {needs_you, waiting, snoozed, handed_over, review, signoff}' <<<"$sum")" "their own count, and a held one is not snoozed"
   sleep 0.5
   assert_not_contains "$(cat "$home/notified" 2>/dev/null)" "Page uploads" "a sign-off never raises a desktop alert"
   pass "sign-offs have their own count and order and never alert"
@@ -1448,7 +1450,7 @@ test_draft_prs_become_sign_offs_by_stack_on_the_cache() {
   curl -sf "${url}api/state" >/dev/null
   curl -sf "${url}api/state?view=summary" >/dev/null
   sleep 1
-  assert_equals 1 "$(grep -c '^api graphql' "$home/gh-calls")" "one GitHub read inside the five-minute cache"
+  assert_equals 2 "$(grep -c '^api graphql' "$home/gh-calls")" "one GitHub read, your PRs and the reviews asked of you, inside the two-minute cache"
   assert_equals on "$(jq -r .sources.drafts <<<"$first")" "the source reports on"
   pass "draft PRs become sign-offs by stack on the existing cache"
 }
@@ -1473,6 +1475,222 @@ test_a_stack_firstmate_filed_is_not_duplicated_and_closed_drafts_close() {
   assert_equals closed "$(field "$home" Q2 .status)" "out of draft closes the record"
   assert_equals open "$(field "$home" Q1 .status)" "the filed ask is untouched"
   pass "a stack firstmate filed is not duplicated and closed drafts close"
+}
+
+pr_node() {  # <number> <draft> <rollup|-> <decision|-> [author] [merge-queue position]
+  jq -nc --argjson n "$1" --argjson d "$2" --arg ro "$3" --arg dec "$4" --arg au "${5:-me}" --argjson mq "${6:-0}" '
+    {number:$n,title:("Change "+($n|tostring)),url:("https://github.com/acme/web/pull/"+($n|tostring)),state:"OPEN",isDraft:$d,
+     createdAt:"2026-11-20T00:00:00Z",updatedAt:"2026-11-30T00:00:00Z",headRefOid:"aaaaaaaaaaaaaaaa",baseRefName:"main",headRefName:("b"+($n|tostring)),
+     mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",reviewDecision:(if $dec == "-" then "REVIEW_REQUIRED" else $dec end),
+     repository:{nameWithOwner:"acme/web"},author:{login:$au},assignees:{nodes:[]},baseRef:null,
+     reviewRequests:{nodes:[]},timelineItems:{nodes:[]},reviewThreads:{nodes:[]},
+     reviews:{nodes:(if $dec == "APPROVED" then [{state:"APPROVED",submittedAt:"2026-11-25T00:00:00Z",author:{login:"alice"},commit:{oid:"aaaaaaaaaaaaaaaa"}}]
+       elif $dec == "CHANGES_REQUESTED" then [{state:"CHANGES_REQUESTED",submittedAt:"2026-11-25T00:00:00Z",author:{login:"frank"},commit:{oid:"aaaaaaaaaaaaaaaa"}}] else [] end)},
+     mergeQueueEntry:(if $mq > 0 then {position:$mq,state:"QUEUED"} else null end),
+     commits:{nodes:[{commit:{statusCheckRollup:(if $ro == "-" then null else {state:$ro,contexts:{nodes:(if $ro == "FAILURE" then [{__typename:"CheckRun",name:"lint",conclusion:"FAILURE"}] else [] end)}} end)}}]}}'
+}
+
+fake_gh_prs() {  # <home>; GitHub answers from gh-mine.json, gh-review.json and gh-merged.json in the home
+  local home=$1
+  mkdir -p "$home/fakebin"
+  [ -f "$home/gh-merged.json" ] || printf '[]\n' > "$home/gh-merged.json"
+  cat > "$home/fakebin/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$home/gh-calls"
+case "\$*" in
+  "search prs"*) cat "$home/gh-merged.json" ;;
+  *review-requested*) printf '{"data":{"search":{"nodes":%s}}}\n' "\$(cat "$home/gh-review.json")" ;;
+  *) printf '{"data":{"search":{"nodes":%s}}}\n' "\$(cat "$home/gh-mine.json")" ;;
+esac
+EOF
+  chmod +x "$home/fakebin/gh"
+}
+
+prs_home() {  # <name>; a fleet with one live worker on PR 2, six open PRs of the captain's, one review asked and one merged today
+  local home now
+  home=$(dash_home "$1")
+  now=$(date +%s)
+  jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '{generated:$gen,valid:true,workers:[
+      {id:"fm-fix-2",kind:"ship",project:"acme/web",title:"Fix change 2",state:"working",detail:"Fixing lint",since:($now-600),last_event_at:($now-60),pr:"https://github.com/acme/web/pull/2"}]}' \
+    > "$home/state/home-summary.json"
+  jq -sc . <(pr_node 1 false FAILURE -) <(pr_node 2 false FAILURE -) <(pr_node 3 false SUCCESS APPROVED) \
+    <(pr_node 4 false SUCCESS CHANGES_REQUESTED) <(pr_node 5 true FAILURE -) <(pr_node 6 false SUCCESS APPROVED me 2) > "$home/gh-mine.json"
+  jq -sc . <(pr_node 7 false SUCCESS - bob) > "$home/gh-review.json"
+  jq -nc --arg at "$(iso_ago 60)" '[{repository:{name:"api",nameWithOwner:"acme/api"},number:9,title:"Retry webhooks",url:"https://github.com/acme/api/pull/9",closedAt:$at}]' > "$home/gh-merged.json"
+  fake_gh_prs "$home"
+  printf '%s\n' "$home"
+}
+
+prs_listed() {  # <url> <PR number>; true once the prs block lists that PR of the captain's
+  curl -sf "${1}api/state" | jq -e --argjson n "$2" '.prs.mine | any(.number == $n)' >/dev/null
+}
+
+prs_ready() {  # <url>
+  [ "$(curl -sf "${1}api/state" | jq -r '[.prs.status, (.prs.merged_today | length)] | join(" ")')" = "ok 1" ]
+}
+
+test_prs_block_shows_your_prs_what_needs_you_and_reviews_asked() {
+  local home url body sum calls
+  home=$(prs_home prs-block)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes: $(curl -sf "${url}api/state" | jq -c '.prs | {status, error}')"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'acme/web#1:review:bad acme/web#2:review:- acme/web#3:approved:warn acme/web#4:changes:warn acme/web#5:draft:- acme/web#6:queue:-' \
+    "$(jq -r '[.prs.mine | sort_by(.number)[] | "\(.ref):\(.stage):\(.need.level // "-")"] | join(" ")' <<<"$body")" "each PR has its stage, and only the ones nobody is moving need the captain"
+  assert_equals 'check "lint" failing; nobody is on it|approved; ready for your merge call|frank asked for changes; nobody is on it' \
+    "$(jq -r '[.prs.mine | sort_by(.number)[] | .need.text // empty] | join("|")' <<<"$body")" "each says why it needs the captain"
+  assert_equals 'true|fm-fix-2' "$(jq -r '.prs.mine[] | select(.number == 2) | [.live, .worker.id] | join("|")' <<<"$body")" "a failing PR a live worker owns names that worker and is not flagged"
+  assert_equals 2 "$(jq -r '.prs.mine[] | select(.number == 6) | .merge_queue.position' <<<"$body")" "a queued PR carries its place in the merge queue"
+  assert_equals 'acme/web#7 bob' "$(jq -r '.prs.asked[] | "\(.ref) \(.author)"' <<<"$body")" "reviews asked of the captain are listed apart"
+  assert_equals 'acme/api#9 Retry webhooks' "$(jq -r '.prs.merged_today[] | "\(.ref) \(.title)"' <<<"$body")" "merged today comes from the done feed's read"
+  assert_equals 120 "$(jq -r .prs.refresh_s <<<"$body")" "the read refreshes every two minutes"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals '{"prs_open":6,"prs_need":3,"prs_need_bad":1,"prs_asked":1,"prs_merged_today":1}' \
+    "$(jq -c '.counts | {prs_open, prs_need, prs_need_bad, prs_asked, prs_merged_today}' <<<"$sum")" "the summary counts PRs for the header"
+  calls=$(grep -c '^api graphql' "$home/gh-calls")
+  jq -c '. + [$n]' --argjson n "$(pr_node 8 false SUCCESS -)" "$home/gh-mine.json" > "$home/gh-mine.next" && mv "$home/gh-mine.next" "$home/gh-mine.json"
+  curl -sf "${url}api/state" >/dev/null
+  sleep 2.5
+  assert_equals "$calls" "$(grep -c '^api graphql' "$home/gh-calls")" "no new GitHub read inside the two-minute cache"
+  printf 'working [at=%s]: opened the PR pr=https://github.com/acme/web/pull/8\n' "$(date +%s)" >> "$home/state/fm-fix-8.status"
+  wait_for prs_listed "$url" 8 || fail "a status line naming a new PR refreshes the read at once"
+  pass "the prs block shows the captain's PRs, what needs them and the reviews asked of them"
+}
+
+test_github_off_says_so_and_hides_the_pr_counters() {
+  local home url sum out
+  home=$(prs_home prs-off)
+  url=$(start "$home") || fail "start: $url"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals 'off|0|null|null' "$(jq -r '[.prs.status, (.prs.mine | length), .counts.prs_open, .counts.prs_need] | map(tostring) | join("|")' <<<"$sum")" "with the GitHub read off there is no PR block and no PR count"
+  assert_equals "" "$(cat "$home/gh-calls" 2>/dev/null)" "and GitHub is never called"
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "github off: skip page check, chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-prsoff-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_js "return [[...document.querySelectorAll('#ctrs .ctr')].map((b) => b.dataset.go).join(), document.querySelector('#prBody').textContent, document.querySelectorAll('#crewBody .hm:not(.hm--look)').length, 'end'].join('|')")
+  assert_not_contains "$out" "prs" "the header has no PR counters"
+  assert_contains "$out" "The GitHub read is off, so your pull requests are not shown here." "the PR pane says the read is off"
+  assert_contains "$out" "|1|end" "an install with no second mates shows one crew group"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "with the GitHub read off the PR pane says so and the PR counters hide"
+}
+
+crew_home() {  # <name>; this home's summary carries stage, last sign of life and status lines
+  local home now
+  home=$(dash_home "$1")
+  now=$(date +%s)
+  jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '{generated:$gen,valid:true,workers:[
+      {id:"fm-export",kind:"ship",project:"acme/web",title:"Stream large exports",state:"working",detail:"Checking: tests 4 of 6",source:"run-step",since:($now-3600),last_event_at:($now-300),
+       stage:"checking",active_at:($now-60),notes:[{state:"working",note:"pipeline running",at:($now-180)},{state:"working",note:"tests pass",at:($now-900)},{state:"working",note:"reproduced it",at:($now-1800)}]},
+      {id:"fm-quiet",kind:"scout",project:"acme/web",title:"Plan the gateway move",state:"working",detail:"Reading config",since:($now-7200),last_event_at:($now-2700),
+       stage:"researching",active_at:($now-2700),notes:[{state:"working",note:"reading config",at:($now-2700)}]}]}' > "$home/state/home-summary.json"
+  printf '%s\n' "$home"
+}
+
+test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
+  local home url body sum out
+  home=$(crew_home crew)
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'fm-export:checking:3:pipeline running' "$(jq -r '.fleet.homes[0].workers[] | select(.id == "fm-export") | "\(.id):\(.stage):\(.notes | length):\(.notes[0].note)"' <<<"$body")" "a worker carries its stage and its last three status lines, newest first"
+  jq -e '.fleet.homes[0].workers[] | select(.id == "fm-export") | (.active_at | test("^[0-9]{4}-")) and (.notes[0].at | test("^[0-9]{4}-"))' <<<"$body" >/dev/null || fail "last sign of life and line times are ISO times"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals '{"running":1,"stuck":1,"workers_blocked":0}' "$(jq -c '.counts | {running, stuck, workers_blocked}' <<<"$sum")" "a worker silent for over half an hour counts as stuck, not running"
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "crew: skip page check, chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-crew-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); return [document.querySelector('#crewBody .hm--look') ? 'look' : 'none', r('fm-quiet').classList.contains('look-silent'), r('fm-quiet').querySelector('.state').textContent, r('fm-export').querySelectorAll('.step i.d').length, r('fm-export').querySelector('.step').getAttribute('aria-label'), r('fm-export').querySelector('.wk__line').textContent].join('|')")
+  assert_contains "$out" "look|true|Silent|2|Step 3 of 6: Checking|Checking: tests 4 of 6" "the crew pane pins a silent worker and shows each one's step and what it is doing"
+  page_js "document.querySelector('#crewBody [data-w=fm-export] .wk__hit').click(); return 1" >/dev/null
+  out=$(page_js "return document.querySelector('#crewBody [data-w=fm-export] .tl')?.textContent || 'none'")
+  assert_contains "$out" "working: pipeline running" "a click shows its last status lines"
+  assert_contains "$out" "working: reproduced it" "all three of them"
+  page_js "document.querySelector('#crewSeg [data-crew=running]').click(); return 1" >/dev/null
+  out=$(page_js "return '[' + [...document.querySelectorAll('#crewBody .wk')].map((e) => e.dataset.w).join() + ']'")
+  assert_contains "$out" "[fm-export]" "Running shows only the workers that are running"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the crew pane shows each worker's stage, last sign of life and status lines"
+}
+
+test_page_now_fits_one_screen_with_sign_off_in_view_and_pr_tabs() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home bridge)
+  ask "$home" add --kind question --title "Merge acme/k8s 2231?" --option "Merge it" --option "Needs changes" >/dev/null || fail "add question"
+  ask "$home" add --kind question --title "Which rounding rule?" --option "Half up" --option "Bankers" >/dev/null || fail "add question 2"
+  ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
+  ask "$home" add --kind signoff --subject design --title "Hammock design" --item "Hammocks" >/dev/null || fail "add sign-off 2"
+  ask "$home" add --kind signoff --subject plan --title "Token rotation plan" --item "Token plan" >/dev/null || fail "add sign-off 3"
+  ask "$home" add --kind wait --title "Carol reviews" --waiting-on Carol >/dev/null || fail "add wait"
+  age_ask "$home" Q3 90000
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-bridge-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  out=$(page_js "const b = document.querySelector('#moveBody').getBoundingClientRect(); const s = document.querySelector('#h-signoff').getBoundingClientRect(); return [innerWidth, document.documentElement.scrollHeight <= innerHeight, s.top >= b.top && s.bottom <= b.bottom && s.bottom <= innerHeight, new Set(['#paneMove', '#panePrs', '#paneCrew'].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().top))).size].join('|')")
+  assert_contains "$out" "1440|true|true|1" "at 1440x900 the Now view fits the screen with the sign-off heading in view and the three panes side by side"
+  out=$(page_js "return [...document.querySelectorAll('#ctrs .ctr')].map((b) => b.dataset.go + ':' + b.querySelector('b').textContent + (b.classList.contains('bad') ? '!' : '')).join(' ')")
+  assert_contains "$out" "answer:2! signoff:3! prs:3! asked:1 running:1" "the header counts what waits on the captain, PRs included"
+  out=$(page_js "return [document.querySelector('#grp-signoff').querySelector('.age')?.textContent, document.querySelector('#Q3').classList.contains('so--old')].join('|')")
+  assert_contains "$out" "oldest 1d|true" "the sign-off group says how old the oldest is and marks a day-old one"
+  out=$(page_js "return [document.querySelectorAll('#prStages .stg').length, document.querySelector('.prg--need .n').textContent, [...document.querySelectorAll('#prBody .pr.need')].map((e) => e.dataset.pr.split('/').pop()).sort().join()].join('|')")
+  assert_contains "$out" "6|3|1,3,4" "the PR pane shows the stage bar and pins the PRs that need the captain"
+  page_js "document.querySelector('#prTabs [data-prtab=asked]').click(); return 1" >/dev/null
+  out=$(page_js "return '[' + [...document.querySelectorAll('#prBody .pr')].map((e) => e.dataset.pr.split('/').pop()).join() + ']'")
+  assert_contains "$out" '[7]' "Asked of you lists the reviews asked of the captain"
+  page_js "document.querySelector('#prTabs [data-prtab=merged]').click(); return 1" >/dev/null
+  out=$(page_js "return document.querySelector('#prBody').textContent")
+  assert_contains "$out" "Retry webhooks" "Merged lists what merged today"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return document.querySelector('#prTabs [aria-pressed=true]').dataset.prtab")" "merged" "the tab is remembered across a reload"
+  page_js "document.querySelector('#ctrs [data-go=prs]').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return document.querySelector('#prTabs [aria-pressed=true]').dataset.prtab")" "mine" "the PR counter opens your PRs"
+  chrome-devtools-axi resize 1200 900 >/dev/null 2>&1
+  sleep 0.5
+  out=$(page_js "return [getComputedStyle(document.querySelector('#paneMove > .pane__h')).display, document.querySelector('#panePrs').getBoundingClientRect().top > document.querySelector('#nowMain').getBoundingClientRect().bottom, getComputedStyle(document.querySelector('#ctrs')).display].join('|')")
+  assert_contains "$out" "none|true|none" "below 1280 the old stacked layout returns with the PR and crew panes below"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the Now view fits one screen with the sign-off heading in view, and the PR tabs switch"
+}
+
+nudges() {  # <home>; the day-old sign-off nudges raised so far
+  grep -c 'sign-off' "$1/notified" 2>/dev/null || true
+}
+
+nudged() {  # <home> <count>
+  [ "$(nudges "$1")" = "$2" ]
+}
+
+age_ask() {  # <home> <id> <seconds ago>; backdates when the ask was filed
+  jq --arg at "$(iso_ago "$3")" '.created_at = $at' "$1/state/asks/$2.json" > "$1/state/asks/$2.next" && mv "$1/state/asks/$2.next" "$1/state/asks/$2.json"
+}
+
+test_a_sign_off_a_day_old_raises_one_desktop_nudge() {
+  local home url
+  home=$(dash_home nudge)
+  ask "$home" add --kind signoff --subject plan --title "One token rule" --item "Token rule plan" >/dev/null || fail "add Q1"
+  ask "$home" add --kind signoff --subject plan --title "Fresh plan" --item "Fresh plan" >/dev/null || fail "add Q2"
+  age_ask "$home" Q1 90000
+  url=$(start "$home") || fail "start: $url"
+  wait_for nudged "$home" 1 || fail "a day-old sign-off raises a nudge: $(cat "$home/notified" 2>/dev/null)"
+  assert_contains "$(cat "$home/notified")" "Firstmate: Q1 has waited a day for your sign-off|One token rule|${url}#Q1" "the nudge names the sign-off and opens it"
+  dash "$home" stop >/dev/null
+  url=$(start "$home") || fail "restart: $url"
+  curl -sf "${url}api/state" >/dev/null
+  sleep 2.5
+  assert_equals 1 "$(nudges "$home")" "a restart does not nudge about it again"
+  ask "$home" add --kind signoff --subject plan --title "Third plan" --item "Third plan" >/dev/null || fail "add Q3"
+  age_ask "$home" Q2 90000
+  age_ask "$home" Q3 100000
+  wait_for nudged "$home" 2 || fail "two more passing a day together raise one nudge: $(cat "$home/notified")"
+  assert_contains "$(tail -1 "$home/notified")" "Firstmate: 2 sign-offs have waited over a day|Fresh plan · Third plan" "several at once share one nudge"
+  pass "a sign-off a day old raises one desktop nudge, once"
 }
 
 test_an_answered_draft_is_not_filed_again_until_its_head_changes() {
@@ -1835,9 +2053,11 @@ test_page_fleet_band_folds_switches_style_and_expands() {
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-fleet-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1.5
-  out=$(page_js "return [document.querySelector('#flSub').textContent, document.querySelectorAll('#flSceneBand .hb-ship').length, document.querySelectorAll('#flSceneBand .hb-boat').length, document.querySelector('#flStrip').getAttribute('aria-label'), FmFleet.stats().running].join('|')")
-  assert_contains "$out" "1 needs you · 1 running · 2 waiting · 1 ready · 1 stopped|4|6|Fleet: 1 needs you" "the band shows every home and worker, and the strip the same summary"
+  out=$(page_js "return [document.querySelector('#flSub').textContent, FmFleet.state.style, document.querySelector('#flSceneBand').hidden, document.querySelector('#flDeckBand').hidden, document.querySelectorAll('#flDeckBand [data-id=fm-login-fix], #flDeckBand [data-id=fm-cart]').length, document.querySelector('#flStrip').getAttribute('aria-label'), FmFleet.stats().running].join('|')")
+  assert_contains "$out" "1 needs you · 1 running · 2 waiting · 1 ready · 1 stopped|ship|true|false|2|Fleet: 1 needs you" "the band shows the fleet on the one Ship by default, and the strip the same summary"
   assert_contains "$out" "|true" "the band animates"
+  out=$(page_js "return [document.querySelectorAll('[data-fl-style=harbour]').length, [...document.querySelectorAll('#flBand [data-fl-style]')].map((b) => b.dataset.flStyle).join()].join('|')")
+  assert_contains "$out" "0|ship,muster,list" "the style switcher no longer offers the Harbour scene"
   page_js "document.querySelector('#flSub .fl-need').click(); return 1" >/dev/null
   out=$(page_js "return [document.querySelector('#flDrTitle').textContent, document.querySelector('.fl-drawer__why').textContent].join('|')")
   assert_contains "$out" "Cart totals round wrongly|Which rounding rule?" "N need you steps to the worker that needs the captain"
@@ -1846,9 +2066,10 @@ test_page_fleet_band_folds_switches_style_and_expands() {
   assert_contains "$out" "true,true" "Escape closes the details panel"
   page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
   sleep 0.5
-  page_js "document.querySelector('#flZoom [data-z=\"1\"]').click(); [...document.querySelectorAll('#flModalFilters .fl-chip')].find((b) => b.textContent.startsWith('Running')).click(); document.querySelector('#flSceneModal .hb-boat.s-working').click(); return 1" >/dev/null
-  out=$(page_js "const s = FmFleet.state; return [s.modal, s.open, s.states.join(), s.camera.px, document.querySelectorAll('#flSceneModal .hb-boat .lbl').length].join('|')")
-  assert_contains "$out" "true|fm-login-fix|working|" "the full fleet opens, filters and opens a worker"
+  page_js "[...document.querySelectorAll('#flModalFilters .fl-chip')].find((b) => b.textContent.startsWith('Running')).click(); return 1" >/dev/null
+  page_js "document.querySelector('#flDeckModal [data-id=fm-login-fix]').click(); return 1" >/dev/null
+  out=$(page_js "const s = FmFleet.state; return [s.modal, s.open, s.states.join(), document.querySelector('#flDeckModal').hidden].join('|')")
+  assert_contains "$out" "true|fm-login-fix|working|false" "the full fleet opens on the Ship, filters and opens a worker"
   chrome-devtools-axi press Escape >/dev/null 2>&1
   out=$(page_js "return [FmFleet.state.modal, FmFleet.state.open].join('|')")
   assert_contains "$out" "true|" "the first Escape closes only the details panel"
@@ -1857,8 +2078,8 @@ test_page_fleet_band_folds_switches_style_and_expands() {
   assert_contains "$out" "false|flExpand|true" "the second closes the full fleet, focus returns to Expand and the band runs again"
   page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
   sleep 0.5
-  out=$(page_js "const s = FmFleet.state; return [s.modal, s.states.join(), s.camera.px].join('|')")
-  assert_contains "$out" "true|working|" "reopening keeps the filters and the camera"
+  out=$(page_js "const s = FmFleet.state; return [s.modal, s.states.join()].join('|')")
+  assert_contains "$out" "true|working" "reopening keeps the filters"
   chrome-devtools-axi press Escape >/dev/null 2>&1
   page_js "document.querySelector('[data-fl-style=list]').click(); document.querySelector('#flFold').click(); return 1" >/dev/null
   out=$(page_js "return [document.querySelector('#flBody').hidden, FmFleet.stats().running].join('|')")
@@ -1870,14 +2091,14 @@ test_page_fleet_band_folds_switches_style_and_expands() {
   page_js "document.querySelector('#flFold').click(); return 1" >/dev/null
   out=$(page_js "return [document.querySelector('#flListBand').hidden, document.querySelectorAll('#flListBand .fl-lrow').length, FmFleet.stats().running].join('|')")
   assert_contains "$out" "false|6|false" "unfolded, the List style lists every worker with no animation"
-  page_js "document.querySelector('[data-fl-style=harbour]').click(); return 1" >/dev/null
+  page_js "localStorage.setItem('fm-dash-fleet-style', JSON.stringify('harbour')); return 1" >/dev/null
   chrome-devtools-axi open "about:blank" >/dev/null 2>&1
   chrome-devtools-axi open "${url}#motion=reduced" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
   sleep 1.5
   page_js "FmFleet.resetStats(); return 1" >/dev/null
   sleep 1
-  out=$(page_js "const s = FmFleet.stats(); return [s.running, s.frames, document.querySelectorAll('#flSceneBand .hb-boat').length].join('|')")
-  assert_contains "$out" "false|0|6" "reduced motion draws a still scene with no animation loop"
+  out=$(page_js "const s = FmFleet.stats(); return [FmFleet.state.style, document.querySelector('#flSceneBand').hidden, s.running, s.frames].join('|')")
+  assert_contains "$out" "ship|true|false|0" "a remembered Harbour style opens as the Ship, and reduced motion draws it still with no animation loop"
   out=$(page_js "document.querySelector('#flStrip').click(); return [document.querySelector('#flPop').hidden, document.querySelectorAll('#flPop li').length].join('|')")
   assert_contains "$out" "false|6" "the header strip opens the fleet pop-up"
   chrome-devtools-axi stop >/dev/null 2>&1
@@ -2210,7 +2431,7 @@ test_reviews_have_their_own_order_count_and_press_wording() {
   assert_equals '["Q3","Q2"]' "$(jq -c .review <<<"$sum")" "reviews: urgent first, then longest asked"
   assert_equals '["Q4"]' "$(jq -c .signoff <<<"$sum")" "a review is not a sign-off"
   assert_equals '["Q1","Q6"]' "$(jq -c .now <<<"$sum")" "a review is not a question, and a record with no kind still needs an answer"
-  assert_equals '{"needs_you":2,"waiting":1,"snoozed":0,"handed_over":0,"review":2,"signoff":1}' "$(jq -c .counts <<<"$sum")" "each section has its own count"
+  assert_equals '{"needs_you":2,"waiting":1,"snoozed":0,"handed_over":0,"review":2,"signoff":1}' "$(jq -c '.counts | {needs_you, waiting, snoozed, handed_over, review, signoff}' <<<"$sum")" "each section has its own count"
   code=$(post "$url" '{"id":"Q2","revision":1,"action":"answer","choice":"Not yet"}')
   assert_equals 200 "$code" "not yet: $(cat "$POST_OUT")"
   assert_equals "sleeping null" "$(field "$home" Q2 '[.status, (.until | tostring)] | join(" ")')" "not yet parks the review with no wake time"
@@ -2285,6 +2506,11 @@ test_page_shows_browser_steps_as_do_this_and_commands_as_terminal() {
 fm_test_run \
   test_page_shows_browser_steps_as_do_this_and_commands_as_terminal \
   test_page_fleet_band_folds_switches_style_and_expands \
+  test_prs_block_shows_your_prs_what_needs_you_and_reviews_asked \
+  test_github_off_says_so_and_hides_the_pr_counters \
+  test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
+  test_a_sign_off_a_day_old_raises_one_desktop_nudge \
+  test_page_now_fits_one_screen_with_sign_off_in_view_and_pr_tabs \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \

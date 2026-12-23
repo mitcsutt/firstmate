@@ -236,8 +236,8 @@ With `dashboard` selected, a Claude primary's turn-end guard bounces once a repl
 | --- | --- |
 | `config/dashboard-port` | The local port, default 4390; `FM_DASHBOARD_PORT` overrides it. |
 | `config/dashboard-alerts` | `off` silences the desktop alert for each new question. |
-| `config/dashboard-github` | `off` stops the Done tab reading your merged PRs from GitHub (`gh`); `FM_DASHBOARD_GITHUB` overrides it. |
-| `config/dashboard-draft-prs` | `on` shows your own draft PRs on GitHub as sign-offs under "Your queue", "To sign off", one per stack of drafts in merge order; absent or anything else means off, and it stays off while `dashboard-github` is off (`FM_DASHBOARD_DRAFT_PRS` overrides it). It reads through the same five-minute GitHub read as the Done tab and never writes to GitHub. |
+| `config/dashboard-github` | `off` stops the dashboard reading GitHub (`gh`): the Done tab's merged PRs and the Now view's pull-request pane and counters, which then say the read is off; `FM_DASHBOARD_GITHUB` overrides it. |
+| `config/dashboard-draft-prs` | `on` shows your own draft PRs on GitHub as sign-offs under "Your queue", "To sign off", one per stack of drafts in merge order; absent or anything else means off, and it stays off while `dashboard-github` is off (`FM_DASHBOARD_DRAFT_PRS` overrides it). It reads through the same two-minute read of your open PRs as the pull-request pane and never writes to GitHub. |
 | `config/dashboard-draft-prs-ignore` | `owner/repo` names, one per line (`#` starts a comment), whose drafts that source leaves out. |
 | `config/dashboard-internal-host` | One bare hostname, such as `tools.example.com`; the page labels links to that host "internal page". Absent or empty means no such label. |
 

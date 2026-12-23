@@ -95,16 +95,51 @@
       .sort((a, b) => Number(Boolean(b.urgent)) - Number(Boolean(a.urgent)) || at(a, 'requested_at') - at(b, 'requested_at') || num(a) - num(b)).map((r) => r.id);
   }
 
-  function counts(asks, waitingHolds) {
+  const DAY_MS = 86400000;
+  // A running worker with no sign of life for this long reads as silent.
+  const SILENT_MS = 30 * 60000;
+
+  // Why a worker needs a look, or null: blocked (an open question names it, so the captain),
+  // stuck (Firstmate is untangling it), unknown (its state cannot be read), or silent (running,
+  // with no sign of life for SILENT_MS). The last sign of life is active_at, else last_event_at.
+  function workerLook(w, nowMs = Date.now()) {
+    if (w.state === 'blocked') return 'blocked';
+    if (w.tangled) return 'stuck';
+    if (w.unknown) return 'unknown';
+    const seen = Date.parse(w.active_at || w.last_event_at || '');
+    if (w.state === 'working' && Number.isFinite(seen) && nowMs - seen >= SILENT_MS) return 'silent';
+    return null;
+  }
+
+  // The header counters. `prs` is the server's prs block and `fleet` its fleet block; either may be
+  // absent. PR counters are null while the GitHub read is off or has not answered yet, so a reader
+  // hides them rather than showing a zero it does not know.
+  function counts(asks, waitingHolds, { prs = null, fleet = null, now = Date.now() } = {}) {
+    const signoffs = asks.filter(isSignoffOpen);
+    const born = signoffs.map((r) => Date.parse(r.created_at)).filter(Number.isFinite);
+    const workers = fleet && Array.isArray(fleet.homes) ? fleet.homes.flatMap((hm) => hm.workers || []) : [];
+    const looks = workers.map((w) => workerLook(w, now));
+    const known = prs && prs.status === 'ok';
+    const mine = known ? prs.mine || [] : [];
     return {
       needs_you: asks.filter(isOpen).length,
       waiting: asks.filter((r) => sectionOf(r) === 'waiting' && r.status !== 'closed').length + (waitingHolds || []).length,
       snoozed: asks.filter(isSnoozed).length,
       handed_over: asks.filter(isHandedOver).length,
       review: asks.filter(isReviewOpen).length,
-      signoff: asks.filter(isSignoffOpen).length,
+      signoff: signoffs.length,
+      signoff_old: born.filter((t) => now - t >= DAY_MS).length,
+      signoff_oldest: born.length ? new Date(Math.min(...born)).toISOString() : null,
+      prs_open: known ? mine.length : null,
+      prs_need: known ? mine.filter((p) => p.need).length : null,
+      prs_need_bad: known ? mine.filter((p) => p.need && p.need.level === 'bad').length : null,
+      prs_asked: known ? (prs.asked || []).length : null,
+      prs_merged_today: prs && Array.isArray(prs.merged_today) ? prs.merged_today.length : null,
+      running: workers.filter((w, i) => w.state === 'working' && !looks[i]).length,
+      stuck: looks.filter((l) => l === 'stuck' || l === 'unknown' || l === 'silent').length,
+      workers_blocked: looks.filter((l) => l === 'blocked').length,
     };
   }
 
-  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook };
+  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook, workerLook, SILENT_MS };
 }));

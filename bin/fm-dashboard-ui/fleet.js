@@ -1,7 +1,8 @@
-// The fleet on the dashboard: the band above "Needs you" on Now (Harbour scene, Ship, Muster or List), the
+// The fleet on the dashboard: the strip above the panes on Now (Ship, Muster or List), the
 // full-screen fleet, the strip and pop-up in the header on every tab, the details panel and the
-// needs-you announcer. It renders only the server's `fleet` block (bin/fm-dashboard.mjs owns its
-// shape). app.js calls init() once with its helpers, so the band's fold uses the same remembered
+// needs-you announcer. The Harbour scene (harbour.js, one boat per home) is still built but no
+// longer offered; a remembered Harbour choice opens as Ship. It renders only the server's `fleet`
+// block (bin/fm-dashboard.mjs owns its shape). app.js calls init() once with its helpers, so the band's fold uses the same remembered
 // folds as the other sections, and update() with each snapshot's fleet.
 (function () {
   'use strict';
@@ -15,7 +16,7 @@
   const QUIET = 'All quiet. Every ship at anchor; new work rows out from its mate as soon as it starts.';
   let D = null;
   const F = {
-    fleet: null, style: 'harbour', modal: false, pop: false, open: null, filt: false, key: false, mkey: true,
+    fleet: null, style: 'ship', modal: false, pop: false, open: null, filt: false, key: false, mkey: true,
     homes: new Set(), states: new Set(), project: '', hideIdle: false, filtersOpen: false, cam: null, prev: null,
   };
   let band = null;
@@ -41,7 +42,7 @@
   const bandOpen = () => D.foldOf('sec:fleet');
   const harbour = () => F.style === 'harbour';
   const decky = () => F.style === 'ship' || F.style === 'muster';
-  const STYLES = ['harbour', 'ship', 'muster', 'list'];
+  const STYLES = ['ship', 'muster', 'list'];
 
   function lineParts(c) {
     if (!c.workers) return [['', 'All quiet. Nothing running.']];
@@ -409,8 +410,8 @@
 
   function init(deps) {
     D = deps;
-    const saved = D.store.get('fleet-style', 'harbour');
-    F.style = STYLES.includes(saved) ? saved : 'harbour';
+    const saved = D.store.get('fleet-style', 'ship');
+    F.style = STYLES.includes(saved) ? saved : 'ship';
     F.mkey = D.store.get('fleet-key', true) !== false;
     band = window.Harbour.create($('#flSceneBand canvas'), $('#flSceneBand .fl-scene__ov'), sceneOpts('band'));
     modal = window.Harbour.create($('#flSceneModal canvas'), $('#flSceneModal .fl-scene__ov'), sceneOpts('modal'));
@@ -422,7 +423,7 @@
 
   const scene = () => (decky() ? (F.modal ? deckModal : deckBand) : F.modal ? modal : band);
   window.FmFleet = {
-    init, update,
+    init, update, open: (id) => openWorker(id),
     get state() { return { style: F.style, modal: F.modal, open: F.open, pop: F.pop, homes: [...F.homes], states: [...F.states], project: F.project, camera: F.modal ? modal.camera() : F.cam, bandOpen: D ? bandOpen() : null }; },
     stats: () => scene().stats(),
     geometry: () => (decky() ? scene().geometry() : null),

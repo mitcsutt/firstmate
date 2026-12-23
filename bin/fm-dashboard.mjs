@@ -4,7 +4,9 @@
 // operator-facing usage; this file owns the HTTP surface. It renders the ask
 // records owned by bin/fm-ask.mjs plus the waiting-on holds in
 // state/captain-view.json, pushes every change to open pages over server-sent
-// events, and raises a desktop notification when a question needs the captain.
+// events, and raises a desktop notification when a question needs the captain,
+// and once when a sign-off has waited a day (state/dashboard/signoff-nudges.json
+// remembers which were sent).
 // It also shows this home's backlog (through bin/fm-tasks-axi.sh) and a feed of
 // finished work, and hands a "work on this now" request for a queued item to
 // firstmate the same way it hands over answers.
@@ -14,11 +16,13 @@
 //   GET  /api/state          the current snapshot (schema fm-dashboard-state.v1)
 //   GET  /api/events         server-sent events; one `state` event per change
 //                            Either takes ?view=summary: no done feed or backlog items,
-//                            plus `counts` and `now` (ask ids that need the captain, in
+//                            plus `counts` (order.cjs counts(): the asks' counts and the page's
+//                            header counters, its PR counters null while the GitHub read is off)
+//                            and `now` (ask ids that need the captain, in
 //                            the page's order, from bin/fm-dashboard-ui/order.cjs), `review`
 //                            (ids of the reviews others asked the captain for, urgent first) and
 //                            `signoff` (ids of the finished work waiting on the captain's go-ahead).
-//                            Both views carry `fleet` (below).
+//                            Both views carry `fleet` and `prs` (below).
 //   POST /api/answer         answer, defer, drop or bring back one ask (JSON, see answer());
 //                            a sign-off or review is answered with one of its actions, for one item or all
 //   POST /api/work           ask firstmate to start a queued item, turn a held one into a
@@ -69,9 +73,23 @@
 // cached for GITHUB_TTL_MS and
 // is skipped when config/dashboard-github (or FM_DASHBOARD_GITHUB) says off.
 //
+// `prs` comes from one bin/fm-prs.sh mine review read on a PRS_TTL_MS (2 min) cache, read again at
+// once when a state/*.status line carries a pr= URL not seen before. Shape:
+//   { status: off|pending|ok|error, error, checked_at, refresh_s, capped: [mine|review cut at the
+//     page cap], merged_today: [{url, at, repo, number, ref, title}] (from the done feed's GitHub read),
+//     mine: [row], asked: [row] }
+//   row: { url, repo, number, ref, title, author, draft, stage (fm-prs.sh), age_days, checks,
+//          failing_checks, sync, review, requested, changes_requested_by, threads_open, reply_needed,
+//          merge_queue, base, why, owner, worker {id, home, label, state} | null, live, need }
+// `mine` are the captain's open PRs and `asked` the reviews others asked of them. live is true while
+// a working, waiting or blocked worker owns the PR (its pr, or fm-prs.sh's owner). need {level:
+// bad|warn, text} says why a PR of the captain's that no live worker owns waits on them (prNeed):
+// failing checks (bad), changes asked, approved and unmerged, a conflict, or comments to answer;
+// a draft is flagged only for changes or approval, a merge-queue PR never. While the GitHub read is
+// off the block is status off with empty lists.
+//
 // An opt-in source (config/dashboard-draft-prs `on`, off by default, and never while the GitHub
-// read is off) turns the captain's own draft PRs into sign-off asks: bin/fm-prs.sh mine on the same
-// GITHUB_TTL_MS cache, one ask per stack of drafts (a PR whose base branch is another's head
+// read is off) turns the captain's own draft PRs into sign-off asks from the same read, one ask per stack of drafts (a PR whose base branch is another's head
 // branch), found again by source_ref. A stack a sign-off ask firstmate filed already holds is left
 // to that ask. The record is rewritten only when the set of PRs changes and closed once none is a
 // draft; checks, comments and the checked-at time are overlaid on each snapshot and never stored,
@@ -88,9 +106,12 @@
 //               source: live|local-ledger|remote-ledger-cache, reachable, observed_at, reason,
 //               open: {backend, target} | null,
 //               workers: [{ id, kind: ship|scout, project, title, state, detail, harness, model,
-//                           effort, since, last_event_at, pr, report, waiting_on, question, open }] }] }
+//                           effort, since, last_event_at, pr, report, waiting_on, question, open,
+//                           unknown, stage, active_at, notes: [{state, note, at}] }] }] }
 // state is working, waiting (paused or parked), blocked (also any open question), done or failed;
-// unknown reads as waiting with detail "State unknown". Workers come sorted: blocked, working,
+// unknown reads as waiting with detail "State unknown" and unknown: true. stage, active_at and notes
+// come from the summary (bin/fm-fleet-snapshot.sh owns them); with the GitHub read on, a worker
+// whose PR is under review moves to stage review, and one whose PR merged to landed. Workers come sorted: blocked, working,
 // waiting, done, failed, then oldest first. A summary without workers[] falls back to its
 // endpoints[] ids. A home whose summary is missing, unreadable or older than 15 minutes is
 // reachable: false with a plain reason, and keeps its last workers. The summary files are on the
@@ -166,6 +187,7 @@ const DONE_DAYS = 30;
 const DAY_MS = 86400000;
 const BACKLOG_TTL_MS = 30000;
 const GITHUB_TTL_MS = 5 * 60000;
+const PRS_TTL_MS = 2 * 60000;
 const STATUS_TAIL_BYTES = 256 * 1024;
 const FLEET_STALE_MS = 15 * 60000;
 const SUMMARY_MAX_BYTES = 4 * 1024 * 1024;
@@ -499,6 +521,10 @@ export function fleetWorkers(sum, skip = new Set()) {
         waiting_on: w.waiting_on ?? null,
         question: w.question ?? null,
         open: w.open && w.open.target ? { backend: w.open.backend ?? null, target: w.open.target } : null,
+        unknown: raw === 'unknown',
+        stage: typeof w.stage === 'string' ? w.stage : null,
+        active_at: epochIso(w.active_at),
+        notes: Array.isArray(w.notes) ? w.notes.slice(0, 3).map((n) => ({ state: n.state || '', note: n.note || '', at: epochIso(n.at) })) : [],
       };
     })
     : (Array.isArray(sum.endpoints) ? sum.endpoints : []).filter((e) => e && e.id && !skip.has(e.id)).map((e) => ({
@@ -506,6 +532,7 @@ export function fleetWorkers(sum, skip = new Set()) {
       detail: e.state === 'unknown' || !e.state ? 'State unknown' : '', harness: null, model: null, effort: null, since: null,
       last_event_at: null, pr: null, report: false, waiting_on: null, question: null,
       open: e.endpoint && e.endpoint.target ? { backend: e.endpoint.backend ?? null, target: e.endpoint.target } : null,
+      unknown: e.state === 'unknown' || !e.state, stage: null, active_at: null, notes: [],
     }));
   return rows.sort((a, b) => FLEET_ORDER.indexOf(a.state) - FLEET_ORDER.indexOf(b.state)
     || String(a.since || '').localeCompare(String(b.since || '')) || a.id.localeCompare(b.id));
@@ -535,6 +562,74 @@ export function fleetCounts(homes) {
   return c;
 }
 
+const PR_LIVE = new Set(['working', 'waiting', 'blocked']);
+
+// Why one of the captain's open PRs needs them, or null while a live worker is on it, it is in a
+// merge queue, or nothing about it waits on the captain.
+export function prNeed(p, live) {
+  if (live || ['merged', 'closed', 'queue'].includes(p.stage)) return null;
+  const draft = p.stage === 'draft';
+  const failing = p.failing_checks || [];
+  if (p.checks === 'fail' && !draft) {
+    const what = failing.length ? `check "${failing[0]}"${failing.length > 1 ? ` and ${failing.length - 1} more` : ''}` : 'checks';
+    return { level: 'bad', text: `${what} failing; nobody is on it` };
+  }
+  if (p.stage === 'changes') return { level: 'warn', text: `${(p.changes_requested_by || [])[0] || 'a reviewer'} asked for changes; nobody is on it` };
+  if (p.stage === 'approved') return { level: 'warn', text: 'approved; ready for your merge call' };
+  if (p.sync === 'conflict' && !draft) return { level: 'warn', text: `conflicts with ${p.base || 'its base'}; nobody is on it` };
+  if (p.reply_needed > 0 && !draft) return { level: 'warn', text: `${p.reply_needed} comment${p.reply_needed === 1 ? '' : 's'} waiting on your reply` };
+  return null;
+}
+
+const prRef = (url) => {
+  const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(url || ''));
+  return m ? { repo: m[1], number: Number(m[2]), ref: `${m[1]}#${m[2]}` } : null;
+};
+
+// The prs block from one bin/fm-prs.sh read, joined to the fleet so a PR a live worker owns is not
+// flagged; `mine` are the captain's open PRs, `asked` the ones others asked them to review.
+export function prsBlock(read, fl, merged) {
+  const byUrl = new Map();
+  const byId = new Map();
+  for (const hm of fl.homes) {
+    for (const w of hm.workers) {
+      const who = { id: w.id, home: hm.id, label: hm.kind === 'main' ? 'Firstmate' : hm.label, state: w.state, live: PR_LIVE.has(w.state) };
+      if (!byId.has(w.id)) byId.set(w.id, who);
+      if (w.pr && (!byUrl.has(w.pr) || who.live)) byUrl.set(w.pr, who);
+    }
+  }
+  const row = (p) => {
+    const w = byUrl.get(p.url) || (p.owner && byId.get(p.owner)) || null;
+    const live = Boolean(w && w.live);
+    const sources = p.sources || [];
+    return {
+      url: p.url, repo: p.repo, number: p.number, ref: `${p.repo}#${p.number}`, title: p.title, author: p.author, draft: Boolean(p.draft),
+      stage: p.stage || (p.draft ? 'draft' : 'review'), age_days: p.age_days ?? null, checks: p.checks, failing_checks: p.failing_checks || [],
+      sync: p.sync, review: p.review, requested: (p.requested || []).map((r) => r.login), changes_requested_by: p.changes_requested_by || [],
+      threads_open: p.threads_open || 0, reply_needed: p.reply_needed || 0, merge_queue: p.merge_queue || null, base: p.base || null,
+      why: p.why || null, owner: p.owner || null, worker: w ? { id: w.id, home: w.home, label: w.label, state: w.state } : null, live,
+      need: sources.includes('mine') ? prNeed(p, live) : null,
+    };
+  };
+  const prs = read.prs || [];
+  return {
+    status: read.status, error: read.error || null, checked_at: read.at ? new Date(read.at).toISOString() : null,
+    refresh_s: PRS_TTL_MS / 1000, capped: read.capped || [],
+    mine: prs.filter((p) => (p.sources || []).includes('mine')).map(row),
+    asked: prs.filter((p) => (p.sources || []).includes('review') && !(p.sources || []).includes('mine')).map(row),
+    merged_today: merged,
+  };
+}
+
+// A ship's PR moves its stage on: from PR open, one in review, changes, approved or a merge queue
+// is in review, and from any step a merged one has landed.
+export function prStage(w, open, mergedUrls) {
+  if (!w.pr || w.kind === 'scout' || w.stage === 'landed') return w.stage;
+  if (mergedUrls.has(w.pr)) return 'landed';
+  const p = open.get(w.pr);
+  return w.stage === 'pr' && p && ['review', 'changes', 'approved', 'queue'].includes(p.stage) ? 'review' : w.stage;
+}
+
 export function createDashboard({ env = process.env, now = () => new Date() } = {}) {
   const dirs = homeDirs(env);
   const dataDir = env.FM_DATA_OVERRIDE || path.join(dirs.home, 'data');
@@ -543,6 +638,9 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   let backlogCache = { at: 0, sig: '', value: null };
   let github = { at: 0, status: 'pending', items: [], running: false, error: null };
   let drafts = { at: 0, status: 'off', prs: [], running: false, error: null };
+  let prRead = { at: 0, status: 'pending', prs: [], capped: [], running: false, error: null, force: false };
+  const statusPrs = { files: new Map(), seen: new Set(), primed: false };
+  const nudgeFile = path.join(dirs.state, 'dashboard', 'signoff-nudges.json');
   const uiDir = path.join(dirs.root, 'bin', 'fm-dashboard-ui');
   const runDir = path.join(dirs.state, 'dashboard');
   const handledDir = path.join(dirs.state, 'inbox', 'handled');
@@ -955,51 +1053,107 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     }
   }
 
-  // Reads the captain's open PRs through bin/fm-prs.sh on the GitHub cache. A failed read keeps
+  // A worker reporting a PR it has not been seen with forces the next PR read, so a new PR shows
+  // within one refresh rather than waiting out PRS_TTL_MS. Only status files that changed are read.
+  function watchStatusPrs() {
+    let names = [];
+    try {
+      names = fs.readdirSync(dirs.state).filter((n) => n.endsWith('.status'));
+    } catch {
+      return;
+    }
+    let fresh = false;
+    for (const name of names) {
+      const file = path.join(dirs.state, name);
+      let st;
+      try {
+        st = fs.statSync(file);
+      } catch {
+        continue;
+      }
+      if (statusPrs.files.get(name) === st.mtimeMs) continue;
+      statusPrs.files.set(name, st.mtimeMs);
+      let text = '';
+      try {
+        const len = Math.min(st.size, STATUS_TAIL_BYTES);
+        const buf = Buffer.alloc(len);
+        const fd = fs.openSync(file, 'r');
+        try {
+          fs.readSync(fd, buf, 0, len, st.size - len);
+        } finally {
+          fs.closeSync(fd);
+        }
+        text = buf.toString('utf8');
+      } catch {
+        continue;
+      }
+      for (const m of text.matchAll(/(?:^|\s)pr=(https?:\/\/\S+)/g)) {
+        if (statusPrs.seen.has(m[1])) continue;
+        statusPrs.seen.add(m[1]);
+        if (statusPrs.primed) fresh = true;
+      }
+    }
+    statusPrs.primed = true;
+    if (fresh) prRead.force = true;
+  }
+
+  // Reads the captain's open PRs and the reviews asked of them through one bin/fm-prs.sh mine review
+  // run on a PRS_TTL_MS cache. The same read feeds the opt-in draft sign-offs. A failed read keeps
   // what was known and touches no record.
-  function refreshDrafts(all) {
+  function refreshPrs(all) {
+    if (githubSetting() === 'off') {
+      prRead = { at: 0, status: 'off', prs: [], capped: [], running: false, error: null, force: false };
+    }
     if (draftsSetting() === 'off') {
       if (drafts.status !== 'off') drafts = { at: 0, status: 'off', prs: [], running: false, error: null };
       closeDraftRecords(all, 'The GitHub draft source was turned off.');
-      return;
     }
-    if (drafts.running || (drafts.at && Date.now() - drafts.at < GITHUB_TTL_MS)) return;
-    drafts = { ...drafts, status: drafts.status === 'off' ? 'pending' : drafts.status, running: true };
+    if (githubSetting() === 'off') return;
+    watchStatusPrs();
+    if (prRead.running || (prRead.at && !prRead.force && Date.now() - prRead.at < PRS_TTL_MS)) return;
+    prRead = { ...prRead, status: prRead.status === 'off' ? 'pending' : prRead.status, running: true, force: false };
     let out = '';
     let err = '';
-    const finish = (status, prs, error) => {
-      drafts = { at: Date.now(), status, prs: status === 'ok' ? prs : drafts.prs, running: false, error };
-      if (status === 'ok') {
+    const finish = (status, doc, error) => {
+      const at = Date.now();
+      prRead = { ...prRead, at, status, prs: status === 'ok' ? doc.prs : prRead.prs, capped: status === 'ok' ? doc.capped || [] : prRead.capped, running: false, error };
+      if (status === 'ok' && draftsSetting() === 'on') {
+        const mine = doc.prs.filter((p) => (p.sources || []).includes('mine')).map((p) => ({
+          repo: p.repo, number: p.number, title: p.title, url: p.url, draft: Boolean(p.draft), base: p.base, head_ref: p.head_ref, head: p.head || null,
+          checks: p.checks, failing_checks: p.failing_checks || [], sync: p.sync, review: p.review,
+          comments: p.reply_needed || 0, commenters: p.commenters || [],
+        }));
+        drafts = { at, status: 'ok', prs: mine, running: false, error: null };
         try {
-          syncDraftRecords(prs);
+          syncDraftRecords(mine);
         } catch (e) {
           drafts.error = e.message;
         }
+      } else if (status !== 'ok' && draftsSetting() === 'on') {
+        drafts = { ...drafts, at, status: 'error', running: false, error };
       }
       schedule();
     };
     let child;
     try {
-      child = spawn(path.join(dirs.root, 'bin', 'fm-prs.sh'), ['mine', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
+      child = spawn(path.join(dirs.root, 'bin', 'fm-prs.sh'), ['mine', 'review', '--json'], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 120000 });
     } catch (e) {
-      finish('error', [], e.message);
+      finish('error', null, e.message);
       return;
     }
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
-    child.on('error', (e) => finish('error', [], e.message));
+    child.on('error', (e) => finish('error', null, e.message));
     child.on('close', (code) => {
-      if (!drafts.running) return;
+      if (!prRead.running) return;
       try {
-        if (code !== 0) throw new Error(err.trim().split('\n').slice(-1)[0] || `fm-prs exit ${code}`);
+        const lines = err.trim().split('\n').filter((l) => l && !/more than \d+ PRs; showing/.test(l));
+        if (code !== 0) throw new Error(lines.slice(-1)[0] || `fm-prs exit ${code}`);
         const doc = JSON.parse(out);
-        finish('ok', doc.prs.map((p) => ({
-          repo: p.repo, number: p.number, title: p.title, url: p.url, draft: Boolean(p.draft), base: p.base, head_ref: p.head_ref, head: p.head || null,
-          checks: p.checks, failing_checks: p.failing_checks || [], sync: p.sync, review: p.review,
-          comments: p.reply_needed || 0, commenters: p.commenters || [],
-        })), null);
+        if (!Array.isArray(doc.prs)) throw new Error('fm-prs printed no PR list');
+        finish('ok', doc, null);
       } catch (e) {
-        finish('error', [], e.message);
+        finish('error', null, e.message);
       }
     });
   }
@@ -1127,7 +1281,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const all = listAsks(dirs.asks);
     const work = readWork();
     refreshGithub();
-    refreshDrafts(all);
+    refreshPrs(all);
     const asks = listAsks(dirs.asks)
       .filter((r) => r.status !== 'closed' || (r.closed_at && new Date(r.closed_at) >= startOfDay))
       .map((r) => {
@@ -1144,6 +1298,18 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       const w = work[i.id];
       return w ? { ...i, work: { ...w, verb: w.verb || 'start', acknowledged: noteHandled(w.note_id), reply: noteReply(w.note_id) } } : i;
     });
+    const fl = fleet();
+    let prs = { status: 'off', error: null, checked_at: null, refresh_s: PRS_TTL_MS / 1000, capped: [], mine: [], asked: [], merged_today: [] };
+    if (githubSetting() !== 'off') {
+      const merged = github.items.filter((g) => new Date(g.at) >= startOfDay).map((g) => {
+        const r = prRef(g.url);
+        return { url: g.url, at: g.at, repo: r ? r.repo : null, number: r ? r.number : null, ref: r ? r.ref : null, title: r ? g.title.replace(/^\S+ \d+: /, '') : g.title };
+      });
+      prs = prsBlock(prRead, fl, merged);
+      const open = new Map(prs.mine.map((p) => [p.url, p]));
+      const mergedUrls = new Set(github.items.map((g) => g.url));
+      for (const hm of fl.homes) hm.workers = hm.workers.map((w) => ({ ...w, stage: prStage(w, open, mergedUrls) }));
+    }
     return {
       schema: 'fm-dashboard-state.v1',
       generated: t.toISOString(),
@@ -1152,7 +1318,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       waiting_holds: waitingHolds().map((h) => ({ ...h, request: waitRequest(work, h.id, h.asked) })),
       backlog: { available: backlog.available, error: backlog.error, items },
       done: doneFeed(all, backlog),
-      fleet: fleet(),
+      fleet: fl,
+      prs,
       sources: { github: github.status, github_error: github.error, drafts: draftsSetting(), drafts_error: drafts.error, done_days: DONE_DAYS, internal_host: readSetting(dirs.config, 'dashboard-internal-host').toLowerCase() },
     };
   }
@@ -1175,8 +1342,12 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   }
 
   function notify(rec, why) {
+    notifyRaw(`Firstmate: ${rec.id} ${why}`, rec.title, `http://127.0.0.1:${port}/#${rec.id}`);
+  }
+
+  function notifyRaw(title, message, url) {
     if (readSetting(dirs.config, 'dashboard-alerts') === 'off') return;
-    const cmd = notifierCommand(`Firstmate: ${rec.id} ${why}`, rec.title, `http://127.0.0.1:${port}/#${rec.id}`);
+    const cmd = notifierCommand(title, message, url);
     if (!cmd) return;
     try {
       const child = spawn(cmd[0], cmd[1], { stdio: 'ignore', detached: true });
@@ -1206,6 +1377,37 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       }
     }
     primed = true;
+    nudgeOldSignoffs(snap);
+  }
+
+  // One desktop notification per sign-off once it has waited a day, remembered in
+  // state/dashboard/signoff-nudges.json so a restart does not repeat it. Several crossing at once
+  // share one notification.
+  function nudgeOldSignoffs(snap) {
+    const t = now().getTime();
+    const open = snap.asks.filter((r) => FmOrder.isSignoffOpen(r));
+    const old = open.filter((r) => t - Date.parse(r.created_at) >= DAY_MS);
+    let done = {};
+    try {
+      done = JSON.parse(fs.readFileSync(nudgeFile, 'utf8')) || {};
+    } catch {
+      // none sent yet
+    }
+    const due = old.filter((r) => !done[r.id]);
+    const openIds = new Set(open.map((r) => r.id));
+    const kept = Object.fromEntries(Object.entries(done).filter(([id]) => openIds.has(id)));
+    if (!due.length && Object.keys(kept).length === Object.keys(done).length) return;
+    if (due.length === 1) notify(due[0], 'has waited a day for your sign-off');
+    else if (due.length > 1) notifyRaw(`Firstmate: ${due.length} sign-offs have waited over a day`, due.map((r) => r.title).join(' · '), `http://127.0.0.1:${port}/`);
+    for (const r of due) kept[r.id] = new Date(t).toISOString();
+    try {
+      fs.mkdirSync(path.dirname(nudgeFile), { recursive: true });
+      const tmp = `${nudgeFile}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(kept, null, 2)}\n`);
+      fs.renameSync(tmp, nudgeFile);
+    } catch (err) {
+      process.stderr.write(`fm-dashboard: sign-off nudge record failed: ${err.message}\n`);
+    }
   }
 
   function summaryOf(snap) {
@@ -1214,7 +1416,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       ...rest,
       view: 'summary',
       backlog: { available: snap.backlog.available, error: snap.backlog.error, count: snap.backlog.items.length },
-      counts: FmOrder.counts(snap.asks, snap.waiting_holds),
+      counts: FmOrder.counts(snap.asks, snap.waiting_holds, { prs: snap.prs, fleet: snap.fleet, now: now().getTime() }),
       now: FmOrder.nowOrder(snap.asks),
       review: FmOrder.reviewOrder(snap.asks),
       signoff: FmOrder.signoffOrder(snap.asks),

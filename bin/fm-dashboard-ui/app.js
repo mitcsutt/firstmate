@@ -584,7 +584,7 @@ function sync(snap) {
     deepLink();
     return;
   }
-  renderHeader(); renderNowHead(); renderQueue(); renderSignoff(); renderRail(); renderBacklog();
+  renderHeader(); renderNowHead(); renderQueue(); renderSignoff(); renderRail(); renderBacklog(); renderBridge();
   const sig = JSON.stringify([snap.done.length, snap.done[0]?.at, S.tray.map((t) => t.stage).join()]);
   if (sig !== S.doneSig) { S.doneSig = sig; renderDone(); } else renderDoneRail();
 }
@@ -651,7 +651,7 @@ function keepAnchor(root, fn) {
 }
 
 /* ================= render: shell ================= */
-function renderAll() { renderHeader(); renderNow(); renderSignoff(); renderRail(); renderBacklog(); renderDone(); }
+function renderAll() { renderHeader(); renderNow(); renderSignoff(); renderRail(); renderBacklog(); renderDone(); renderBridge(); }
 
 function renderHeader() {
   const n = hardAsks().length;
@@ -2257,7 +2257,7 @@ setInterval(() => {
   $$('[data-ago]').forEach((e) => { e.textContent = ago(Number(e.dataset.ago)); });
   $$('[data-dur]').forEach((e) => { e.textContent = dur(NOW() - Number(e.dataset.dur)); });
   $$('[data-checked]').forEach((e) => { const d = dur(NOW() - Number(e.dataset.checked)); e.textContent = d === 'just now' ? 'Checked just now' : `Checked ${d} ago`; e.closest('.q__check')?.classList.toggle('is-old', NOW() - Number(e.dataset.checked) > HOUR); });
-  if (S.loaded) { syncLate(); renderHeader(); }
+  if (S.loaded) { syncLate(); renderHeader(); renderBridge(); }
   if (document.visibilityState === 'visible') store.set('seen', NOW());
 }, 20000);
 
@@ -2758,8 +2758,11 @@ function soCard(r) {
   const days = Math.floor((NOW() - created) / DAY);
   const ctx = soContext(r);
   const look = FmOrder.needsLook(r);
-  const el = h('article', { class: 'so' + (r.urgent ? ' so--urgent' : ''), id: r.id, 'data-open': String(open) });
+  const old = !rv && NOW() - created >= DAY;
+  const el = h('article', { class: 'so' + (r.urgent ? ' so--urgent' : '') + (old ? ' so--old' : ''), id: r.id, 'data-open': String(open) });
   const when = `${rv ? 'asked' : 'finished'} ${ago(created)}`;
+  const go = !open && !rv && unanswered(r).length === n ? optOf(r, 'go') : null;
+  const goLabel = go && (isStack(r) && n > 1 ? subst(go.label_all, n) || go.label : go.label);
   el.append(h('div', { class: 'so__head' },
     h('button', { type: 'button', class: 'so__fold', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Unfold ') + r.title, onclick: () => { setFold('card:' + r.id, !open); renderSignoff(); } }, ico('chev', 'ico--sm')),
     h('span', { class: 'kind ' + st.cls }, ico(st.icon, 'ico--sm'), r.subject === 'pr' && n > 1 ? `Draft PRs · ${n} in order` : st.tag),
@@ -2767,7 +2770,9 @@ function soCard(r) {
     r.urgent ? h('span', { class: 'urgent', title: r.urgent }, 'Urgent') : null,
     h('span', { class: 'grow', style: 'flex:1' }),
     h('span', { class: 'so__meta' }, !open && n > 1 && left < n ? `${n - left} of ${n} ${rv ? 'done' : 'signed off'} · ` : '', !open && look ? h('span', { class: 'stale-tag' }, 'needs a look · ') : '',
-      days >= 3 ? h('span', { class: 'stale-tag' }, when) : when, ' · ', h('span', { class: 'qid' }, r.id))));
+      days >= 3 ? h('span', { class: 'stale-tag' }, when) : rv ? when : h('span', { class: 'age ' + ageCls(NOW() - created) }, when), ' · ', h('span', { class: 'qid' }, r.id)),
+    go ? h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', disabled: SO.sending.has(r.id) || null, title: go.detail || null, onclick: () => soAct(r, 'go', { note: '' }) },
+      ...(soSendingAs(r, 'go') ? [spinner(), SENDING] : [goLabel])) : null));
   if (rv || r.urgent) {
     el.append(h('p', { class: 'so__who' }, rv ? `Asked by ${r.requested_by || 'someone'}` : null, rv && r.urgent ? ' · ' : null, r.urgent ? h('b', null, r.urgent) : null));
   }
@@ -2800,8 +2805,10 @@ const GROUP_TEXT = {
 };
 function queueGroup(g) {
   const t = GROUP_TEXT[g], shown = qShown(g), held = qHeld(g), waiting = qWaiting(g);
+  const oldest = waiting.reduce((m, r) => Math.min(m, Date.parse(r.created_at) || Infinity), Infinity);
   return h('div', { class: 'qgroup', id: 'grp-' + g },
-    h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t', id: 'h-' + g }, t.title), h('span', { class: 'count' }, waiting.length), h('span', { class: 'qgroup__sub' }, t.sub)),
+    h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t', id: 'h-' + g }, t.title), h('span', { class: 'count' }, waiting.length),
+      Number.isFinite(oldest) && g === 'signoff' ? h('span', { class: 'age ' + ageCls(NOW() - oldest) }, `oldest ${short(NOW() - oldest)}`) : null, h('span', { class: 'qgroup__sub' }, t.sub)),
     shown.length ? shown.map(soCard) : h('div', { class: 'empty-line' }, t.empty),
     held.length ? h('details', { class: 'onhold', open: foldOf('onhold:' + g, false) || null, ontoggle: (e) => setFold('onhold:' + g, e.target.open) }, h('summary', null, t.heldTitle(held.length)),
       h('ul', null, held.map((r) => h('li', { 'data-key': r.id }, h('span', { class: 'kind ' + subj(r).cls }, subj(r).tag), h('span', { class: 'grow' }, voice(r.title)),
@@ -2831,6 +2838,7 @@ function renderSignoff() {
     if (!open) host.querySelector('.fold__b').hidden = true;
   });
   if (SO.focus) { const t = host.querySelector(`[data-f="${SO.focus}"]`); SO.focus = null; t?.focus(); }
+  updateSoJump();
 }
 function initFolds() {
   const q = $('#qFold');
@@ -2855,6 +2863,257 @@ function initFolds() {
   }
 }
 
+/* ================= Bridge: header counters, Your move, the PRs pane and the Crew pane ================= */
+const BR = { prTab: store.get('pr-tab', 'mine'), stage: null, crew: store.get('crew-show', 'all'), open: new Set() };
+const PR_STAGES = [
+  { id: 'draft', label: 'Draft' }, { id: 'review', label: 'In review' }, { id: 'changes', label: 'Changes asked' },
+  { id: 'approved', label: 'Approved' }, { id: 'queue', label: 'Merge queue' }, { id: 'merged', label: 'Merged today' },
+];
+const STEPS = {
+  ship: { names: ['Started', 'Building', 'Checking', 'PR open', 'In review', 'Landed'], at: { started: 0, building: 1, checking: 2, pr: 3, review: 4, landed: 5 } },
+  scout: { names: ['Started', 'Researching', 'Writing up', 'Report ready'], at: { started: 0, researching: 1, writing: 2, report: 3 } },
+};
+const LOOK_WORD = { blocked: 'Needs you', stuck: 'Stuck', unknown: 'Unknown', silent: 'Silent' };
+const STATE_WORD = { working: 'Running', waiting: 'Waiting', blocked: 'Needs you', done: 'Ready', failed: 'Stopped' };
+const short = (ms) => { const m = Math.max(0, Math.round(ms / MIN)); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
+const ageCls = (ms) => (ms >= DAY ? 'a3' : ms >= 4 * HOUR ? 'a2' : 'a1');
+const bridgeCounts = () => FmOrder.counts(S.snap.asks, S.snap.waiting_holds || [], { prs: S.snap.prs, fleet: S.snap.fleet, now: NOW() });
+const prRefOf = (url) => { const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(url || '')); return m ? `${m[1]}#${m[2]}` : null; };
+
+function goNow(sel) {
+  if (S.view !== 'now') setView('now');
+  const el = $(sel);
+  if (el) { el.scrollIntoView({ block: 'start', behavior: reduced() ? 'instant' : 'smooth' }); flashEl(el); }
+}
+function goPrs(tab) { BR.prTab = tab; BR.stage = null; store.set('pr-tab', tab); renderPrs(); goNow('#panePrs'); }
+function goCrew(show) { BR.crew = show; store.set('crew-show', show); renderCrew(); goNow('#paneCrew'); }
+function goWorker(id) {
+  if (BR.crew !== 'all' && !$(`#crewBody [data-w="${CSS.escape(id)}"]`)) BR.crew = 'all';
+  BR.open.add(id); renderCrew();
+  const row = $(`#crewBody [data-w="${CSS.escape(id)}"]`);
+  if (row) { row.scrollIntoView({ block: 'nearest' }); flashEl(row); }
+}
+function linkRows(sel, on) { if (sel) for (const el of $$(sel)) el.classList.toggle('is-linked', on); }
+
+function renderCounters() {
+  const box = $('#ctrs');
+  if (!S.snap) return;
+  const c = bridgeCounts();
+  const ctr = (key, n, label, cls, title, go) => h('button', { type: 'button', class: 'ctr' + (n ? (cls ? ' ' + cls : '') : ' zero'), 'data-go': key, title, onclick: go }, h('b', null, String(n)), ' ' + label);
+  const kids = [
+    ctr('answer', c.needs_you, 'to answer', 'bad', 'Questions work is blocked on', () => goNow('#nowMain')),
+    ctr('signoff', c.signoff, c.signoff_old ? `to sign off · ${c.signoff_old} over a day` : 'to sign off', c.signoff_old ? 'bad' : 'warn', 'Finished work waiting on your go-ahead', () => goNow('#grp-signoff')),
+  ];
+  if (c.prs_open !== null) {
+    kids.push(ctr('prs', c.prs_need, `of ${c.prs_open} PRs need you`, c.prs_need_bad ? 'bad' : 'warn', 'Your open PRs that nobody is moving', () => goPrs('mine')),
+      ctr('asked', c.prs_asked, `review${c.prs_asked === 1 ? '' : 's'} asked of you`, '', 'PRs where someone asked for your review', () => goPrs('asked')));
+  }
+  kids.push(ctr('running', c.running, 'running', '', 'Workers running across every home', () => goCrew('running')));
+  if (c.stuck) kids.push(ctr('stuck', c.stuck, 'stuck or silent', 'warn', 'Workers with no recent sign of progress; Firstmate is checking them', () => goCrew('look')));
+  box.replaceChildren(...kids);
+}
+
+function renderMove() {
+  const c = bridgeCounts();
+  $('#moveSub').textContent = c.needs_you + c.signoff ? `${c.needs_you} to answer · ${c.signoff} to sign off` : 'all clear';
+  const n = S.waits.length;
+  $('#moveFoot').replaceChildren(h('span', null, n ? `${plural(n, 'thing')} waiting on others` : 'Nothing waiting on others'), h('span', { class: 'grow' }),
+    n ? h('button', { type: 'button', class: 'linkbtn', onclick: () => { const el = $('#waitH'); el?.scrollIntoView({ block: 'start' }); } }, 'Show') : null);
+}
+
+/* ---------- PRs ---------- */
+function cks(p) {
+  const f = p.failing_checks || [];
+  const text = { pass: '✓ checks', fail: `✗ ${f[0] || 'checks'}`, pending: '● checks', none: '– no checks' }[p.checks] || '– checks';
+  return h('span', { class: 'cks ' + (p.checks || 'none'), title: `checks ${p.checks || 'unknown'}${f.length ? ': ' + f.join(', ') : ''}` }, text);
+}
+function revPill(p) {
+  if (p.review === 'approved') return h('span', { class: 'pill ok' }, 'approved');
+  if (p.review === 'changes') return h('span', { class: 'pill warn' }, 'changes asked');
+  if ((p.requested || []).length) return h('span', { class: 'pill ghost' }, p.requested.join(', '));
+  return p.stage === 'draft' ? null : h('span', { class: 'pill ghost' }, 'no reviewer');
+}
+function stagePill(p) {
+  const s = PR_STAGES.find((x) => x.id === p.stage) || PR_STAGES[1];
+  const cls = { draft: '', review: 'info', changes: 'warn', approved: 'ok', queue: 'acc', merged: 'mrg' }[s.id];
+  return h('span', { class: 'pill ' + cls }, s.id === 'queue' && p.merge_queue ? `merge queue #${p.merge_queue.position}` : s.label.toLowerCase());
+}
+function prRow(p, asked) {
+  const need = asked ? null : p.need;
+  const w = p.worker && p.live ? p.worker : null;
+  const days = Number(p.age_days) || 0;
+  return h('div', {
+    class: 'pr' + (need ? ' need' + (need.level === 'warn' ? ' w' : '') : ''), 'data-key': p.url, 'data-pr': p.url,
+    onmouseenter: () => linkRows(w && `#crewBody [data-w="${CSS.escape(w.id)}"]`, true), onmouseleave: () => linkRows(w && `#crewBody [data-w="${CSS.escape(w.id)}"]`, false),
+  },
+  h('div', { class: 'pr__t' }, h('a', { href: p.url, target: '_blank', rel: 'noopener', class: 'trunc' }, p.title)),
+  h('div', { class: 'pr__m' }, h('span', { class: 'ref' }, p.ref),
+    asked ? [h('span', null, `by ${p.author || 'someone'}`), p.why ? h('span', { class: 'why' + (p.review === 'changes' ? ' warn' : '') }, p.why) : null]
+      : need ? h('span', { class: 'why ' + need.level }, need.text) : [revPill(p), p.sync === 'conflict' ? h('span', { class: 'pill bad' }, 'conflict') : p.sync === 'behind' ? h('span', { class: 'pill ghost' }, 'behind') : null],
+    w ? h('button', { type: 'button', class: 'pr__w', title: 'A worker owns this PR: show it in Crew', onclick: () => goWorker(w.id) }, ico('anchor', 'ico--sm'), w.label) : null),
+  h('div', { class: 'pr__r' }, asked ? null : stagePill(p), h('span', { class: 'pr__ck' }, cks(p), h('span', { class: 'age ' + ageCls(days * DAY) }, days ? days + 'd' : 'today'))));
+}
+function mergedRow(m) {
+  return h('div', { class: 'pr', 'data-key': m.url },
+    h('div', { class: 'pr__t' }, h('a', { href: m.url, target: '_blank', rel: 'noopener', class: 'trunc' }, m.title)),
+    h('div', { class: 'pr__m' }, h('span', { class: 'ref' }, m.ref || '')),
+    h('div', { class: 'pr__r' }, h('span', { class: 'pill mrg' }, `merged ${short(NOW() - Date.parse(m.at))} ago`)));
+}
+function renderPrs() {
+  const p = S.snap && S.snap.prs;
+  const pane = $('#panePrs');
+  if (!p) { pane.hidden = true; return; }
+  pane.hidden = false;
+  const off = p.status === 'off';
+  const mine = p.mine || [], asked = p.asked || [], merged = p.merged_today || [];
+  pane.dataset.status = p.status;
+  $('#prsSub').textContent = off ? 'not read from GitHub' : !p.checked_at ? 'checking GitHub…' : `${mine.length} open`;
+  const tab = (id, label, n) => h('button', { type: 'button', 'data-prtab': id, 'aria-pressed': String(BR.prTab === id), onclick: () => { BR.prTab = id; BR.stage = null; store.set('pr-tab', id); renderPrs(); } }, `${label} ${n}`);
+  $('#prTabs').hidden = off;
+  $('#prTabs').replaceChildren(tab('mine', 'Yours', mine.length), tab('asked', 'Asked of you', asked.length), tab('merged', 'Merged', merged.length));
+  const bar = $('#prStages');
+  bar.hidden = off || BR.prTab !== 'mine' || !mine.length;
+  if (!bar.hidden) {
+    const n = (id) => (id === 'merged' ? merged.length : mine.filter((x) => x.stage === id).length);
+    bar.replaceChildren(...PR_STAGES.map((s) => {
+      const k = n(s.id);
+      const b = h('button', { type: 'button', class: 'stg stg--' + s.id + (BR.stage === s.id ? ' is-on' : '') + (k ? '' : ' is-zero'), 'data-stage': s.id, 'aria-pressed': String(BR.stage === s.id), title: `${s.label}: ${k}`,
+        onclick: () => { if (s.id === 'merged') { BR.prTab = 'merged'; BR.stage = null; } else BR.stage = BR.stage === s.id ? null : s.id; renderPrs(); } },
+      h('span', { class: 'stg__bar' }), h('em', null, h('b', null, String(k)), ' ' + s.label.toLowerCase()));
+      b.style.setProperty('--n', String(Math.max(k, 0.6)));
+      return b;
+    }));
+  }
+  const body = $('#prBody');
+  const kids = [];
+  if (off) kids.push(h('div', { class: 'empty' }, 'The GitHub read is off, so your pull requests are not shown here. It is turned on in config/dashboard-github.'));
+  else if (p.status === 'error' && !mine.length && !asked.length) kids.push(h('div', { class: 'empty' }, `Could not read GitHub: ${p.error || 'no answer'}. Trying again within 2 minutes.`));
+  else if (BR.prTab === 'asked') {
+    if (!asked.length) kids.push(h('div', { class: 'empty' }, 'Nobody is waiting on a review from you.'));
+    kids.push(...[...asked].sort((a, b) => (b.age_days || 0) - (a.age_days || 0)).map((x) => prRow(x, true)));
+  } else if (BR.prTab === 'merged') {
+    if (!merged.length) kids.push(h('div', { class: 'empty' }, 'Nothing merged today yet.'));
+    kids.push(...merged.map(mergedRow));
+  } else if (!mine.length) kids.push(h('div', { class: 'empty' }, p.checked_at ? 'No open PRs. A new one shows here within 2 minutes of opening.' : 'Reading your PRs from GitHub…'));
+  else {
+    const need = mine.filter((x) => x.need);
+    if (need.length && !BR.stage) {
+      kids.push(h('div', { class: 'prg prg--need' }, 'Needs you ', h('span', { class: 'n' }, String(need.length)), h('span', { class: 'grow' }), h('span', { class: 'n n--quiet' }, 'nobody else is moving these')));
+      kids.push(...need.map((x) => prRow(x, false)));
+    }
+    for (const s of PR_STAGES) {
+      if (s.id === 'merged') continue;
+      const g = mine.filter((x) => x.stage === s.id && (BR.stage ? BR.stage === s.id : !x.need));
+      if (!g.length) continue;
+      kids.push(h('div', { class: 'prg' }, h('span', { class: 'dot stg--' + s.id }), s.label + ' ', h('span', { class: 'n' }, String(g.length))));
+      kids.push(...g.map((x) => prRow(x, false)));
+    }
+  }
+  keepFocus(body, () => body.replaceChildren(...kids));
+  const foot = [];
+  if (off) foot.push(h('span', null, 'GitHub read off'));
+  else {
+    foot.push(h('span', null, p.checked_at ? `Checked on GitHub ${short(NOW() - Date.parse(p.checked_at))} ago` : 'Checking GitHub'));
+    if (p.status === 'error') foot.push(h('span', { class: 'warn' }, ' · last read failed'));
+    if ((p.capped || []).length) foot.push(h('span', { class: 'warn' }, ` · showing the first 200 of ${p.capped.map((c) => (c === 'mine' ? 'yours' : 'asked of you')).join(' and ')}`));
+    foot.push(h('span', { class: 'grow' }), h('span', null, 'refreshes every 2m and when a worker reports a PR'));
+  }
+  $('#prFoot').replaceChildren(...foot);
+}
+
+/* ---------- Crew ---------- */
+const crewRank = (look, w) => (look === 'blocked' ? 0 : look ? 1 : w.state === 'working' ? 2 : w.state === 'waiting' ? 3 : 4);
+function stepper(w, look) {
+  const k = STEPS[w.kind === 'scout' ? 'scout' : 'ship'];
+  const fallback = w.state === 'done' ? (w.kind === 'scout' ? 'report' : 'pr') : 'started';
+  const i = k.at[w.stage] ?? k.at[fallback] ?? 0;
+  return h('span', { class: 'step s-' + (look === 'silent' ? 'waiting' : look || w.state), role: 'img', 'aria-label': `Step ${i + 1} of ${k.names.length}: ${k.names[i]}`, title: k.names.map((s, j) => (j === i ? `[${s}]` : s)).join(' → ') },
+    k.names.map((_, j) => h('i', { class: j < i ? 'd' : j === i ? 'c' : '' })));
+}
+function workerRow(w, hm, look, withHome) {
+  const t = NOW();
+  const seen = Date.parse(w.active_at || w.last_event_at || '');
+  const pr = w.pr ? prRefOf(w.pr) || 'PR' : null;
+  const open = BR.open.has(w.id);
+  const line = w.tangled ? w.stuck || w.detail : w.detail;
+  const note = (w.notes || [])[0];
+  let life = null;
+  if (Number.isFinite(seen)) {
+    life = look === 'silent' ? h('span', { class: 'age a2' }, `silent ${short(t - seen)}`)
+      : h('span', { class: 'age a1' }, w.state === 'working' ? `active ${short(t - seen) === 'now' ? 'now' : short(t - seen) + ' ago'}` : `${short(t - seen)} ago`);
+  }
+  const el = h('div', {
+    class: `wk s-${w.state}${look ? ' look-' + look : ''}${open ? ' is-open' : ''}`, 'data-key': `${hm.id}/${w.id}`, 'data-w': w.id,
+    onmouseenter: () => linkRows(w.pr && `#prBody [data-pr="${CSS.escape(w.pr)}"]`, true), onmouseleave: () => linkRows(w.pr && `#prBody [data-pr="${CSS.escape(w.pr)}"]`, false),
+  },
+  h('button', { type: 'button', class: 'wk__hit', 'aria-expanded': String(open), 'aria-label': `${w.title}: ${open ? 'hide' : 'show'} its timeline`, onclick: () => { if (open) BR.open.delete(w.id); else BR.open.add(w.id); renderCrew(); } }),
+  h('div', { class: 'wk__t' }, withHome ? h('span', { class: 'homechip' }, hm.kind === 'main' ? 'Firstmate' : hm.label) : null, h('span', { class: 'trunc' }, w.title), w.kind === 'scout' ? h('span', { class: 'pill ghost' }, 'scout') : null),
+  h('div', { class: 'wk__r' }, h('span', { class: 'state s-' + (look || w.state) }, LOOK_WORD[look] || STATE_WORD[w.state] || 'Waiting')),
+  h('div', { class: 'wk__st' }, stepper(w, look), h('span', { class: 'trunc wk__line' }, line || (note ? note.note : '')), h('span', { class: 'grow' }),
+    pr ? h('a', { class: 'ref', href: w.pr, target: '_blank', rel: 'noopener', title: 'Open the PR' }, pr) : null, life),
+  note && note.note !== line ? h('div', { class: 'wk__n trunc' }, note.note) : null);
+  if (open) {
+    el.append(h('div', { class: 'tl' },
+      (w.notes || []).length ? w.notes.map((n) => h('div', null, h('b', null, n.at ? time(Date.parse(n.at)) : ''), h('span', null, `${n.state}: ${n.note}`))) : h('div', null, h('b'), h('span', null, 'No status lines yet.')),
+      h('div', null, h('b'), h('span', null, h('button', { type: 'button', class: 'linkbtn', onclick: () => window.FmFleet.open(w.id) }, 'Show its details'),
+        w.state === 'blocked' && w.ask ? [' · ', h('button', { type: 'button', class: 'linkbtn', onclick: () => { location.hash = w.ask; } }, 'Answer its question')] : null))));
+  }
+  return el;
+}
+function renderCrew() {
+  const f = S.snap && S.snap.fleet;
+  const pane = $('#paneCrew');
+  if (!f) { pane.hidden = true; return; }
+  pane.hidden = false;
+  const t = NOW();
+  const all = f.homes.flatMap((hm) => hm.workers.map((w) => ({ w, hm, look: FmOrder.workerLook(w, t) })));
+  $('#crewSub').textContent = f.homes.length > 1 ? `${plural(all.length, 'worker')} in ${f.homes.length} homes` : plural(all.length, 'worker');
+  const seg = (id, label) => h('button', { type: 'button', 'data-crew': id, 'aria-pressed': String(BR.crew === id), onclick: () => { BR.crew = id; store.set('crew-show', id); renderCrew(); } }, label);
+  $('#crewSeg').replaceChildren(seg('all', 'All'), seg('running', 'Running'), seg('look', 'Needs a look'));
+  const sort = (xs) => xs.sort((a, b) => crewRank(a.look, a.w) - crewRank(b.look, b.w) || String(a.w.since || '').localeCompare(String(b.w.since || '')));
+  const shown = (x) => (BR.crew === 'running' ? x.w.state === 'working' && !x.look : BR.crew === 'look' ? Boolean(x.look) : true);
+  const kids = [];
+  const pin = sort(all.filter((x) => x.look));
+  if (pin.length && BR.crew !== 'running') {
+    const mine = pin.filter((x) => x.look === 'blocked').length;
+    kids.push(h('div', { class: 'hm hm--look' }, 'Needs a look ', h('span', { class: 's' }, String(pin.length)), h('span', { class: 'grow' }),
+      h('span', { class: 's' }, [mine ? `${mine} need${mine === 1 ? 's' : ''} you` : '', pin.length - mine ? `${pin.length - mine} Firstmate is checking` : ''].filter(Boolean).join(' · '))));
+    kids.push(...pin.map((x) => workerRow(x.w, x.hm, x.look, f.homes.length > 1)));
+  }
+  if (BR.crew !== 'look') {
+    for (const hm of f.homes) {
+      const ws = sort(all.filter((x) => x.hm === hm && !x.look && shown(x)));
+      const pinned = all.filter((x) => x.hm === hm && x.look).length;
+      const run = ws.filter((x) => x.w.state === 'working').length;
+      if (BR.crew === 'running' && !ws.length) continue;
+      const sub = !hm.reachable ? hm.reason || 'not answering' : ws.length ? `${run} running${ws.length - run ? ` · ${ws.length - run} other` : ''}${pinned ? ` · ${pinned} above` : ''}` : pinned ? `${pinned} above` : 'idle, nothing assigned';
+      kids.push(h('div', { class: 'hm' + (hm.reachable ? '' : ' is-off') }, h('span', { class: 'hm__sq' }), hm.kind === 'main' ? 'Firstmate' : hm.label,
+        hm.scope ? h('span', { class: 's trunc' }, hm.scope) : null, h('span', { class: 'grow' }), h('span', { class: 's' + (hm.reachable ? '' : ' warn') }, sub)));
+      kids.push(...ws.map((x) => workerRow(x.w, x.hm, x.look, false)));
+    }
+  }
+  if (!kids.length) kids.push(h('div', { class: 'empty' }, BR.crew === 'look' ? 'Nothing stuck or silent.' : 'Nothing running.'));
+  const body = $('#crewBody');
+  keepFocus(body, () => body.replaceChildren(...kids));
+}
+// While the move pane scrolls inside itself and its sign-off heading is below what shows, a bar at the
+// pane's foot says what waits there, so a sign-off is never out of sight.
+function updateSoJump() {
+  const jump = $('#soJump');
+  const body = $('#moveBody');
+  const head = $('#grp-signoff');
+  const c = S.snap ? bridgeCounts() : null;
+  const below = head && body && getComputedStyle(body).overflowY !== 'visible' && head.getBoundingClientRect().top > body.getBoundingClientRect().bottom - 24;
+  jump.hidden = !(c && c.signoff && below);
+  if (jump.hidden) return;
+  const oldest = Date.parse(c.signoff_oldest);
+  jump.classList.toggle('is-old', c.signoff_old > 0);
+  jump.replaceChildren(ico('down', 'ico--sm'), `${c.signoff} to sign off${c.signoff_old ? ` · ${c.signoff_old} over a day` : ''}`,
+    Number.isFinite(oldest) ? h('span', { class: 'age ' + ageCls(NOW() - oldest) }, `oldest ${short(NOW() - oldest)}`) : null);
+  jump.onclick = () => head.scrollIntoView({ block: 'start', behavior: reduced() ? 'instant' : 'smooth' });
+}
+function renderBridge() { if (!S.snap) return; renderCounters(); renderMove(); renderPrs(); renderCrew(); updateSoJump(); }
+
 /* ================= init ================= */
 async function init() {
   const p = new URLSearchParams(location.hash.startsWith('#Q') ? '' : location.hash.slice(1));
@@ -2867,7 +3126,8 @@ async function init() {
     h, ico, store, foldOf, setFold, reduced, setView, time,
     showBacklog: (title) => { setView('backlog'); $('#blSearch').value = title; S.blQuery = title; renderBacklog(); },
   });
-  new ResizeObserver(() => { de.dataset.narrow = String($('#app').clientWidth <= 980); renderDock(); }).observe($('#app'));
+  new ResizeObserver(() => { de.dataset.narrow = String($('#app').clientWidth <= 980); renderDock(); updateSoJump(); }).observe($('#app'));
+  $('#moveBody').addEventListener('scroll', () => updateSoJump(), { passive: true });
   if (p.get('v')) setView(p.get('v'), { silent: true });
   try {
     const res = await fetch('/api/state');

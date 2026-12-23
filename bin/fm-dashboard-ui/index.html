@@ -73,6 +73,7 @@
         <button class="nav__tab" role="tab" id="tab-backlog" aria-controls="view-backlog" data-view="backlog" aria-selected="false">Backlog <span class="count" id="c-backlog">0</span></button>
         <button class="nav__tab" role="tab" id="tab-done" aria-controls="view-done" data-view="done" aria-selected="false">Done <span class="count" id="c-done">0</span></button>
       </nav>
+      <div class="ctrs" id="ctrs" role="group" aria-label="Everything at a glance"></div>
       <div class="top__r">
         <button type="button" class="fl-strip" id="flStrip" aria-haspopup="dialog" aria-expanded="false" aria-controls="flPop" hidden></button>
         <span class="clock" id="clock"></span>
@@ -97,8 +98,7 @@
         <p class="fl-band__s" id="flSub"></p>
         <div class="grow"></div>
         <div class="fl-seg" id="flBandSeg" role="group" aria-label="Fleet style">
-          <button type="button" data-fl-style="harbour" aria-pressed="true">Harbour</button>
-          <button type="button" data-fl-style="ship" aria-pressed="false">Ship</button>
+          <button type="button" data-fl-style="ship" aria-pressed="true">Ship</button>
           <button type="button" data-fl-style="muster" aria-pressed="false">Muster</button>
           <button type="button" data-fl-style="list" aria-pressed="false">List</button>
         </div>
@@ -116,6 +116,9 @@
         </div>
       </div>
     </section>
+    <section class="pane pane--move" id="paneMove" aria-labelledby="moveT">
+    <div class="pane__h"><h2 class="pane__t" id="moveT">Your move</h2><span class="pane__s" id="moveSub"></span></div>
+    <div class="pane__b" id="moveBody">
     <section aria-labelledby="nowTitle" id="nowMain">
       <div class="now__h">
         <button type="button" class="so__fold" id="qFold" aria-expanded="true" aria-controls="qBody" aria-label="Fold the questions"><svg class="ico ico--sm" aria-hidden="true"><use href="#i-chev"/></svg></button>
@@ -159,6 +162,25 @@
         <div class="today" id="today"></div>
       </section>
     </aside>
+    </div>
+    <button type="button" class="pane__jump" id="soJump" hidden></button>
+    <div class="pane__f" id="moveFoot"></div>
+    </section>
+
+    <section class="pane pane--prs" id="panePrs" aria-labelledby="prsT">
+      <div class="pane__h"><h2 class="pane__t" id="prsT">Pull requests</h2><span class="pane__s" id="prsSub"></span><span class="grow"></span>
+        <div class="pseg" id="prTabs" role="group" aria-label="Which pull requests"></div></div>
+      <div class="stagebar" id="prStages" role="group" aria-label="Filter by stage" hidden></div>
+      <div class="pane__b" id="prBody"></div>
+      <div class="pane__f" id="prFoot"></div>
+    </section>
+
+    <section class="pane pane--crew" id="paneCrew" aria-labelledby="crewT">
+      <div class="pane__h"><h2 class="pane__t" id="crewT">Crew</h2><span class="pane__s" id="crewSub"></span><span class="grow"></span>
+        <div class="pseg" id="crewSeg" role="group" aria-label="Which workers"></div></div>
+      <div class="pane__b" id="crewBody"></div>
+      <div class="pane__f" id="crewFoot"><span>Live · from each home's summary</span><span class="grow"></span><span>click a row for its timeline</span></div>
+    </section>
   </section>
 
   <section class="wrap page page--aux" id="view-backlog" role="tabpanel" aria-labelledby="tab-backlog" hidden>
@@ -199,8 +221,7 @@
     <p class="fl-band__s" id="flModalSub"></p>
     <div class="grow"></div>
     <div class="fl-seg" role="group" aria-label="Fleet style">
-      <button type="button" data-fl-style="harbour" aria-pressed="true">Harbour</button>
-      <button type="button" data-fl-style="ship" aria-pressed="false">Ship</button>
+      <button type="button" data-fl-style="ship" aria-pressed="true">Ship</button>
       <button type="button" data-fl-style="muster" aria-pressed="false">Muster</button>
       <button type="button" data-fl-style="list" aria-pressed="false">List</button>
     </div>
