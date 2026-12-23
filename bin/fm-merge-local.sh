@@ -185,6 +185,20 @@ if ! git -C "$PROJ" merge-base --is-ancestor "$before" "$MERGE_HEAD"; then
   exit 1
 fi
 
+# A landing in firstmate's own lineage is later pushed to the public fork, so
+# its commits are scrubbed against the private denylist first (bin/fm-fork-scrub.sh).
+# Unknown lineage is scrubbed too; only a provably unrelated project skips it.
+# shellcheck source=bin/fm-role-lib.sh
+. "$SCRIPT_DIR/fm-role-lib.sh"
+lineage=0
+fm_role_self_repo "$PROJ" "$FM_ROOT" || lineage=$?
+if [ "$lineage" -ne 1 ]; then
+  FM_HOME="$FM_HOME" FM_ROOT_OVERRIDE="$FM_ROOT" "$SCRIPT_DIR/fm-fork-scrub.sh" --project "$PROJ" "$before..$MERGE_HEAD" || {
+    echo "error: local merge refused: the commits to land match the fork denylist" >&2
+    exit 1
+  }
+fi
+
 hold_status=0
 FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" \
   "$SCRIPT_DIR/fm-captain-hold.sh" open "$ID" --distinguish-absent || hold_status=$?

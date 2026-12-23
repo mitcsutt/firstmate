@@ -422,9 +422,43 @@ test_recorded_base_shadowed_by_a_tag_lands_on_the_branch() {
   pass 'a same-named tag does not displace the recorded base branch it lands on'
 }
 
+# A landing in firstmate's own lineage is scrubbed against the private denylist
+# before it can be pushed to the public fork; an unrelated project is not.
+test_denylisted_commit_refuses_a_fork_landing() {
+  local out
+  make_case scrub
+  printf 'acmecorp\n' > "$HOME_DIR/config/fork-denylist"
+  printf 'shipped for acmecorp\n' > "$WT/approved.txt"
+  git -C "$WT" commit -q -a --amend -m X
+  X=$(git -C "$WT" rev-parse HEAD)
+  record_done || fail 'done head was not accepted'
+  out=$(land 2>&1) && fail "a denylisted landing succeeded: $out"
+  assert_contains "$out" 'fork denylist' 'the refusal did not name the denylist'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'the refusal moved main'
+  make_case scrub-clean
+  printf 'acmecorp\n' > "$HOME_DIR/config/fork-denylist"
+  record_done || fail 'clean done head was not accepted'
+  land >/dev/null 2>&1 || fail 'a clean landing was refused by the scrub'
+  pass 'a denylisted commit is refused before a fork landing and a clean one lands'
+}
+
+test_unrelated_project_skips_the_scrub() {
+  make_case scrub-unrelated
+  git -C "$HOME_DIR" init -q
+  git -C "$HOME_DIR" commit -q --allow-empty -m unrelated
+  printf 'acmecorp\n' > "$HOME_DIR/config/fork-denylist"
+  printf 'shipped for acmecorp\n' > "$WT/approved.txt"
+  git -C "$WT" commit -q -a --amend -m X
+  X=$(git -C "$WT" rev-parse HEAD)
+  record_done || fail 'done head was not accepted'
+  land >/dev/null 2>&1 || fail 'a project outside firstmate lineage was scrubbed'
+  pass 'a project outside firstmate lineage is not scrubbed'
+}
+
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_control_locked_done_recording_takes_metadata_lock \
-  test_recorded_base_lands_the_done_head_on_that_branch test_recorded_base_shadowed_by_a_tag_lands_on_the_branch
+  test_recorded_base_lands_the_done_head_on_that_branch test_recorded_base_shadowed_by_a_tag_lands_on_the_branch \
+  test_denylisted_commit_refuses_a_fork_landing test_unrelated_project_skips_the_scrub
