@@ -2127,13 +2127,18 @@ deck_home() {  # <name> <mates>; this home runs three workers, and each local ma
   printf '%s\n' "$home"
 }
 
-deck_open() {  # <home> <style>; opens the page, picks the style and prints the URL
+deck_room() {  # gives the band the room of the old tall band, so the scene tests see the whole fleet rather than the slim strip's crates
+  page_js "document.querySelector('#flBand').style.height = '380px'; return 1" >/dev/null
+  sleep 0.3
+}
+
+deck_open() {  # <home> <style>; opens the page, picks the style, gives the band room and prints the URL
   local url
   url=$(start "$1") || fail "start: $url"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1.5
   page_js "document.querySelector('#flBand [data-fl-style=$2]').click(); return 1" >/dev/null
-  sleep 0.3
+  deck_room
   printf '%s\n' "$url"
 }
 
@@ -2175,6 +2180,7 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   assert_contains "$out" "2|true|true" "two names whose hues land together are turned apart"
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
+  deck_room
   assert_contains "$(page_js "return FmFleet.state.style")" "ship" "the Ship style is remembered across a reload"
   page_js "document.querySelector('#flBand [data-fl-style=muster]').click(); return 1" >/dev/null
   out=$(page_js "return [document.querySelectorAll('#flDeckBand .dk-card').length, document.querySelectorAll('#flDeckBand .dk-cv').length, FmFleet.stats().style].join('|')")
@@ -2184,6 +2190,7 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   chrome-devtools-axi press Escape >/dev/null 2>&1
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
+  deck_room
   assert_contains "$(page_js "return [FmFleet.state.style, document.querySelectorAll('#flDeckBand .dk-card').length].join('|')")" "muster|12" "Muster is remembered across a reload"
   page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
   sleep 0.5
@@ -2210,6 +2217,7 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   chrome-devtools-axi open "about:blank" >/dev/null 2>&1
   chrome-devtools-axi open "${url}#motion=reduced" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
   sleep 1.5
+  deck_room
   page_js "FmFleet.resetStats(); return 1" >/dev/null
   sleep 1
   out=$(page_js "const s = FmFleet.stats(); const b = document.querySelector('#flDeckBand'); return [s.style, s.running, s.frames, document.getAnimations().filter((a) => b.contains(a.effect?.target)).length, b.querySelectorAll('[data-id]').length].join('|')")
@@ -2272,6 +2280,7 @@ test_page_ship_sails_sky_and_size_follow_the_fleet() {
     chrome-devtools-axi open "about:blank" >/dev/null 2>&1
     chrome-devtools-axi open "${url}#tod=$tod" >/dev/null 2>&1
     sleep 1.2
+    deck_room
     out=$(page_js "const g = FmFleet.geometry(); const sc = document.querySelector('#flDeckBand .dk-ship-scene'); return [sc.dataset.sky, g.problems.length, g.scroll[0] === g.scroll[1] && g.scroll[2] === g.scroll[3] && g.scroll[4] === g.scroll[5]].join('|')")
     assert_contains "$out" "$tod|0|true" "at $tod the ship is whole and in frame with nothing to scroll"
   done
@@ -2301,6 +2310,7 @@ test_page_ship_sails_sky_and_size_follow_the_fleet() {
   chrome-devtools-axi open "about:blank" >/dev/null 2>&1
   chrome-devtools-axi open "${url}#motion=reduced&tod=dusk" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens with reduced motion"; }
   sleep 1.5
+  deck_room
   deck_watch
   deck_mate "$TMP_ROOT/deck-sails-mate-0" '[{"id":"m0-c","kind":"ship","project":"acme/web","title":"Back to work","state":"working","detail":""}]' || fail "wake mate-0"
   wait_for deck_settled 3 || fail "with reduced motion the mast still appears"
