@@ -79,5 +79,86 @@ test_missing_denylist_passes_and_bad_pattern_refuses() {
   pass 'an absent denylist passes and an invalid pattern is rejected'
 }
 
+# A token shaped like a real GitHub one, built at run time so this file holds none.
+fake_token() {
+  printf 'gh%s_%s' p "$(printf 'Z%.0s' $(seq 1 36))"
+}
+
+test_committer_identity_is_refused() {
+  local rc=0
+  make_repo committer
+  printf 'acmecorp\n' > "$HOME_DIR/config/fork-denylist"
+  printf 'x\n' > "$PROJ/plain.txt"
+  git -C "$PROJ" add plain.txt
+  GIT_COMMITTER_NAME='Acmecorp Bot' git -C "$PROJ" commit -q -m plain
+  scrub "$BASE..HEAD" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "a denylisted committer was not refused (rc=$rc)"
+  pass 'a denylisted committer identity is refused'
+}
+
+test_secrets_are_refused_without_echo_even_with_no_denylist() {
+  local out rc=0 token
+  token=$(fake_token)
+  make_repo secrets
+  commit_file settings.env "TOKEN=$token"
+  scrub "$BASE..HEAD" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "a secret was checked without --secrets (rc=$rc)"
+  rc=0
+  out=$(scrub --secrets "$BASE..HEAD" 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "a credential-shaped token was not refused (rc=$rc): $out"
+  assert_contains "$out" 'secret rule(s) github-token' 'the refusal did not name the secret rule'
+  assert_not_contains "$out" "$token" 'the refusal echoed the credential'
+  commit_file other.txt 'nothing here'
+  rc=0
+  scrub --secrets HEAD "^HEAD~1" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "a clean commit selected with an exclusion was refused (rc=$rc)"
+  pass 'credential shapes are refused under --secrets without echoing them'
+}
+
+test_required_denylist_missing_refuses() {
+  local out rc=0
+  make_repo required
+  commit_file notes.txt clean
+  out=$(scrub --require-denylist "$BASE..HEAD" 2>&1) || rc=$?
+  [ "$rc" -eq 2 ] || fail "a missing required denylist did not refuse (rc=$rc)"
+  assert_contains "$out" 'requires it' 'the refusal did not explain the missing denylist'
+  printf '# only a comment\n' > "$HOME_DIR/config/fork-denylist"
+  rc=0
+  scrub --require-denylist --staged >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 2 ] || fail "an empty required denylist did not refuse (rc=$rc)"
+  pass 'a missing or empty denylist refuses under --require-denylist'
+}
+
+test_staged_changes_are_checked() {
+  local rc=0
+  make_repo staged
+  printf 'acmecorp\n' > "$HOME_DIR/config/fork-denylist"
+  printf 'clean\n' > "$PROJ/notes.txt"
+  git -C "$PROJ" add notes.txt
+  scrub --staged --secrets >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "a clean staged change was refused (rc=$rc)"
+  printf 'for AcmeCorp\n' > "$PROJ/notes.txt"
+  rc=0
+  scrub --staged >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "an unstaged edit was checked (rc=$rc)"
+  git -C "$PROJ" add notes.txt
+  rc=0
+  scrub --staged >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "a denylisted staged line was not refused (rc=$rc)"
+  git -C "$PROJ" reset -q
+  printf 'clean\n' > "$PROJ/notes.txt"
+  rc=0
+  GIT_AUTHOR_EMAIL=dev@acmecorp.example scrub --staged >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "a denylisted commit identity was not refused (rc=$rc)"
+  printf '%s\n' "$(fake_token)" > "$PROJ/token.txt"
+  git -C "$PROJ" add token.txt
+  rc=0
+  scrub --staged --secrets >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] || fail "a staged credential was not refused (rc=$rc)"
+  pass 'the staged change and the next commit identity are checked'
+}
+
 fm_test_run test_denylisted_content_is_refused test_denylisted_message_and_path_are_refused \
-  test_clean_range_passes test_missing_denylist_passes_and_bad_pattern_refuses
+  test_clean_range_passes test_missing_denylist_passes_and_bad_pattern_refuses \
+  test_committer_identity_is_refused test_secrets_are_refused_without_echo_even_with_no_denylist \
+  test_required_denylist_missing_refuses test_staged_changes_are_checked

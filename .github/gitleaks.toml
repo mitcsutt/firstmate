@@ -1,0 +1,9 @@
+# gitleaks configuration for .github/workflows/secret-scan.yml.
+# The default rules apply; the stopwords below skip the synthetic credentials
+# that tests use on purpose. Add one only for a value that is plainly fake.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic credentials in tests"
+stopwords = ["never-on-argv", "fm-inherited-secret-", "fm.123456789012", "0123456789abcdef0123456789abcdef"]
