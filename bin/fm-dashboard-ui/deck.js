@@ -774,7 +774,8 @@
     const cv = el('canvas', 'dk-cv'); cv.setAttribute('aria-hidden', 'true');
     const ov = el('div', 'dk-ov');
     const tip = el('div', 'dk-tip'); tip.hidden = true; tip.setAttribute('aria-hidden', 'true');
-    scene.append(el('div', 'dk-clip', [cv]), ov, tip);
+    const clip = el('div', 'dk-clip', [cv]);
+    scene.append(clip, ov, tip);
     const ctx = cv.getContext('2d', { alpha: false });
     const buf = document.createElement('canvas'); const g = buf.getContext('2d');
     const sb = document.createElement('canvas'); const s = sb.getContext('2d');
@@ -796,14 +797,20 @@
       if (!st.deviceBox) st.back = [Math.round(r.width * st.dpr), Math.round(r.height * st.dpr)];
       st.css = [r.width, r.height];
     }
-    // The layouts a change of fleet passes through, each raised mast at every quarter of its height as
-    // each struck one comes down, and where it ends; with no change, just the fleet as it is.
+    // How far a moving mast stands at time T: raised from its start, or struck from its own.
+    function mastG(id, T) {
+      const e = easeInOut(clamp01((T - (st.mastAt.get(id) ?? 0)) / MAST_MS));
+      return st.leaving.has(id) ? Math.min(0.999, 1 - e) : Math.max(0.001, e);
+    }
+    // The layouts a change of fleet passes through from now, at every quarter of each moving mast's own
+    // rise or fall, and where it ends; with no change, just the fleet as it is.
     function course(n) {
       const base = { mode: opts.mode, looks: st.looks, maxMasts: n };
       const end = layout(st.homes, base);
       if (!st.grow.size) return [end];
-      const at = (e) => new Map([...st.grow.keys()].map((id) => [id, Math.max(0.001, st.leaving.has(id) ? 1 - e : e)]));
-      return [...[0, 0.25, 0.5, 0.75, 1].map((e) => layout(st.homes, { ...base, grow: at(e), leaving: st.leaving })), end];
+      const now = performance.now(); const ts = new Set([now]);
+      for (const id of st.grow.keys()) for (const q of [0, 0.25, 0.5, 0.75, 1]) ts.add(Math.max(now, (st.mastAt.get(id) ?? 0) + q * MAST_MS));
+      return [...[...ts].map((T) => layout(st.homes, { ...base, leaving: st.leaving, grow: new Map([...st.grow.keys()].map((id) => [id, mastG(id, T)])) })), end];
     }
     // The scale and waterline the ship is drawn at. A new room size picks them afresh: the largest whole
     // scale at which every step of any change in progress fits. A change of fleet keeps them while the
@@ -837,14 +844,22 @@
     }
     // When a change of fleet or of what covers the scene moves the ship, the canvas and its buttons
     // ease from where the ship was drawn to where it is now rather than jumping.
+    // While the canvas glides, the sky's top colour and the sea's bottom colour fill the scene behind
+    // it, so any edge it uncovers still reads as sky above and sea below.
     function easeFrom(Fo, Lo) {
       const F = st.F; const L = st.L; if (!F || !Fo || !motion()) return;
       if (Fo.k === F.k && Fo.wl === F.wl && Fo.ox === F.ox) return;
+      if (st.backDirty) buildBack();
+      const rgb = (y) => { const d = bc.getImageData(0, y, 1, 1).data; return `rgb(${d[0]} ${d[1]} ${d[2]})`; };
+      const cut = `${(F.wl * F.css).toFixed(2)}px`;
+      clip.style.background = `linear-gradient(${rgb(0)} ${cut}, ${rgb(F.bh - 1)} ${cut})`;
       const dpr = F.backW / (st.css[0] || 1);
       const c0 = [((Fo.ox + Lo.w / 2) * Fo.k) / dpr, (Fo.wl * Fo.k) / dpr]; const c1 = [((F.ox + L.w / 2) * F.k) / dpr, (F.wl * F.k) / dpr];
       const origin = `${c1[0].toFixed(2)}px ${c1[1].toFixed(2)}px`;
       const from = { transformOrigin: origin, transform: `translate(${(c0[0] - c1[0]).toFixed(2)}px, ${(c0[1] - c1[1]).toFixed(2)}px) scale(${Fo.k / F.k})` };
-      for (const e of [cv, ov]) e.animate([from, { transformOrigin: origin, transform: 'none' }], { duration: EASE_MS, easing: 'ease-in-out' });
+      const glide = [cv, ov].map((e) => e.animate([from, { transformOrigin: origin, transform: 'none' }], { duration: EASE_MS, easing: 'ease-in-out' }))[0];
+      st.glide = glide;
+      glide.finished.then(() => { if (st.glide === glide) clip.style.background = ''; }, () => {});
     }
     function relayout() {
       if (!st.fleet || !st.hold) return;
@@ -1112,45 +1127,75 @@
       }
       if (!here) return null;
       const from = mast ? (tr.x = Math.min(mast.x0 + 3, on(ld.quarter))) : tr.x;
-      return [{ x: from, y: stand(L.deck) }, ...aft, { x: here.x, y: stand(FLOOR), pose: 'walk' }, { x: here.x, y: lift, pose: 'climb' }];
+      const ax = Math.min(wr.berthX + (tr.aside ?? 0), wr.x1 - SPR.mate[0]);
+      const aside = tr.aside == null ? [] : [{ x: ax, y: stand(FLOOR), pose: 'walk' }, { x: ax, y: stand(FLOOR), wait: tr.pause }];
+      return [{ x: from, y: stand(L.deck) }, ...aft, ...aside, { x: here.x, y: stand(FLOOR), pose: 'walk' }, { x: here.x, y: lift, pose: 'climb' }];
     }
-    const legMs = (a, b) => (1000 * (Math.abs(b.x - a.x) + Math.abs(b.y - a.y))) / (b.pose === 'walk' ? WALK : CLIMB);
+    const legMs = (a, b) => b.wait ?? (1000 * (Math.abs(b.x - a.x) + Math.abs(b.y - a.y))) / (b.pose === 'walk' ? WALK : CLIMB);
     const routeMs = (pts) => pts.slice(1).reduce((n, b, i) => n + legMs(pts[i], b), 0);
     // Where a walker is e ms after setting off, or null once they have arrived.
     function along(pts, e) {
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1]; const b = pts[i]; const dt = legMs(a, b);
         if (e > dt) { e -= dt; continue; }
+        if (b.wait != null) return { x: b.x, y: b.y, pose: 'ease', fr: 0 };
         const q = dt ? e / dt : 1; const d = q * (Math.abs(b.x - a.x) + Math.abs(b.y - a.y));
         return { x: Math.round(a.x + (b.x - a.x) * q), y: Math.round(a.y + (b.y - a.y) * q), pose: b.pose, fr: Math.floor(d / (b.pose === 'walk' ? 5 : 4)) % 2 };
       }
       return null;
     }
     // A mate who has not set off yet is still in their place: asleep in the hammock, or at their post.
+    // A waking mate who reaches their mast before it is fully up stands by it until it is.
     function walkerAt(L, tr, t) {
       const pts = route(L, tr); if (!pts) return null;
       if (t < tr.t0) return { x: pts[0].x, y: pts[0].y, pose: 'wait', fr: 0, stray: false, hit: false };
-      const w = along(pts, t - tr.t0); if (!w) return null;
+      let w = along(pts, t - tr.t0);
+      if (!w) { if (tr.dir !== 'wake' || L.chars.some((c) => c.key === tr.key)) return null; const b = pts[pts.length - 1]; w = { x: b.x, y: b.y, pose: 'ease', fr: 0 }; }
       return { ...w, stray: stray(L, w.x, w.y), hit: hits(L, w.x, w.y) };
     }
-    // Mates on the way never pass through each other: each sets off at the first moment its whole walk
-    // stays clear of everyone already walking, waking mates first, forward berth first, then those going
-    // to rest, aftmost first.
+    // Mates on the way never meet: those going to rest set off first, aftmost first, so their masts come
+    // down before any new one goes up; then waking mates, forward berth first. Each sets off at the first
+    // moment their whole walk stays clear of everyone walking or still at their post. One going to rest
+    // whose berth is still a waking mate's hammock waits aft on the wardroom floor until that mate is out
+    // and away; when the wardroom has no room aft, the waking mate goes first.
     function schedule(L, fresh) {
+      const now = performance.now(); const wr = L.wardroom; const MW = SPR.mate[0];
       const plan = (tr) => { const pts = route(L, tr) || []; return { tr, pts, ms: routeMs(pts) }; };
-      const placed = [...st.trav.values()].filter((tr) => !fresh.includes(tr)).map(plan);
+      const near = (u, v) => u && v && Math.abs(u.x - v.x) < 20 && Math.abs(u.y - v.y) < SPR.mate[1];
       const meet = (p, t0, q) => {
-        const a = Math.max(t0, q.tr.t0); const b = Math.min(t0 + p.ms, q.tr.t0 + q.ms);
-        for (let t = a; t <= b; t += 40) {
-          const u = along(p.pts, t - t0); const v = along(q.pts, t - q.tr.t0);
-          if (u && v && Math.abs(u.x - v.x) < 20 && Math.abs(u.y - v.y) < SPR.mate[1]) return true;
+        const end = Math.min(t0 + p.ms, q.tr.t0 + q.ms);
+        for (let t = t0; t <= end; t += 40) {
+          const v = t < q.tr.t0 ? (q.tr.dir === 'rest' ? q.pts[0] : null) : along(q.pts, t - q.tr.t0);
+          if (near(along(p.pts, t - t0), v)) return true;
         }
         return false;
       };
-      for (const tr of fresh) {
+      const bedX = (tr) => Math.min(wr.berthX + tr.rel, wr.x1 - MW);
+      const asleep = [...st.trav.values()].filter((tr) => tr.dir === 'wake' && (tr.fresh || tr.t0 > now));
+      const ax = asleep.length ? Math.max(...asleep.map(bedX)) + 22 : 0;
+      const rest = fresh.filter((tr) => tr.dir === 'rest').sort((a, b) => b.x - a.x);
+      const wake = fresh.filter((tr) => tr.dir === 'wake').sort((a, b) => a.rel - b.rel);
+      const late = [];
+      for (const tr of rest) {
+        const here = L.chars.find((c) => c.key === tr.key);
+        if (!here || !asleep.some((w) => Math.abs(bedX(w) - here.x) < 20 && Math.abs(w.bed - here.y) < SPR.berth[1])) continue;
+        if (ax <= wr.x1 - MW) { tr.aside = ax - wr.berthX; tr.pause = 20000; } else late.push(tr);
+      }
+      const placed = [...st.trav.values()].filter((tr) => !fresh.includes(tr)).map(plan);
+      for (const tr of [...rest.filter((r) => !late.includes(r)), ...wake, ...late]) {
         const p = plan(tr); let t0 = tr.t0;
         while (t0 < tr.t0 + 20000 && placed.some((q) => meet(p, t0, q))) t0 += 100;
         tr.t0 = t0; tr.ms = p.ms; placed.push(p);
+        if (tr.dir === 'wake') tr.up = routeMs(p.pts.slice(0, -1));
+      }
+      for (const p of placed) {
+        if (p.tr.pause == null || !fresh.includes(p.tr)) continue;
+        const others = placed.filter((q) => q !== p);
+        for (let w = 0; w <= 20000; w += 100) {
+          p.tr.pause = w; Object.assign(p, plan(p.tr), { tr: p.tr });
+          if (!others.some((q) => meet(p, p.tr.t0, q))) break;
+        }
+        p.tr.ms = p.ms;
       }
     }
     // Where a walker may be: standing on a deck or the wardroom floor, on a ladder, or in the wardroom,
@@ -1486,10 +1531,9 @@
       if (mo) {
         const before = new Set(prevL.masts.filter((m) => m.kind === 'mate' && m.g > 0).map((m) => m.id));
         const nowAboard = new Set(homes.filter((h) => h.kind !== 'main' && (h.workers.length || !h.reachable)).map((h) => h.id));
-        for (const id of nowAboard) if (!before.has(id)) st.grow.set(id, 0.001);
-        for (const id of before) if (!nowAboard.has(id) && !st.leaving.has(id)) { const m = prevL.masts.find((x) => x.id === id); st.leaving.set(id, { ...m.hm, workers: [] }); st.grow.set(id, 0.999); }
+        for (const id of nowAboard) if (!before.has(id)) { st.grow.set(id, 0.001); st.mastAt.set(id, now); }
+        for (const id of before) if (!nowAboard.has(id) && !st.leaving.has(id)) { const m = prevL.masts.find((x) => x.id === id); st.leaving.set(id, { ...m.hm, workers: [] }); st.grow.set(id, 0.999); st.mastAt.set(id, now); }
         for (const id of nowAboard) st.leaving.delete(id);
-        st.mastT0 = now; for (const id of st.leaving.keys()) st.mastAt.delete(id);
         // A waking mate climbs out of their hammock and walks forward to the mast; one going to rest walks back.
         for (const id of woke) {
           const b = prevL.chars.find((c) => c.key === `home:${id}` && c.zone === 'wardroom'); if (!b) continue;
@@ -1499,16 +1543,18 @@
           const m = prevL.chars.find((c) => c.key === `home:${id}` && c.zone === 'deck'); if (!m) continue;
           st.trav.set(`home:${id}`, { key: `home:${id}`, id, dir: 'rest', t0: now + 150, look: m.look, x: m.x, fresh: true });
         }
+        const fresh = [...st.trav.values()].filter((tr) => tr.fresh);
+        // planned on the ship with every moving mast down: struck masts fall as their mates set off and
+        // new ones rise only once the walks that cross them are done
+        const settled = layout(st.homes, { mode: opts.mode, looks: st.looks, maxMasts: st.fold, leaving: st.leaving, grow: new Map([...st.grow.keys()].map((id) => [id, 0.001])) });
+        schedule(settled, fresh);
+        // A mast comes down as its mate sets off, and a new one is up as its mate steps onto the main deck.
+        for (const tr of fresh) { delete tr.fresh; if (st.grow.has(tr.id)) st.mastAt.set(tr.id, tr.dir === 'wake' ? Math.max(now, tr.t0 + tr.up - MAST_MS) : tr.t0); }
       } else { st.grow.clear(); st.leaving.clear(); st.mastAt.clear(); st.trav.clear(); st.ghosts = []; }
-      reframe(!prevF); relayout();
+      st.unsettled = !!mo;
+      reframe(!prevF || !mo); relayout();
       if (prevF && prevL) easeFrom(prevF, prevL);
       if (mo) {
-        const fresh = [...st.trav.values()].filter((tr) => tr.fresh);
-        // planned on the ship as it stands once the masts have finished moving, which is where mates cross
-        const settled = layout(st.homes, { mode: opts.mode, looks: st.looks, maxMasts: st.fold, leaving: st.leaving, grow: new Map([...st.grow.keys()].map((id) => [id, st.leaving.has(id) ? 0.001 : 1])) });
-        schedule(settled, [...fresh.filter((tr) => tr.dir === 'wake').sort((a, b) => a.rel - b.rel), ...fresh.filter((tr) => tr.dir === 'rest').sort((a, b) => b.x - a.x)]);
-        // a waking mate's mast goes up as they reach it, not seconds before
-        for (const tr of fresh) { delete tr.fresh; if (tr.dir === 'wake' && st.grow.has(tr.id)) st.mastAt.set(tr.id, Math.max(now, tr.t0 + tr.ms - MAST_MS)); }
         const keys = new Set(st.L.chars.map((c) => c.key));
         for (const c of prevL.chars) if (c.kind === 'crew' && !keys.has(c.key)) st.ghosts.push({ c, t0: now, mast: c.mast && c.mast.id, x0: c.mast ? c.mast.x0 : 0 });
         for (const k of st.seen.keys()) if (!keys.has(k)) st.seen.delete(k);
@@ -1524,9 +1570,8 @@
       if (!st.grow.size) return false;
       const now = performance.now(); let done = true;
       for (const id of [...st.grow.keys()]) {
-        const p = clamp01((now - (st.mastAt.get(id) ?? st.mastT0)) / MAST_MS); const e = easeInOut(p);
-        if (p < 1) done = false;
-        if (st.leaving.has(id)) st.grow.set(id, 1 - e); else st.grow.set(id, Math.max(0.001, e));
+        if (now < (st.mastAt.get(id) ?? 0) + MAST_MS) done = false;
+        st.grow.set(id, mastG(id, now));
       }
       if (done) {
         st.grow.clear(); st.leaving.clear(); st.mastAt.clear();
@@ -1547,6 +1592,15 @@
       st.last = t;
       stepMasts();
       draw(t, true);
+      if (st.unsettled && !st.grow.size && !st.trav.size) settle();
+    }
+    // Once a change has played out, a ship held small through it eases back to the largest scale that fits.
+    function settle() {
+      st.unsettled = false;
+      const oldF = st.F; const oldL = st.L;
+      reframe(true); relayout();
+      if (st.F.k === oldF.k && st.F.wl === oldF.wl && st.F.ox === oldF.ox) return;
+      easeFrom(oldF, oldL); buildOverlay();
     }
     function start() {
       if (opts.active && !opts.active()) return;
@@ -1603,7 +1657,9 @@
           masts: settled.length, sails: Object.fromEntries([...settled, L.mizzen].map((m) => [m.kind === 'own' ? 'own' : m.kind === 'mizzen' ? 'mizzen' : m.id, m.sail])),
           resting: L.resting.length, zones: Object.fromEntries(L.chars.map((c) => [c.key, c.zone])),
           raising: [...st.grow.keys()].filter((id) => !st.leaving.has(id)), striking: [...st.leaving.keys()], walking: [...st.trav.keys()],
-          walkers: [...st.trav].map(([key, tr]) => { const w = walkerAt(L, tr, performance.now()); return w && { key, x: w.x, y: w.y, pose: w.pose, stray: w.stray, hit: w.hit }; }).filter(Boolean),
+          walkers: [...st.trav].map(([key, tr]) => { const w = walkerAt(L, tr, performance.now()); return w && { key, dir: tr.dir, x: w.x, y: w.y, pose: w.pose, stray: w.stray, hit: w.hit }; }).filter(Boolean),
+          rising: L.masts.filter((m) => m.g > 0.05 && m.g < 1 && !st.leaving.has(m.id)).map((m) => ({ id: m.id, x0: m.x0, x1: m.x1, g: +m.g.toFixed(3) })),
+          mates: L.chars.filter((c) => c.kind === 'mate' && c.zone !== 'wardroom' && !st.trav.has(c.key)).map((c) => ({ key: c.key, x: c.x, y: c.y })),
           strays: st.walkBad, walkHits: st.walkHit, fading: st.ghosts.length, cover: F.cover,
           problems: check(L, F), scroll: [scene.scrollWidth, scene.clientWidth, scene.scrollHeight, scene.clientHeight, root.scrollWidth, root.clientWidth],
         };

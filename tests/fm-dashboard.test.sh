@@ -2105,7 +2105,7 @@ test_ship_holds_its_scale_through_a_change() {
   chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
   sleep 0.8
   deck_watch
-  page_js "cancelAnimationFrame(window.__ksT); window.__ks = []; const b = document.querySelector('#flDeckBand'); const f = () => { const g = FmFleet.geometry(); if (g) { if (__ks[__ks.length - 1] !== g.k) __ks.push(g.k); if (g.raising.length && !window.__shrink) { let n = 0; window.__shrink = setInterval(() => { b.style.width = (b.getBoundingClientRect().width - 40) + 'px'; if (++n === 12) clearInterval(__shrink); }, 50); } } window.__ksT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+  page_js "cancelAnimationFrame(window.__ksT); window.__ks = []; const b = document.querySelector('#flDeckBand'); const f = () => { const g = FmFleet.geometry(); if (g) { if (g.raising.length + g.striking.length + g.walking.length && __ks[__ks.length - 1] !== g.k) __ks.push(g.k); if (g.raising.length && !window.__shrink) { let n = 0; window.__shrink = setInterval(() => { b.style.width = (b.getBoundingClientRect().width - 40) + 'px'; if (++n === 12) clearInterval(__shrink); }, 50); } } window.__ksT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
   deck_mate "$TMP_ROOT/deck-scale-mate-2" '[{"id":"m2-c","kind":"ship","project":"acme/web","title":"Up again","state":"working","detail":""}]' || fail "wake mate-2 again"
   deck_mate "$TMP_ROOT/deck-scale-mate-1" '[]' || fail "rest mate-1 again"
   wait_for deck_quiet mate-1 wardroom || wait_for deck_quiet mate-1 wardroom || fail "mate-2 comes up and mate-1 goes below while the band shrinks"
@@ -2114,6 +2114,51 @@ test_ship_holds_its_scale_through_a_change() {
   page_js "document.querySelector('#flDeckBand').style.width = ''; return 1" >/dev/null
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "the Ship holds its scale through every change of fleet and steps only when the room changes"
+}
+
+deck_sight() {  # starts recording, on every frame, each scale the ship is drawn at, any mate who drops out of sight, a new mast rising on someone, and mates on the move touching each other or a mate still at their post
+  page_js "cancelAnimationFrame(window.__siT); window.__si = { ks: [], gone: [], onMast: 0, met: 0 }; const keys = Object.keys(FmFleet.geometry().zones).filter((k) => /^home:mate-/.test(k)); const near = (a, b) => Math.abs(a.x - b.x) < 18 && Math.abs(a.y - b.y) < 20; const f = () => { const g = FmFleet.geometry(); if (g) { if (__si.ks[__si.ks.length - 1] !== g.k) __si.ks.push(g.k); for (const k of keys) if (!g.zones[k] && !g.walkers.some((w) => w.key === k) && !__si.gone.includes(k)) __si.gone.push(k); const ws = g.walkers.filter((w) => !(w.dir === 'wake' && w.pose === 'wait')); for (let i = 0; i < ws.length; i++) for (let j = i + 1; j < ws.length; j++) if (near(ws[i], ws[j])) __si.met++; for (const m of g.rising) for (const p of [...ws, ...g.mates]) if (p.key !== 'home:' + m.id && p.x + 18 > m.x0 && p.x + 4 < m.x1) __si.onMast++; } window.__siT = requestAnimationFrame(f); }; f(); return 1" >/dev/null
+}
+
+test_ship_change_keeps_every_mate_in_sight_and_settles() {
+  local home url out view w
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-sight-$$"
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS="--force-device-scale-factor=2"
+  home=$(deck_home deck-sight 3)
+  deck_mate "$TMP_ROOT/deck-sight-mate-2" '[]' || fail "rest mate-2"
+  url=$(deck_open "$home" ship)
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  for view in band modal; do
+    sleep 0.5
+    if [ "$view" = modal ]; then page_js "if (!FmFleet.state.modal) document.querySelector('#flExpand').click(); return 1" >/dev/null; fi
+    sleep 1
+    deck_watch
+    deck_sight
+    # mate-1 goes to rest in the berth mate-2 wakes from, as one change of fleet
+    if [ "$view" = band ]; then w=2; else w=1; fi
+    deck_mate "$TMP_ROOT/deck-sight-mate-$((3 - w))" '[]' || fail "rest a mate"
+    deck_mate "$TMP_ROOT/deck-sight-mate-$w" '[{"id":"up-a","kind":"ship","project":"acme/web","title":"Wake up","state":"working","detail":""},{"id":"up-b","kind":"ship","project":"acme/web","title":"Second job","state":"working","detail":""}]' || fail "wake a mate"
+    wait_for deck_quiet "mate-$((3 - w))" wardroom || wait_for deck_quiet "mate-$((3 - w))" wardroom || fail "$view: one mate goes below and the other comes up: $(deck_geo "JSON.stringify(g.zones)")"
+    out=$(page_js "return [__si.ks.length, __si.gone.join(), __si.met, __si.onMast, __deck.bad.join(), FmFleet.geometry().zones['home:mate-$w']].join('|')")
+    assert_contains "$out" "1||0|0||deck" "in the $view view a mate waking while another rests in their berth stays in sight the whole way, no new mast rises on anyone, and no mates on the move touch"
+  done
+
+  out=$(chrome-devtools-axi eval "(async () => { const clip = document.querySelector('#flDeckModal .dk-clip'); const holes = () => { const c = clip.getBoundingClientRect(); const rs = [...clip.querySelectorAll('canvas')].map((e) => e.getBoundingClientRect()); const fill = /gradient/.test(getComputedStyle(clip).backgroundImage); const pts = []; for (let i = 0; i <= 10; i++) pts.push([c.left + 1 + (c.width - 2) * i / 10, c.top + 1], [c.left + 1 + (c.width - 2) * i / 10, c.bottom - 1], [c.left + 1, c.top + 1 + (c.height - 2) * i / 10], [c.right - 1, c.top + 1 + (c.height - 2) * i / 10]); return pts.filter(([x, y]) => !fill && !rs.some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)).length; }; const out = []; for (let n = 0; n < 2; n++) { document.querySelector('#flKeyBtn').click(); await new Promise((r) => requestAnimationFrame(r)); const an = document.getAnimations().filter((a) => clip.contains(a.effect && a.effect.target)); let h = 0; for (const t of [100, 200, 300, 400]) { for (const a of an) { a.pause(); a.currentTime = t; } await new Promise((r) => requestAnimationFrame(r)); h += holes(); } for (const a of an) a.play(); out.push(an.length > 0, h); await new Promise((r) => setTimeout(r, 900)); } return out.join('|'); })()" 2>&1)
+  assert_contains "$out" "true|0|true|0" "as the key opens and closes the ship glides to its new place, and any edge the canvas uncovers on the way shows sky and sea, never the page"
+
+  deck_sight
+  deck_mate "$TMP_ROOT/deck-sight-mate-0" '[]' || fail "rest mate-0"
+  deck_mate "$TMP_ROOT/deck-sight-mate-1" '[]' || fail "rest mate-1"
+  wait_for deck_quiet mate-0 wardroom || wait_for deck_quiet mate-0 wardroom || fail "every mate goes below"
+  sleep 1
+  out=$(page_js "return ['k' + FmFleet.geometry().k, __si.ks.join('>')].join('|')")
+  page_js "document.querySelector('#flDeckModal').style.width = (document.querySelector('#flDeckModal').getBoundingClientRect().width - 1) + 'px'; return 1" >/dev/null
+  sleep 0.5
+  assert_contains "$out" "$(page_js "return 'k' + FmFleet.geometry().k" | grep -o 'k[0-9]*')|" "once every mate has gone below the quiet ship eases back up to the largest scale that fits it, the same scale a fresh fit picks"
+  page_js "document.querySelector('#flDeckModal').style.width = ''; return 1" >/dev/null
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a change of fleet keeps every mate in sight and apart, the key glides with the scene covered, and a quiet ship settles at its full scale"
 }
 
 add_reviews() {  # <home>; Q1 question, Q2 review (older), Q3 urgent review, Q4 sign-off, Q5 wait, Q6 legacy record with no kind
@@ -2215,6 +2260,7 @@ fm_test_run \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \
   test_ship_holds_its_scale_through_a_change \
+  test_ship_change_keeps_every_mate_in_sight_and_settles \
   test_fleet_is_built_from_each_homes_published_summary \
   test_an_idle_mate_stays_on_deck_and_only_a_down_one_greys_out \
   test_reviews_have_their_own_order_count_and_press_wording \
