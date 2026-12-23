@@ -1626,7 +1626,7 @@ test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
   ask "$home" add --kind question --title "Merge acme/k8s 2231?" --option "Merge it" --option "Needs changes" >/dev/null || fail "add question"
   ask "$home" add --kind question --title "Which rounding rule?" --option "Half up" --option "Bankers" >/dev/null || fail "add question 2"
   ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
-  ask "$home" add --kind signoff --subject design --title "Hammock design" --item "Rope hammocks" --item "Bunks" >/dev/null || fail "add sign-off 2"
+  ask_design_fixture "$home" add --kind signoff --subject design --title "Hammock design" --item "Rope hammocks" --item "Bunks" >/dev/null || fail "add sign-off 2"
   ask "$home" add --kind signoff --subject plan --title "Token rotation plan" --item "Token plan" >/dev/null || fail "add sign-off 3"
   ask "$home" add --kind wait --title "Carol reviews" --waiting-on Carol >/dev/null || fail "add wait"
   age_ask "$home" Q3 90000
