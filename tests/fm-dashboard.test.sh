@@ -1626,7 +1626,7 @@ test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
   ask "$home" add --kind question --title "Merge acme/k8s 2231?" --option "Merge it" --option "Needs changes" >/dev/null || fail "add question"
   ask "$home" add --kind question --title "Which rounding rule?" --option "Half up" --option "Bankers" >/dev/null || fail "add question 2"
   ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
-  ask "$home" add --kind signoff --subject design --title "Hammock design" --item "Hammocks" >/dev/null || fail "add sign-off 2"
+  ask "$home" add --kind signoff --subject design --title "Hammock design" --item "Rope hammocks" --item "Bunks" >/dev/null || fail "add sign-off 2"
   ask "$home" add --kind signoff --subject plan --title "Token rotation plan" --item "Token plan" >/dev/null || fail "add sign-off 3"
   ask "$home" add --kind wait --title "Carol reviews" --waiting-on Carol >/dev/null || fail "add wait"
   age_ask "$home" Q3 90000
@@ -1644,6 +1644,10 @@ test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
   assert_contains "$out" "Add a note,Open the full card" "a sign-off row keeps its other choices behind its menu"
   page_js "[...document.querySelectorAll('#Q3 .so__menu button')].pop().click(); return 1" >/dev/null
   assert_contains "$(page_js "return document.querySelector('#Q3').dataset.open")" "true" "the menu opens the full card"
+  out=$(page_js "const b = document.querySelector('#Q4 .so__go'); const t = b.innerText; b.click(); return [t.startsWith('Pick one'), document.querySelector('#Q4').dataset.open].join('|')")
+  assert_contains "$out" "true|true" "a sign-off with designs to choose between offers Pick one on its row, which opens the card"
+  sleep 0.5
+  assert_equals "0 true" "$(find "$home/state/inbox" -name '*.note' 2>/dev/null | wc -l | tr -d ' ') $(field "$home" Q4 '[.items[] | .answer == null] | all')" "Pick one sends nothing and answers no design"
   out=$(page_js "return [...document.querySelectorAll('#ctrs .ctr')].map((b) => b.dataset.go + ':' + b.querySelector('b').textContent + (b.classList.contains('bad') ? '!' : '')).join(' ')")
   assert_contains "$out" "answer:2! signoff:3! prs:3! asked:1 running:1" "the header counts what waits on the captain, PRs included"
   out=$(page_js "return [document.querySelector('#grp-signoff').querySelector('.age')?.textContent, document.querySelector('#Q3').classList.contains('so--old')].join('|')")
@@ -1659,6 +1663,14 @@ test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
   assert_contains "$(page_js "return document.querySelector('#prTabs [aria-pressed=true]').dataset.prtab")" "merged" "the tab is remembered across a reload"
+  assert_contains "$(page_js "return $SIGNOFFS_IN_VIEW")" "3/3" "cards opened on the last visit start folded again, so every sign-off is back in view"
+  chrome-devtools-axi open "${url}#Q3" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return document.querySelector('#Q3').dataset.open")" "true" "the day-old nudge link opens its card"
+  chrome-devtools-axi open about:blank >/dev/null 2>&1
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  assert_contains "$(page_js "return $SIGNOFFS_IN_VIEW")" "3/3" "after following the nudge link, the next visit has every sign-off in view"
   page_js "document.querySelector('#ctrs [data-go=prs]').click(); return 1" >/dev/null
   assert_contains "$(page_js "return document.querySelector('#prTabs [aria-pressed=true]').dataset.prtab")" "mine" "the PR counter opens your PRs"
   chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
@@ -1705,7 +1717,7 @@ test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs() {
   assert_contains "$out" "true|9/9|true" "at 1440x900 all nine sign-offs show beside six questions, with nothing to jump to"
   chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
   sleep 0.5
-  assert_contains "$(page_js "return $LABELS_CLIPPED")" "0|0" "with thirty PRs no stage label or header counter is cut off at 1280"
+  assert_contains "$(page_js "return $SIGNOFFS_IN_VIEW + '|' + $LABELS_CLIPPED")" "9/9|0|0" "at 1280x800 all nine sign-offs still show, and with thirty PRs no stage label or header counter is cut off"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "every sign-off fits beside six questions, and thirty PRs keep their stage labels whole"
 }

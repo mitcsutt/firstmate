@@ -1415,7 +1415,7 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 body > .sr-only { top: 0; left: 0; }
 
 /* Your move at 1280 px and up: a compact question stage, then every sign-off as a one-line row. */
-.note__add, .so__ago { display: none; }
+.note__add, .so__ago, .go__s { display: none; }
 .so__more { width: 30px; padding: 0; justify-content: center; flex: none; }
 .so__menu { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .qchips { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 8px; font-size: 11.5px; color: var(--text-3); }
@@ -1466,8 +1466,29 @@ body > .sr-only { top: 0; left: 0; }
   #view-now #paneMove[data-fit] .so[data-open="false"] { padding-top: 2px; padding-bottom: 2px; }
   #view-now #paneMove[data-fit] .so[data-open="false"] + .so { margin-top: 3px; }
   #view-now #paneMove[data-fit] #soSec { margin-top: 6px; }
-  #view-now #paneMove[data-fit="2"] .q__head, #view-now #paneMove[data-fit="2"] .opt__who, #view-now #paneMove[data-fit="2"] .q__check { display: none; }
-  #view-now #paneMove[data-fit="2"] .ctx--clamped { max-height: 2.4em; }
-  #view-now #paneMove[data-fit="2"] .so[data-open="false"] { padding-top: 0; padding-bottom: 0; border-width: 0 0 1px; border-radius: 0; background: none; }
-  #view-now #paneMove[data-fit="2"] .so[data-open="false"] + .so { margin-top: 2px; }
+  #view-now #paneMove:is([data-fit="2"], [data-fit="3"]) :is(.q__head, .opt__who, .q__check) { display: none; }
+  #view-now #paneMove:is([data-fit="2"], [data-fit="3"]) .ctx--clamped { max-height: 2.4em; }
+  #view-now #paneMove:is([data-fit="2"], [data-fit="3"]) .so[data-open="false"] { padding-top: 0; padding-bottom: 0; border-width: 0 0 1px; border-radius: 0; background: none; }
+  #view-now #paneMove:is([data-fit="2"], [data-fit="3"]) .so[data-open="false"] + .so { margin-top: 2px; }
+  #view-now #paneMove[data-fit="3"] .pane__b { padding: 4px 10px 6px; }
+  #view-now #paneMove[data-fit="3"] .now__sub, #view-now #paneMove[data-fit="3"] .ctx { display: none; }
+  #view-now #paneMove[data-fit="3"] .now__h { margin-bottom: 2px; }
+  #view-now #paneMove[data-fit="3"] .q { padding: 6px 8px; }
+  #view-now #paneMove[data-fit="3"] .q__title { font-size: 13.5px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #view-now #paneMove[data-fit="3"] .answer { margin-top: 4px; padding-top: 4px; }
+  #view-now #paneMove[data-fit="3"] .opt { padding: 2px 8px 2px 6px; }
+  #view-now #paneMove[data-fit="3"] .q .actions { margin-top: 4px; }
+  #view-now #paneMove[data-fit="3"] .q .actions .btn { height: 26px; }
+  #view-now #paneMove[data-fit="3"] .qchips { margin-top: 4px; }
+  #view-now #paneMove[data-fit="3"] #soSec { margin-top: 4px; }
+  #view-now #paneMove[data-fit="3"] .qgroup__h { margin-bottom: 2px; }
+  #view-now #paneMove[data-fit="3"] .so[data-open="false"] :is(.so__go, .so__more) { height: 22px; line-height: 20px; }
+  #view-now #paneMove[data-fit="3"] .so[data-open="false"] .kind { height: 20px; }
+  #view-now #paneMove[data-fit="3"] .so[data-open="false"] .so__fold { height: 22px; width: 22px; }
+}
+/* Under 1440 px a row's go-ahead takes its short label, so the title keeps its room. */
+@container app (min-width: 1280px) and (max-width: 1439px) {
+  #view-now .so .go__l { display: none; }
+  #view-now .so .go__s { display: inline; }
+  #view-now .so[data-open="false"] .so__go { max-width: 96px; padding: 0 8px; }
 }

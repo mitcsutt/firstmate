@@ -411,8 +411,10 @@ function saveDrafts() {
 function friendly(reason, status) {
   if (status === 409 && /changed since/.test(reason)) return 'The question changed after you sent, so your answer wasn’t used.';
   if (status === 409 && /already (answered|closed)/.test(reason)) return 'It was already answered, probably in the terminal.';
-  return reason.replace(/^firstmate did not receive it: /, 'Firstmate didn’t receive it: ');
+  return noFlags(reason.replace(/^firstmate did not receive it: /, 'Firstmate didn’t receive it: '));
 }
+// A server reason written for the terminal can name a command-line flag; the page never shows one.
+const noFlags = (s) => s.replace(/\s*\([^()]*--[a-z][\w-]*[^()]*\)/gi, '').replace(/\s*--[a-z][\w-]*(\s+<[^>]*>)?/gi, '');
 async function deliver(it, { keepalive = false } = {}) {
   it.stage = 'sending';
   let res;
@@ -1601,7 +1603,7 @@ async function sendWait(w, verb) {
   let res = null;
   try { res = await post('/api/work', { task: w.task, request, verb }); } catch { res = null; }
   if (!res || !res.ok) {
-    S.waitLocal[w.id] = { verb, stage: 'failed', server: !!res, reason: res ? String(res.body.error || res.status).replace(/^firstmate did not receive it: /, '').replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.') : 'Firstmate’s server isn’t answering.' };
+    S.waitLocal[w.id] = { verb, stage: 'failed', server: !!res, reason: res ? noFlags(String(res.body.error || res.status)).replace(/^firstmate did not receive it: /, '').replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.') : 'Firstmate’s server isn’t answering.' };
   } else {
     delete S.waitLocal[w.id];
     w.request = { ...res.body.work, verb };
@@ -2306,7 +2308,7 @@ async function openFile(p) {
   let res = null;
   try { res = await post('/api/open', { path: p }); } catch { res = null; }
   if (res && res.ok) toast(`Opening ${name}.`);
-  else toast(res ? `Couldn’t open ${name}: ${String(res.body.error || res.status)}` : 'Firstmate’s server isn’t answering.', { tone: 'warn' });
+  else toast(res ? `Couldn’t open ${name}: ${noFlags(String(res.body.error || res.status))}` :'Firstmate’s server isn’t answering.', { tone: 'warn' });
 }
 // A start request firstmate has not picked up turns late without a server change.
 function syncLate() {
@@ -2460,7 +2462,7 @@ function deepLink() {
   setView('now', { silent: true });
   const so = S.recs.get(m[1]);
   if (so && FmOrder.isQueued(so)) {
-    setFold('sec:signoff', true); setFold('card:' + so.id, true); renderSignoff();
+    setFold('sec:signoff', true); setSoOpen(so.id, true); renderSignoff();
     const card = document.getElementById(so.id);
     if (card) card.scrollIntoView({ block: 'start' }); else toast(`${so.id} isn’t in your queue now.`);
   } else if (S.asks.some((a) => a.id === m[1])) goTo(m[1]);
@@ -2483,7 +2485,7 @@ const SUBJ = {
 const REVIEW = { tag: 'Review', icon: 'user', cls: 'kind--review' };
 const isReview = (r) => r.kind === 'review';
 const subj = (r) => (isReview(r) ? REVIEW : SUBJ[r.subject] || SUBJ.other);
-const SO = { text: {}, notes: new Set(), menus: new Set(), compose: null, confirm: null, receipts: {}, focus: null, chain: null, busy: new Set(), sending: new Map() };
+const SO = { open: new Set(), text: {}, notes: new Set(), menus: new Set(), compose: null, confirm: null, receipts: {}, focus: null, chain: null, busy: new Set(), sending: new Map() };
 const SENDING = 'Sending to Firstmate…';
 const spinner = () => h('span', { class: 'spin', 'aria-hidden': 'true' });
 // Whether this press is the one in flight on its card: {verb, item} must match.
@@ -2491,6 +2493,12 @@ const soSendingAs = (r, verb, item = null) => { const s = SO.sending.get(r.id); 
 const foldOf = (k, def = true) => { const v = store.get('fold', {})[k]; return v === undefined ? def : v; };
 // The one-screen Now view at 1280 px and up, where sign-offs start as one-line rows.
 const bridgeOn = () => document.documentElement.dataset.bridge === 'true';
+// There a card opened is open for this page visit only, so a later visit starts with every row on screen.
+const soOpen = (id) => (bridgeOn() ? SO.open.has(id) : foldOf('card:' + id));
+function setSoOpen(id, on) {
+  if (!bridgeOn()) { setFold('card:' + id, on); return; }
+  if (on) SO.open.add(id); else SO.open.delete(id);
+}
 function setFold(k, open) { const f = store.get('fold', {}); f[k] = open; store.set('fold', f); }
 // Your queue has two groups, one per queued kind; each shows its waiting items, then any just answered here.
 const QGROUPS = {
@@ -2765,7 +2773,7 @@ function soActions(r) {
 }
 function soCard(r) {
   const st = subj(r);
-  const open = foldOf('card:' + r.id, !bridgeOn());
+  const open = soOpen(r.id);
   const n = (r.items || []).length, left = unanswered(r).length;
   const rv = isReview(r);
   const created = Date.parse((rv && r.requested_at) || r.created_at);
@@ -2775,19 +2783,23 @@ function soCard(r) {
   const old = !rv && NOW() - created >= DAY;
   const el = h('article', { class: 'so' + (r.urgent ? ' so--urgent' : '') + (old ? ' so--old' : ''), id: r.id, 'data-open': String(open) });
   const when = `${rv ? 'asked' : 'finished'} ${ago(created)}`;
-  const go = !open && !rv && unanswered(r).length === n ? optOf(r, 'go') : null;
+  // Several designs to choose between take their go one design at a time, so the row only opens the card.
+  const pickOne = !open && !rv && r.subject === 'design' && n > 1;
+  const go = !open && !rv && !pickOne && unanswered(r).length === n ? optOf(r, 'go') : null;
   const goLabel = go && (isStack(r) && n > 1 ? subst(go.label_all, n) || go.label : go.label);
   el.append(h('div', { class: 'so__head' },
-    h('button', { type: 'button', class: 'so__fold', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Unfold ') + r.title, onclick: () => { setFold('card:' + r.id, !open); renderSignoff(); } }, ico('chev', 'ico--sm')),
+    h('button', { type: 'button', class: 'so__fold', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Unfold ') + r.title, onclick: () => { setSoOpen(r.id, !open); renderSignoff(); } }, ico('chev', 'ico--sm')),
     h('span', { class: 'kind ' + st.cls, title: st.tag }, ico(st.icon, 'ico--sm'), h('span', { class: 'kind__w' }, r.subject === 'pr' && n > 1 ? `Draft PRs · ${n} in order` : st.tag)),
-    h('h3', { class: 'so__t' }, voice(r.title)),
+    h('h3', { class: 'so__t', title: voice(r.title) }, voice(r.title)),
     r.urgent ? h('span', { class: 'urgent', title: r.urgent }, 'Urgent') : null,
     h('span', { class: 'grow', style: 'flex:1' }),
     h('span', { class: 'so__meta' }, !open && n > 1 && left < n ? `${n - left} of ${n} ${rv ? 'done' : 'signed off'} · ` : '', !open && look ? h('span', { class: 'stale-tag' }, 'needs a look · ') : '',
       days >= 3 ? h('span', { class: 'stale-tag' }, when) : rv ? when : h('span', { class: 'age ' + ageCls(NOW() - created) }, when), ' · ', h('span', { class: 'qid' }, r.id)),
     open ? null : h('span', { class: 'so__ago age ' + ageCls(NOW() - created), title: when }, short(NOW() - created)),
-    go ? h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', disabled: SO.sending.has(r.id) || null, title: go.detail || null, onclick: () => soAct(r, 'go', { note: '' }) },
-      ...(soSendingAs(r, 'go') ? [spinner(), SENDING] : [goLabel])) : null,
+    go ? h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', disabled: SO.sending.has(r.id) || null, title: [goLabel, go.detail].filter(Boolean).join(': '), onclick: () => soAct(r, 'go', { note: '' }) },
+      ...(soSendingAs(r, 'go') ? [spinner(), SENDING] : [h('span', { class: 'go__l' }, goLabel), h('span', { class: 'go__s' }, goShort(goLabel))])) : null,
+    pickOne ? h('button', { type: 'button', class: 'btn btn--sm so__go so__pick', title: `Open the card to pick one of the ${n} designs`, onclick: () => { setSoOpen(r.id, true); renderSignoff(); } },
+      h('span', { class: 'go__l' }, 'Pick one…'), h('span', { class: 'go__s' }, 'Pick…')) : null,
     open ? null : soMore(r)));
   if (!open && SO.menus.has('card:' + r.id)) el.append(soMenu(r));
   if (rv || r.urgent) {
@@ -2807,6 +2819,8 @@ function soCard(r) {
   el.append(body);
   return el;
 }
+// A row's go-ahead in a word or two, for a pane too narrow for the whole label: "Approve: build it" reads "Approve".
+const goShort = (label) => { const t = String(label).split(/[:·(]/)[0].trim(); return /^go\b/i.test(t) ? 'Go' : t; };
 // A folded sign-off keeps its other choices one press away, behind ⋯.
 function soMore(r) {
   const k = 'card:' + r.id, on = SO.menus.has(k);
@@ -2815,7 +2829,7 @@ function soMore(r) {
 }
 function soMenu(r) {
   const k = 'card:' + r.id;
-  const unfold = (then) => () => { SO.menus.delete(k); setFold(k, true); then(); renderSignoff(); };
+  const unfold = (then) => () => { SO.menus.delete(k); setSoOpen(r.id, true); then(); renderSignoff(); };
   const opts = [
     optOf(r, 'hold') ? [optOf(r, 'hold'), () => { SO.menus.delete(k); soAct(r, 'hold', { note: '' }); }] : null,
     optOf(r, 'changes') ? [optOf(r, 'changes'), unfold(() => { SO.compose = { id: r.id, item: null }; SO.confirm = null; SO.focus = 'compose'; })] : null,
@@ -3143,7 +3157,7 @@ function fitMove() {
   const rows = $$('#grp-signoff article.so');
   if (!rows.length) return;
   const fits = () => rows[rows.length - 1].getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop <= body.clientHeight;
-  for (const step of ['1', '2']) { if (fits()) return; pane.dataset.fit = step; }
+  for (const step of ['1', '2', '3']) { if (fits()) return; pane.dataset.fit = step; }
 }
 // While the move pane scrolls inside itself and a sign-off is below what shows, a bar at the pane's foot
 // says what waits there, so a sign-off is never out of sight.
