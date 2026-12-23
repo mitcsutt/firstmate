@@ -12,7 +12,7 @@
 #   fm-ask.sh update <id> [fields] [--json]
 #   fm-ask.sh reopen <id> [fields] [--json]
 #   fm-ask.sh reclassify <id>... --kind <kind> [--requested-by <who>] [--urgent <why>]
-#             [--waiting-on <who>] [--command <cmd>] [--place <where> --step <text>...] [--subject <s>] [--not-a-review] [--json]
+#             [--waiting-on <who>] [--command <cmd>] [--expect <text>] [--place <where> --step <text>...] [--subject <s>] [--not-a-review] [--json]
 #   fm-ask.sh kinds
 #   fm-ask.sh answer <id> --via chat (--text <text> | --choice <label>)... [--item <key>] [--json]
 #   fm-ask.sh later <id> --until <time> [--json]
@@ -44,7 +44,10 @@
 #                                right after it says who acts; --no-options clears
 #   --recommend <n>              1-based recommended option
 #   --command <cmd>              the exact shell command a command ask needs run; prose
-#                                or a UI instruction is refused (use --kind action)
+#                                or a UI instruction is refused (use --kind action), as is a
+#                                <placeholder> or pulumi without --stack <org>/<project>/<stack>
+#   --expect <text>              command: what the output must show; the page prints it
+#                                under the command
 #   --place <where>              action: where the captain does it (Buildkite, GitHub)
 #   --step <text>                action: one numbered step, repeatable; --no-steps clears;
 #                                the first --link becomes the card's "Open" button.

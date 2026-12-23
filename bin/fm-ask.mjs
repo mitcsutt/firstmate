@@ -29,7 +29,9 @@
 //   options[]    {label, detail, recommended, who}; detail says what happens and
 //                who is "firstmate", "captain", "nobody" or null (not said)
 //   command      the exact shell command for a "command" ask, or null; a prose or
-//                UI instruction here is refused at filing time (looksRunnable)
+//                UI instruction here is refused at filing time (looksRunnable), and
+//                so is a placeholder or an unqualified pulumi stack (lintCommand)
+//   expect       command only: what the output must show, displayed with the command
 //   place        action only: where the captain does it ("Buildkite", "GitHub")
 //   steps[]      action only: the numbered steps, one line each; links[0] is the
 //                card's "open" button
@@ -478,6 +480,7 @@ const CAPTAIN_RE = /^\s*(you|me|myself|the captain|captain)\b/i;
 const FIELD_KINDS = {
   waiting_on: [['wait'], '--waiting-on'],
   command: [['command'], '--command'],
+  expect: [['command'], '--expect'],
   place: [['action'], '--place'],
   steps: [['action'], '--step'],
   requested_by: [['review'], '--requested-by'],
@@ -488,6 +491,30 @@ const FIELD_KINDS = {
   items: [['review', 'signoff'], '--item'],
 };
 const USE_REVIEW = 'a review someone asked of the captain is --kind review --requested-by <who>';
+
+// Refuses a command the captain cannot paste and run as written: a <placeholder>
+// they would have to fill in, or a pulumi stack that is not fully qualified.
+const PLACEHOLDER_RE = /<[A-Za-z0-9][^<>\n]*>/;
+const PULUMI_STACK_SUBS = new Set(['stack', 'up', 'preview', 'refresh', 'destroy', 'config', 'import', 'state', 'cancel', 'watch', 'logs', 'history']);
+function lintCommand(cmd) {
+  const ph = cmd.match(PLACEHOLDER_RE);
+  if (ph) {
+    throw new AskError(`--command contains the placeholder ${ph[0]}: the captain pastes it as written and cannot fill it in. Look the real value up first (for AWS_PROFILE, read it from the aws config) and file the command with it; if only they can supply it, file --kind question and ask for it`);
+  }
+  for (const line of cmd.split('\n')) {
+    const words = line.trim().split(/\s+/);
+    const at = words.indexOf('pulumi');
+    if (at < 0 || !PULUMI_STACK_SUBS.has(words[at + 1])) continue;
+    const m = line.match(/(?:--stack|\s-s)(?:=|\s+)(\S+)/);
+    const stack = m ? m[1].replace(/^["']|["']$/g, '') : '';
+    if (stack.split('/').length !== 3 || stack.split('/').some((x) => !x)) {
+      throw new AskError('--command runs pulumi without a fully qualified stack: add --stack <org>/<project>/<stack> so it does not depend on which stack is selected in the captain\'s shell');
+    }
+    if (words[at + 1] === 'stack' && !/--cwd\b|\s-C\s|(^|&&|;)\s*cd\s/.test(cmd) && /\bstack\s+(output|export|graph)\b/.test(line)) {
+      throw new AskError('--command reads pulumi stack outputs without saying which project directory: add --cwd <path to the pulumi project> (or cd there first)');
+    }
+  }
+}
 
 // Refuses a record whose kind does not fit what it says. Only the fields the
 // caller supplied are checked for belonging, so an old record still updates;
@@ -564,7 +591,9 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
     if (rec.command && !looksRunnable(rec.command)) {
       throw new AskError(`--command "${oneLine(rec.command.split('\n')[0], 'command').slice(0, 80)}" reads as an instruction for the captain, not a shell command. A step in a browser or app is --kind action: fm-ask.sh add --kind action --place Buildkite --step "Open the build and press Retry on the failed job" --link Build=https://... --title "..." (--command is only for text the captain pastes into a terminal)`);
     }
+    if (rec.command) lintCommand(rec.command);
   }
+  if (f.expect !== undefined) rec.expect = f.expect === null || f.expect === '' ? null : oneLine(f.expect, 'expect');
   if (f.place !== undefined) rec.place = f.place === null ? null : oneLine(f.place, 'place');
   if (f.steps !== undefined) rec.steps = f.steps.map((t) => oneLine(t, 'step'));
   if (f.waiting_on !== undefined) rec.waiting_on = f.waiting_on === null ? null : oneLine(f.waiting_on, 'waiting on');
@@ -647,6 +676,7 @@ export function addAsk(asksDir, fields, now = new Date(), flags = {}) {
       context: null,
       options: [],
       command: null,
+      expect: null,
       waiting_on: null,
       next: null,
       checked_at: null,
@@ -708,7 +738,7 @@ function convertKind(old, target, extra, now, flags) {
   rec.kind = target;
   if (target !== 'wait') rec.waiting_on = null;
   if (target === 'action' && from === 'command' && rec.command && !(rec.steps || []).length && extra.steps === undefined) rec.steps = [rec.command];
-  if (target !== 'command') rec.command = null;
+  if (target !== 'command') { rec.command = null; rec.expect = null; }
   if (target !== 'action') { delete rec.place; delete rec.steps; }
   if (target !== 'review') { delete rec.requested_by; delete rec.requested_at; }
   if (target !== 'signoff') { delete rec.subject; delete rec.source; delete rec.source_ref; }
@@ -729,7 +759,7 @@ function convertKind(old, target, extra, now, flags) {
     }
   }
   const fields = { kind: target };
-  for (const k of ['waiting_on', 'command', 'place', 'steps', 'requested_by', 'requested_at', 'urgent', 'subject']) if (extra[k] !== undefined) fields[k] = extra[k];
+  for (const k of ['waiting_on', 'command', 'expect', 'place', 'steps', 'requested_by', 'requested_at', 'urgent', 'subject']) if (extra[k] !== undefined) fields[k] = extra[k];
   applyFields(rec, fields, now, { ...flags, reclassify: true });
   rec.revision = old.revision + 1;
   rec.updated_at = now.toISOString();
@@ -961,6 +991,7 @@ function parseFieldArgs(args) {
       case '--no-options': f.options = []; break;
       case '--recommend': f.recommend = take(i, a); i += 1; break;
       case '--command': f.command = take(i, a); i += 1; break;
+      case '--expect': f.expect = take(i, a); i += 1; break;
       case '--place': f.place = take(i, a); i += 1; break;
       case '--step': (f.steps ??= []).push(take(i, a)); i += 1; break;
       case '--no-steps': f.steps = []; break;
@@ -1025,7 +1056,7 @@ export function main(argv, env = process.env) {
       const { f, flags } = parseFieldArgs(rest.slice(i));
       const { kind, ...extra } = f;
       if (!kind) throw new AskError('reclassify needs --kind <kind>');
-      const other = Object.keys(extra).filter((k) => !['waiting_on', 'command', 'place', 'steps', 'requested_by', 'requested_at', 'urgent', 'subject'].includes(k));
+      const other = Object.keys(extra).filter((k) => !['waiting_on', 'command', 'expect', 'place', 'steps', 'requested_by', 'requested_at', 'urgent', 'subject'].includes(k));
       if (other.length) throw new AskError(`reclassify changes only the kind and what it needs; use update for ${other.join(', ')}`);
       for (const rec of reclassifyAsks(asks, ids, kind, extra, new Date(), flags)) emit(rec, flags.json);
       return 0;

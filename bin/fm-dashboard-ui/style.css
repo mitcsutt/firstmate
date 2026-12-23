@@ -247,6 +247,7 @@ button.ref { cursor: pointer; }
 .cmd { margin: 0 0 16px; border-radius: var(--r-2); border: 1px solid color-mix(in oklab, var(--cmd) 35%, var(--line)); background: var(--bg-2); overflow: hidden; }
 .cmd__h { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--cmd); font-weight: 600; }
 .cmd__h .grow { flex: 1; }
+.cmd__expect { padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted, var(--text)); }
 .cmd pre { margin: 0; padding: 12px 14px; font-family: var(--mono); font-size: 12.5px; line-height: 1.6; color: var(--text); overflow-x: auto; white-space: pre; }
 .cmd--do .btn { text-decoration: none; }
 .do__steps { margin: 0; padding: 12px 14px 12px 34px; font-size: 14px; line-height: 1.6; color: var(--text); }

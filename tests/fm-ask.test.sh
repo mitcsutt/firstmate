@@ -427,6 +427,36 @@ test_command_asks_must_read_as_runnable_shell_commands() {
   pass "command asks must read as runnable shell commands"
 }
 
+test_command_asks_refuse_placeholders_and_unqualified_pulumi() {
+  local home out cmd
+  home=$(make_home lint)
+  local refused=(
+    'pulumi stack output certArn --stack production'
+    'AWS_PROFILE=<your profile> aws s3 ls'
+    'echo <1Password item name>'
+    'pulumi up --stack acme/web/prod --cwd <dir>'
+    'pulumi stack output certArn --stack acme/web/prod'
+  )
+  for cmd in "${refused[@]}"; do
+    out=$(ask "$home" add --kind command --title "Run it" --command "$cmd" 2>&1)
+    expect_code 1 "$?" "refused: $cmd"
+  done
+  out=$(ask "$home" add --kind command --title "Run it" --command 'AWS_PROFILE=<your profile> aws s3 ls' 2>&1)
+  assert_contains "$out" "placeholder" "the refusal names the placeholder"
+  out=$(ask "$home" add --kind command --title "Run it" --command 'pulumi stack output certArn --stack production' 2>&1)
+  assert_contains "$out" "<org>/<project>/<stack>" "the refusal shows the qualified stack form"
+  out=$(ask "$home" add --kind command --title "Run it" --command 'pulumi stack output certArn --stack acme/web/prod' 2>&1)
+  assert_contains "$out" "--cwd" "reading outputs needs the project directory"
+  for cmd in 'pulumi stack output certArn --stack acme/web/prod --cwd infra' 'pulumi whoami' 'cat <in.txt' 'aws s3 ls --profile acme-prod'; do
+    out=$(ask "$home" add --kind command --title "Run it" --command "$cmd" 2>&1) || fail "accepted: $cmd: $out"
+  done
+  out=$(ask "$home" add --kind command --title "Run it" --command 'make test' --expect "all suites pass" --json 2>&1) || fail "expect accepted: $out"
+  assert_equals "all suites pass" "$(printf '%s' "$out" | jq -r .expect)" "the expectation is stored on the record"
+  out=$(ask "$home" add --kind question --title "Which one" --expect "x" 2>&1)
+  expect_code 1 "$?" "--expect belongs to a command ask"
+  pass "command asks refuse placeholders and unqualified pulumi"
+}
+
 test_action_asks_carry_place_steps_and_a_link() {
   local home out
   home=$(make_home action)
@@ -505,6 +535,7 @@ fm_test_run \
   test_a_held_task_takes_one_open_ask_at_a_time \
   test_command_asks_must_read_as_runnable_shell_commands \
   test_action_asks_carry_place_steps_and_a_link \
+  test_command_asks_refuse_placeholders_and_unqualified_pulumi \
   test_reclassify_turns_a_prose_command_into_an_action \
   test_add_requires_a_kind_and_each_kind_maps_to_one_section \
   test_misfiled_asks_are_refused_and_name_the_right_kind \

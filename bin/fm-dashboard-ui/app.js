@@ -285,7 +285,7 @@ function doThisOpts(r, opts) {
 function askFrom(r) {
   return {
     id: r.id, kind: r.kind, title: voice(r.title), links: r.links || [], chips: r.chips || [], since: r.since, context: r.context,
-    options: doThisOpts(r, normOpts(r.options)), command: r.command, place: r.place || null, steps: r.steps || [], created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
+    options: doThisOpts(r, normOpts(r.options)), command: r.command, expect: r.expect || null, place: r.place || null, steps: r.steps || [], created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
     revision: r.revision, task: r.task || null, outcome: r.outcome || null,
   };
 }
@@ -833,7 +833,7 @@ function doEl(a) {
 function cmdEl(a) {
   const btn = h('button', { type: 'button', class: 'btn btn--sm btn--quiet' }, ico('copy', 'ico--sm'), 'Copy');
   btn.onclick = () => { copy(a.command); btn.replaceChildren(ico('check', 'ico--sm'), 'Copied'); later(() => btn.replaceChildren(ico('copy', 'ico--sm'), 'Copy'), 1800); announce('Command copied'); };
-  return h('div', { class: 'cmd' }, h('div', { class: 'cmd__h' }, ico('term', 'ico--sm'), 'Run this in your terminal', h('span', { class: 'grow' }), btn), h('pre', { tabindex: '0', 'aria-label': 'Command' }, a.command));
+  return h('div', { class: 'cmd' }, h('div', { class: 'cmd__h' }, ico('term', 'ico--sm'), 'Run this in your terminal', h('span', { class: 'grow' }), btn), h('pre', { tabindex: '0', 'aria-label': 'Command' }, a.command), a.expect ? h('div', { class: 'cmd__expect' }, 'Expect: ' + a.expect) : null);
 }
 function ctxTabs(box, open) { $$('a.inline-ref, button.inline-file', box).forEach((el) => { el.tabIndex = open ? 0 : -1; }); }
 function toggleCtx(box, btn) {
