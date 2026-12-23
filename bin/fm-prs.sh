@@ -52,7 +52,15 @@
 #     "merge_state":"CLEAN|BEHIND|BLOCKED|...", # raw mergeStateStatus, "UNKNOWN" when absent
 #     "head_parents":[sha7],                    # the head commit's parents (a base-branch merge has two)
 #     "codeowner_pending":bool,                 # a code-owner review request is outstanding
-#     "sources":["mine"|"review"|"fleet"|"explicit"]}]}
+#     "stage":"draft|review|changes|approved|queue|merged|closed",  # where the PR is in its life
+#     "merge_queue":{"position":int,"state":"QUEUED|AWAITING_CHECKS|..."}|null,  # its merge-queue entry
+#     "changes_requested_by":[logins],          # reviewers whose latest decisive review asks for changes
+#     "sources":["mine"|"review"|"fleet"|"explicit"]}],
+#    "capped":["mine"|"review"]}               # searches cut at FM_PRS_MAX_PAGES pages of 50
+# stage: closed or merged for a closed ref, else queue while in a merge queue, then
+# draft, then changes or approved from the review, else review.
+# The mine and review searches read 50 PRs a page, up to FM_PRS_MAX_PAGES pages
+# (default 4); a search with more left is named in "capped" and warned on stderr.
 # Source words combine in one call (fm-prs.sh mine review fleet --write PATH);
 # a PR found by several is listed once with every source in "sources", and the
 # top-level "source" lists the words given, space-separated.
@@ -61,7 +69,8 @@
 # thread counts cover the first 100 threads. Sorted yours, theirs, later; oldest
 # first inside a lane. An unreadable ref is reported on stderr and the command
 # exits 1 once every ref has been tried. Usage errors exit 2.
-# Env: FM_HOME, FM_STATE_OVERRIDE, FM_DATA_OVERRIDE, FM_PRS_RETRY_SLEEP (seconds).
+# Env: FM_HOME, FM_STATE_OVERRIDE, FM_DATA_OVERRIDE, FM_PRS_RETRY_SLEEP (seconds),
+# FM_PRS_MAX_PAGES (search pages per source, default 4).
 set -eu
 
 usage() {
@@ -99,7 +108,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 ERRFILE=$(mktemp "${TMPDIR:-/tmp}/fm-prs-err.XXXXXX")
-trap 'rm -f "$ERRFILE"' EXIT
+CAPFILE=$(mktemp "${TMPDIR:-/tmp}/fm-prs-cap.XXXXXX")
+trap 'rm -f "$ERRFILE" "$CAPFILE"' EXIT
 STATUS=0
 fail_ref() {
   printf 'fm-prs: %s\n' "$*" >&2
@@ -130,6 +140,7 @@ done
 # --- GraphQL -------------------------------------------------------------------
 # shellcheck disable=SC2016
 FIELDS='number title url state isDraft createdAt updatedAt headRefOid baseRefName headRefName mergeable mergeStateStatus reviewDecision
+mergeQueueEntry{position state}
 repository{nameWithOwner} author{login} assignees(first:10){nodes{login}}
 baseRef{branchProtectionRule{requiredApprovingReviewCount requiresCodeOwnerReviews}}
 reviewRequests(first:20){nodes{asCodeOwner requestedReviewer{... on User{login} ... on Team{slug}}}}
@@ -169,15 +180,30 @@ fetch_refs() {
   done
 }
 
-fetch_search() {  # <search query>
-  local raw
-  # shellcheck disable=SC2016
-  if ! raw=$(gh api graphql -f q="$1" -f query="query(\$q:String!){search(query:\$q,type:ISSUE,first:50){nodes{... on PullRequest{$FIELDS}}}}" 2>/dev/null) \
-    || ! printf '%s' "$raw" | jq -e '.data.search.nodes' >/dev/null 2>&1; then
-    fail_ref "search error=lookup-failed"
-    return 0
-  fi
-  printf '%s' "$raw" | jq -c '.data.search.nodes[] | select(.number != null)'
+fetch_search() {  # <source word> <search query>
+  local raw after='' page=0 max=${FM_PRS_MAX_PAGES:-4}
+  local -a cursor
+  case "$max" in '' | *[!0-9]* | 0) max=4 ;; esac
+  while :; do
+    page=$((page + 1))
+    cursor=()
+    [ -z "$after" ] || cursor=(-f after="$after")
+    # shellcheck disable=SC2016
+    if ! raw=$(gh api graphql -f q="$2" "${cursor[@]+"${cursor[@]}"}" -f query="query(\$q:String!,\$after:String){search(query:\$q,type:ISSUE,first:50,after:\$after){pageInfo{hasNextPage endCursor} nodes{... on PullRequest{$FIELDS}}}}" 2>/dev/null) \
+      || ! printf '%s' "$raw" | jq -e '.data.search.nodes' >/dev/null 2>&1; then
+      fail_ref "search error=lookup-failed"
+      return 0
+    fi
+    printf '%s' "$raw" | jq -c '.data.search.nodes[] | select(.number != null)'
+    [ "$(printf '%s' "$raw" | jq -r '.data.search.pageInfo.hasNextPage // false')" = true ] || return 0
+    after=$(printf '%s' "$raw" | jq -r '.data.search.pageInfo.endCursor // ""')
+    [ -n "$after" ] || return 0
+    if [ "$page" -ge "$max" ]; then
+      printf '%s\n' "$1" >> "$CAPFILE"
+      printf 'fm-prs: %s: more than %s PRs; showing the first %s\n' "$1" "$((max * 50))" "$((max * 50))" >&2
+      return 0
+    fi
+  done
 }
 
 parse_refs() {  # normalise each arg to owner/repo#N, printing one per line
@@ -204,8 +230,8 @@ read_lines() {  # <var> : fill array from stdin
 ALL=''
 for m in "${MODES[@]}"; do
   case "$m" in
-    mine) part=$(fetch_search 'is:pr is:open archived:false author:@me') ;;
-    review) part=$(fetch_search 'is:pr is:open archived:false user-review-requested:@me') ;;
+    mine) part=$(fetch_search mine 'is:pr is:open archived:false author:@me') ;;
+    review) part=$(fetch_search review 'is:pr is:open archived:false user-review-requested:@me') ;;
     fleet)
       part=''
       if [ ${#FLEET_REFS[@]} -gt 0 ]; then
@@ -268,6 +294,9 @@ def row:
      elif ($latest | any(.state == "CHANGES_REQUESTED")) then "changes"
      elif ($latest | any(.state == "APPROVED")) then "approved" else "none" end) as $review
   | ($p | sync) as $sync
+  | (if $p.state == "MERGED" then "merged" elif $p.state == "CLOSED" then "closed"
+     elif $p.mergeQueueEntry != null then "queue" elif $p.isDraft then "draft"
+     elif $review == "changes" then "changes" elif $review == "approved" then "approved" else "review" end) as $stage
   | ($owners[$p.url] // null) as $owner
   | ([$open[] | select((.comments.nodes[0].author.login // "") != $author)] | length) as $reply
   | ([$open[] | (.comments.nodes[0].author.login // empty) | select(. != $author)] | unique) as $commenters
@@ -302,13 +331,17 @@ def row:
      repo: $repo, number: $p.number, base: $p.baseRefName, head_ref: $p.headRefName, commenters: $commenters,
      review_decision: ($p.reviewDecision // null), merge_state: ($p.mergeStateStatus // "UNKNOWN"),
      head_parents: [($p.commits.nodes[0].commit.parents.nodes // [])[].oid[0:7]], codeowner_pending: $coPending,
+     stage: $stage,
+     merge_queue: (if $p.mergeQueueEntry != null then {position: $p.mergeQueueEntry.position, state: ($p.mergeQueueEntry.state // null)} else null end),
+     changes_requested_by: $crlogins,
      sources: $p.sources};
 map(row)
 | sort_by([(if .lane == "yours" then 0 elif .lane == "theirs" then 1 else 2 end), -.age_days])'
 
 ROWS=$(printf '%s' "$NODES" | jq -c --arg now "$NOW" --argjson owners "$OWNERS" "$ENRICH") \
   || { printf 'fm-prs: unreadable response\n' >&2; exit 1; }
-DOC=$(jq -nc --arg now "$NOW" --arg source "$SOURCE" --argjson prs "$ROWS" '{schema: "fm-prs.v1", generated_at: $now, source: $source, prs: $prs}')
+CAPPED=$(sort -u "$CAPFILE" | jq -Rsc 'split("\n") | map(select(. != ""))')
+DOC=$(jq -nc --arg now "$NOW" --arg source "$SOURCE" --argjson prs "$ROWS" --argjson capped "$CAPPED" '{schema: "fm-prs.v1", generated_at: $now, source: $source, prs: $prs, capped: $capped}')
 
 if [ -n "$WRITE" ]; then
   mkdir -p "$(dirname "$WRITE")"

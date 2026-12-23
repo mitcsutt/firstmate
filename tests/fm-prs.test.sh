@@ -16,6 +16,8 @@ command -v jq >/dev/null 2>&1 || fail "these tests run the script's own jq progr
 # The fake gh answers aliased repository queries by the PR number in each alias
 # and search queries with the numbers listed in FM_TEST_SEARCH. PR 6 reports
 # UNKNOWN mergeability on its first two reads, the second being the one retry.
+# FM_TEST_PAGES ("1 2|5|7") answers a search one |-separated page at a time,
+# paging by the cursor the previous page returned.
 cat > "$FAKEBIN/gh" <<'SH'
 #!/usr/bin/env bash
 echo "$*" >> "$FM_TEST_CALLS"
@@ -55,11 +57,23 @@ node() {
     8) pr 8 OPEN false MERGEABLE UNSTABLE REVIEW_REQUIRED '[]' "carol" FAILURE me ;;
     9) pr 9 MERGED false UNKNOWN UNKNOWN APPROVED '[]' "" SUCCESS me ;;
     10) pr 10 OPEN false MERGEABLE BLOCKED REVIEW_REQUIRED '[]' "" SUCCESS other ;;
+    12) pr 12 OPEN false MERGEABLE CLEAN APPROVED '[]' "" SUCCESS me | jq -c '.mergeQueueEntry = {position: 2, state: "QUEUED"}' ;;
     11) pr 11 OPEN true MERGEABLE CLEAN "" '[]' "" "" me \
           | jq -c '.baseRefName = "fm/pr-5" | .reviewThreads.nodes = [{isResolved:false,comments:{nodes:[{author:{login:"bob"}}]}},{isResolved:false,comments:{nodes:[{author:{login:"me"}}]}},{isResolved:true,comments:{nodes:[{author:{login:"carol"}}]}}]' ;;
     *) return 1 ;;
   esac
 }
+after=
+for a in "$@"; do case "$a" in after=*) after=${a#after=} ;; esac; done
+if [ -n "${FM_TEST_PAGES+x}" ] && printf '%s' "$query" | grep -q 'search('; then
+  IFS='|' read -r -a pages <<< "$FM_TEST_PAGES"
+  i=${after:-0}
+  more=false; [ $((i + 1)) -lt ${#pages[@]} ] && more=true
+  # shellcheck disable=SC2086
+  jq -n --argjson nodes "$(for n in ${pages[$i]}; do node "$n"; done | jq -s .)" --argjson more "$more" --arg next "$((i + 1))" \
+    '{data:{search:{pageInfo:{hasNextPage:$more,endCursor:$next},nodes:$nodes}}}'
+  exit 0
+fi
 if [ -n "${FM_TEST_SEARCH+x}" ] && printf '%s' "$query" | grep -q 'search('; then
   jq -n --argjson nodes "$(for n in $FM_TEST_SEARCH; do node "$n"; done | jq -s .)" '{data:{search:{nodes:$nodes}}}'
   exit 0
@@ -232,6 +246,35 @@ test_batched_calls() {
   pass "explicit refs are batched into one query"
 }
 
+test_stage_and_merge_queue() {
+  local out
+  out=$(prs o/r#1 o/r#2 o/r#5 o/r#8 o/r#9 o/r#12 --json) || fail "exited non-zero"
+  assert_equals approved "$(field '.prs[] | select(.number==1) | .stage' "$out")" "approved stage"
+  assert_equals changes "$(field '.prs[] | select(.number==2) | .stage' "$out")" "changes stage"
+  assert_equals '["mike"]' "$(field '.prs[] | select(.number==2) | .changes_requested_by | tojson' "$out")" "who asked for changes"
+  assert_equals draft "$(field '.prs[] | select(.number==5) | .stage' "$out")" "draft stage"
+  assert_equals review "$(field '.prs[] | select(.number==8) | .stage' "$out")" "review stage"
+  assert_equals merged "$(field '.prs[] | select(.number==9) | .stage' "$out")" "merged stage"
+  assert_equals queue "$(field '.prs[] | select(.number==12) | .stage' "$out")" "merge queue stage"
+  assert_equals '{"position":2,"state":"QUEUED"}' "$(field '.prs[] | select(.number==12) | .merge_queue | tojson' "$out")" "merge queue entry"
+  assert_equals null "$(field '.prs[] | select(.number==1) | .merge_queue' "$out")" "no entry outside a queue"
+  assert_equals '[]' "$(field '.capped | tojson' "$out")" "nothing capped"
+  pass "every PR carries its stage, merge-queue entry and who asked for changes"
+}
+
+test_search_pages_past_fifty_and_caps() {
+  local out err="$TMP_ROOT/page-err"
+  out=$(FM_TEST_PAGES="1 2|5|7" prs mine --json 2>"$err") || fail "paged search exited non-zero"
+  assert_equals "1,2,5,7" "$(field '[.prs[].number] | sort | map(tostring) | join(",")' "$out")" "every page read"
+  assert_equals 3 "$(grep -c 'search(' "$CALLS")" "one call per page"
+  assert_equals '[]' "$(field '.capped | tojson' "$out")" "not capped"
+  out=$(FM_PRS_MAX_PAGES=2 FM_TEST_PAGES="1 2|5|7" prs mine --json 2>"$err") || fail "capped search exited non-zero"
+  assert_equals "1,2,5" "$(field '[.prs[].number] | sort | map(tostring) | join(",")' "$out")" "stops at the page cap"
+  assert_equals '["mine"]' "$(field '.capped | tojson' "$out")" "the capped source is named"
+  assert_contains "$(cat "$err")" "mine: more than 100 PRs" "cap warned on stderr"
+  pass "searches page past 50 PRs and name a source cut at the page cap"
+}
+
 test_help_and_usage() {
   local out rc=0
   out=$("$SCRIPT" --help) || fail "--help failed"
@@ -245,4 +288,5 @@ fm_test_run test_rerequest_needed test_rerequest_not_needed test_branches_and_co
   test_unknown_retried_once_never_clean test_merged_explicit_ref_is_later \
   test_review_source_and_mine test_combined_sources_dedupe test_fleet_owner_from_meta_and_secondmate \
   test_owner_does_not_hide_rerequest test_lane_filter_toon_and_write \
-  test_errors_continue_and_exit_nonzero test_batched_calls test_help_and_usage
+  test_errors_continue_and_exit_nonzero test_batched_calls test_stage_and_merge_queue \
+  test_search_pages_past_fifty_and_caps test_help_and_usage
