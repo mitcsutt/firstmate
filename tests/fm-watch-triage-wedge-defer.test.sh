@@ -968,6 +968,71 @@ test_wedge_threshold_validating_run_is_off_until_armed() {
   pass "with config/wedge-defer-validating absent a running validation keeps the unchanged ladder, wording and reads"
 }
 
+# A worker waiting on the captain needs no `paused:` line: an open dashboard ask
+# that carries the worker's open needs-decision key, or that names the task, is
+# the same wait the backlog hold records. A closed ask, or one for another key
+# or task, explains nothing, so the unchanged ladder keeps catching those.
+ask_wait_fixture() {  # <name> <ask-status> <ask-key> <ask-task>
+  local dir task=null
+  [ "${4:-none}" = none ] || task="\"$4\""
+  dir=$(wedge_threshold_fixture "$1" \
+    'needs-decision [key=pick-window]: which window wins' 0 2000) || return 1
+  mkdir -p "$dir/state/asks"
+  printf '{"schema":"fm-ask.v1","id":"Q1","key":"%s","kind":"question","task":%s,"task_home":null,"status":"%s"}\n' \
+    "$3" "$task" "$2" > "$dir/state/asks/Q1.json"
+  printf '%s\n' "$dir"
+}
+
+test_wedge_threshold_defers_to_an_open_captain_ask() {
+  local dir state fakebin out capture window key n label
+  local -a parts
+  local working='state: working · source: run-step · ci running'
+  command -v jq >/dev/null 2>&1 || { echo "skip: jq not found (open ask wedge bound)"; return 0; }
+  window="test:fm-wedge"; key=$(watch_window_key "$window")
+
+  for label in 'open pick-window none' 'sleeping pick-window none' 'open other-key wedge'; do
+    IFS=' ' read -r -a parts <<EOF2
+$label
+EOF2
+    set -- "${parts[@]}"
+    dir=$(ask_wait_fixture "ask-wait-$1-$2-$3" "$1" "$2" "$3") \
+      || fail "could not build an open-ask wedge fixture"
+    state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" exit \
+      || fail "a worker waiting on an $1 ask ($2, task=$3) was never rechecked: $(cat "$out")"
+    grep -F 'awaiting the captain' "$out" >/dev/null \
+      || fail "the recheck for an $1 ask ($2, task=$3) did not name the captain: $(cat "$out")"
+    grep -F 'possible wedge' "$out" >/dev/null \
+      && fail "a worker waiting on an $1 ask ($2, task=$3) was reported as a possible wedge: $(cat "$out")"
+    ack_stopped_cycle "$state" || fail "could not acknowledge the open-ask recheck"
+    n=1
+    while [ "$n" -le 2 ]; do
+      wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" absorb \
+        || fail "a worker waiting on an $1 ask ($2, task=$3) re-alarmed inside its recheck cadence: $(cat "$out")"
+      n=$((n + 1))
+    done
+    [ "$(wedge_stale_wakes "$state" "$window")" -eq 0 ] \
+      || fail "a worker waiting on an $1 ask ($2, task=$3) queued a further wake: $(cat "$state/.wake-queue")"
+    [ ! -e "$state/.wedge-escalations-$key" ] \
+      || fail "a worker waiting on an $1 ask ($2, task=$3) counted a wedge escalation"
+  done
+
+  for label in 'answered pick-window none' 'closed pick-window none' 'open other-key none'; do
+    IFS=' ' read -r -a parts <<EOF2
+$label
+EOF2
+    set -- "${parts[@]}"
+    dir=$(ask_wait_fixture "ask-nowait-$1-$2" "$1" "$2" none) \
+      || fail "could not build a no-wait ask fixture"
+    state="$dir/state"; fakebin="$dir/fakebin"; out="$dir/watch.out"; capture="$dir/pane.txt"
+    wedge_threshold_round "$state" "$fakebin" "$out" "$capture" "$window" "$working" exit \
+      || fail "an ask that is $1 with key $2 wrongly kept the worker quiet: $(cat "$out")"
+    grep -F 'possible wedge' "$out" >/dev/null \
+      || fail "an ask that is $1 with key $2 changed the wedge wording: $(cat "$out")"
+  done
+  pass "an open or sleeping captain ask bounds the wedge ladder for its worker, and an answered, closed or unrelated one does not"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -986,4 +1051,5 @@ fm_test_run \
   test_wedge_defer_refuses_a_half_filled_wait_record \
   test_wedge_threshold_defers_to_an_executing_validation_run \
   test_wedge_threshold_escalates_when_no_run_is_executing \
-  test_wedge_threshold_validating_run_is_off_until_armed
+  test_wedge_threshold_validating_run_is_off_until_armed \
+  test_wedge_threshold_defers_to_an_open_captain_ask

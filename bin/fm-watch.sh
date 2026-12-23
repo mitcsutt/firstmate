@@ -3126,9 +3126,60 @@ task_captain_call_open() {  # <task>
   local task=$1
   CAPTAIN_CALL_IDENTITY=
   [ -n "$task" ] || return 1
-  CAPTAIN_CALL_IDENTITY=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" \
-    open "$task" --identity 2>/dev/null) || return 1
-  return 0
+  if CAPTAIN_CALL_IDENTITY=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-captain-hold.sh" \
+    open "$task" --identity 2>/dev/null); then
+    return 0
+  fi
+  CAPTAIN_CALL_IDENTITY=
+  task_open_ask_wait "$task"
+}
+
+# The same wait read from the captain's dashboard asks (state/asks/<id>.json,
+# schema owned by bin/fm-ask.mjs) instead of the backlog. A task is waiting on
+# the captain when an open or sleeping ask asking the captain something (any
+# kind but `wait`) names it as its `task` in this home, or shares its key with
+# the task's own still-open `needs-decision`. Either way the worker needs no
+# `paused:` line to earn the long recheck cadence. On a hit the call identity is
+# `ask-<id>`, so a new ask restarts the throttle; every read that fails (no
+# jq, no asks directory, an unreadable file) answers 1, so an unproven wait
+# keeps alarming as before.
+task_open_ask_wait() {  # <task>
+  local task=$1 dir="$STATE/asks" statusf="$STATE/$1.status" rows id atask akey keys='' key
+  [ -d "$dir" ] && command -v jq >/dev/null 2>&1 || return 1
+  rows=$(
+    for f in "$dir"/Q*.json; do
+      [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] || continue
+      cat "$f"
+      echo
+    done | jq -rs '.[]? | select((.status == "open" or .status == "sleeping") and (.kind // "question") != "wait")
+      | [.id, (if (.task_home // null) == null then (.task // "") else "" end), (.key // "")] | join("\u001f")' 2>/dev/null
+  ) || return 1
+  [ -n "$rows" ] || return 1
+  while IFS=$'\037' read -r id atask akey; do
+    [ -n "$id" ] || continue
+    if [ "$atask" = "$task" ]; then
+      CAPTAIN_CALL_IDENTITY="ask-$id"
+      return 0
+    fi
+  done <<EOF
+$rows
+EOF
+  keys=$(status_open_decisions "$statusf" | awk -F '\t' '$2 == "needs-decision" { print $1 }')
+  [ -n "$keys" ] || return 1
+  while IFS=$'\037' read -r id atask akey; do
+    [ -n "$id" ] && [ -n "$akey" ] || continue
+    while IFS= read -r key; do
+      if [ "$key" = "$akey" ]; then
+        CAPTAIN_CALL_IDENTITY="ask-$id"
+        return 0
+      fi
+    done <<EOF
+$keys
+EOF
+  done <<EOF
+$rows
+EOF
+  return 1
 }
 
 # 0 while a relayed captain hold stays exempt: undated (`-`), or before 00:00
