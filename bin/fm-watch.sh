@@ -711,17 +711,17 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # arrived, so a stuck-busy reason never claims a worker has not read what it may
 # already be acting on.
 inbox_busy_turn_clause() {  # <task> <record-path>
-  local turn msg delta at
-  if ! turn=$(fm_busy_record_busy_ts "$STATE" "$1") || ! msg=$(stat_mtime "$2") || [ -z "$msg" ]; then
+  local turn_at msg delta at
+  if ! turn_at=$(fm_busy_record_busy_ts "$STATE" "$1") || ! msg=$(stat_mtime "$2") || [ -z "$msg" ]; then
     printf 'the worker is busy and its turn start is unknown'
     return 0
   fi
-  at=$(date -u -r "$turn" +%H:%M:%SZ 2>/dev/null || date -u -d "@$turn" +%H:%M:%SZ 2>/dev/null || printf '%s' "$turn")
-  if [ "$turn" -ge "$msg" ]; then
-    delta=$((turn - msg))
+  at=$(date -u -r "$turn_at" +%H:%M:%SZ 2>/dev/null || date -u -d "@$turn_at" +%H:%M:%SZ 2>/dev/null || printf '%s' "$turn_at")
+  if [ "$turn_at" -ge "$msg" ]; then
+    delta=$((turn_at - msg))
     printf 'the worker has been mid-turn since %s, %ss after the steer arrived, so it is probably working on it' "$at" "$delta"
   else
-    delta=$((msg - turn))
+    delta=$((msg - turn_at))
     printf 'the worker has been mid-turn since %s, %ss before the steer arrived, so it may not have reached it yet' "$at" "$delta"
   fi
 }
