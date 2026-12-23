@@ -800,6 +800,11 @@ function card(a) {
       const more = h('button', { type: 'button', class: 'linkbtn ctx__btn', 'aria-expanded': 'false', 'aria-controls': 'ctx-' + a.id }, 'Read the rest');
       more.onclick = () => toggleCtx(box, more);
       el.append(h('div', { class: 'ctx__more' }, more));
+    } else {
+      // A short context shows whole, except where a crowded move pane cuts it to one line; this control then reads the rest.
+      const more = h('button', { type: 'button', class: 'linkbtn ctx__btn', 'aria-expanded': 'false', 'aria-controls': 'ctx-' + a.id }, 'Read the rest');
+      more.onclick = () => { const on = box.classList.toggle('ctx--full'); more.setAttribute('aria-expanded', String(on)); more.textContent = on ? 'Show less' : 'Read the rest'; updateSoJump(); };
+      el.append(h('div', { class: 'ctx__more ctx__more--fit' }, more));
     }
   }
   el.append(answerEl(a, d));
@@ -841,6 +846,7 @@ function ctxTabs(box, open) { $$('a.inline-ref, button.inline-file', box).forEac
 function toggleCtx(box, btn) {
   const open = btn.getAttribute('aria-expanded') === 'true';
   const h0 = box.offsetHeight;
+  box.classList.toggle('ctx--full', !open);
   btn.setAttribute('aria-expanded', String(!open));
   btn.textContent = open ? 'Read the rest' : 'Show less';
   ctxTabs(box, !open);

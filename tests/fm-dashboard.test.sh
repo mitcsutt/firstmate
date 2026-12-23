@@ -1722,6 +1722,36 @@ test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs() {
   pass "every sign-off fits beside six questions, and thirty PRs keep their stage labels whole"
 }
 
+test_page_a_question_keeps_its_context_beside_nine_sign_offs() {
+  local home url out i size ctx
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home bridge-ctx)
+  for i in 1 2 3 4 5 6; do
+    ask "$home" add --kind question --title "Question $i about the node pool" --option "Yes" --option "No" \
+      --context $'The node pool change adds three runners for CI.\nIt costs about $310 a month.\nRollback is one revert.' >/dev/null || fail "add question $i"
+  done
+  for i in 1 2 3 4 5 6 7 8 9; do
+    ask "$home" add --kind signoff --subject plan --title "Plan $i for the platform move" --item "Plan $i" >/dev/null || fail "add sign-off $i"
+  done
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-bridge-ctx-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  ctx="((c) => { const b = c && c.nextElementSibling && c.nextElementSibling.querySelector('button'); return [!!c && c.getBoundingClientRect().height > 0, !!b && !!b.offsetParent && b.textContent].join('|'); })(document.querySelector('#stage .ctx'))"
+  for size in "1440 900" "1280 800"; do
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "$url" >/dev/null 2>&1
+    sleep 1.5
+    out=$(page_js "return $SIGNOFFS_IN_VIEW + '|' + $ctx")
+    assert_contains "$out" "9/9|true|Read the rest" "at ${size/ /x} the question keeps a line of its context and a control to read the rest, beside all nine sign-offs"
+  done
+  page_js "document.querySelector('#stage .ctx + .ctx__more button').click(); return 1" >/dev/null
+  out=$(page_js "const c = document.querySelector('#stage .ctx'); return [c.classList.contains('ctx--full'), c.getBoundingClientRect().height > 40, c.nextElementSibling.querySelector('button').textContent].join('|')")
+  assert_contains "$out" "true|true|Show less" "the control opens the whole context"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a question keeps its context beside nine sign-offs"
+}
+
 nudges() {  # <home>; the day-old sign-off nudges raised so far
   grep -c 'sign-off' "$1/notified" 2>/dev/null || true
 }
@@ -2585,6 +2615,7 @@ fm_test_run \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \
+  test_page_a_question_keeps_its_context_beside_nine_sign_offs \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \
