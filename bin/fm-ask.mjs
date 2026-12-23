@@ -739,6 +739,9 @@ export function recordSignoffAnswer(rec, a, now = new Date()) {
     if (it.answer) throw new AskError(`${a.item} already has an answer`);
     targets = [it];
   } else {
+    if (rec.subject === 'design' && rec.items.length > 1 && option.verb === 'go') {
+      throw new AskError(`${rec.id} lists designs to choose between; press go on the one you pick (--item <key>)`);
+    }
     targets = rec.items.filter((i) => !i.answer);
     if (rec.items.length && !targets.length) throw new AskError(`every item of ${rec.id} already has an answer`);
   }

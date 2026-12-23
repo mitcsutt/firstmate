@@ -2738,7 +2738,7 @@ function soActions(r) {
       o.label, h('small', null, ...(on ? [spinner(), SENDING] : [o.detail || ''])));
   };
   const kids = [h('div', { class: 'acts' + (busy ? ' is-sending' : '') },
-    btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() }), 'go'),
+    r.subject === 'design' && (r.items || []).length > 1 ? null : btn({ label, detail: then }, 'abtn--primary', () => soAct(r, 'go', { note: note() }), 'go'),
     optOf(r, 'hold') ? btn(optOf(r, 'hold'), '', () => soAct(r, 'hold', { note: note() }), 'hold') : null,
     optOf(r, 'changes') ? btn(optOf(r, 'changes'), '', () => { SO.compose = { id: r.id, item: null }; SO.confirm = null; SO.focus = 'compose'; renderSignoff(); }) : null,
     optOf(r, 'drop') ? btn(optOf(r, 'drop'), 'abtn--quiet', () => { SO.confirm = { id: r.id, item: null }; SO.compose = null; renderSignoff(); }) : null)];

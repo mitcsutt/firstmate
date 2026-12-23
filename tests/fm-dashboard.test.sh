@@ -1153,6 +1153,34 @@ test_signoff_on_a_held_task_uses_the_hold_intake_once() {
   pass "a sign-off on a held task uses the hold intake once, when it settles"
 }
 
+test_a_design_sign_off_press_on_one_option_names_only_that_option() {
+  local home url code note
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "design option press # SKIP tasks-axi not found"
+    return 0
+  fi
+  home=$(make_home design-option-press)
+  add_notifier "$home"
+  run_captain "$home" hold pick-design --title "Pick a design" --reason "Which design?" --repo sample >/dev/null || fail "hold"
+  ask "$home" add --kind signoff --subject design --title "Dashboard redesign" --task pick-design --release \
+    --item "A Bridge" --item-key opt-a --item-path "$home/a.html" --item "B Voyage" --item-key opt-b --item-path "$home/b.html" \
+    --item "C Logbook" --item-key opt-c --item-path "$home/c.html" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Go with this design","item":"opt-a"}')
+  assert_equals 200 "$code" "go on A: $(cat "$POST_OUT")"
+  assert_equals "go null null" "$(field "$home" Q1 '[.items[].answer.verb] | map(tostring) | join(" ")')" "only A has an answer"
+  assert_equals open "$(field "$home" Q1 .status)" "the ask stays open for the others"
+  note=$(note_text "$home" "$(field "$home" Q1 '.items[0].answer.note_id')")
+  assert_contains "$note" "A Bridge" "the note names the pressed option"
+  assert_not_contains "$note" "B Voyage" "the note does not name B"
+  assert_not_contains "$note" "C Logbook" "the note does not name C"
+  assert_equals 1 "$(jq -r .counts.total "$home/state/captain-view.json")" "the hold stays until the ask settles"
+  code=$(post "$url" '{"id":"Q1","revision":2,"action":"answer","choice":"Go with this design"}')
+  assert_equals 409 "$code" "a go on the whole card is refused, it would approve the unpicked designs: $(cat "$POST_OUT")"
+  assert_equals "go null null" "$(field "$home" Q1 '[.items[].answer.verb] | map(tostring) | join(" ")')" "B and C are still unanswered"
+  pass "a design sign-off press on one option names only that option"
+}
+
 merge_question() {  # <home> <task>; a held task and the merge question naming it
   run_captain "$1" hold "$2" --title "Merge acme/web#12" --reason "Merge acme/web#12?" --repo sample >/dev/null || fail "hold $2"
   ask "$1" add --kind question --source github-mergeable --source-ref 'acme/web#12@aaaaaaa' --title "Merge acme/web#12: Faster search" \
@@ -2078,6 +2106,7 @@ fm_test_run \
   test_page_shows_your_queue_with_reviews_first_and_urgent_marked \
   test_signoff_press_goes_to_firstmate_per_item_and_settles \
   test_signoff_on_a_held_task_uses_the_hold_intake_once \
+  test_a_design_sign_off_press_on_one_option_names_only_that_option \
   test_a_merge_question_releases_its_task_only_on_the_merge_option \
   test_the_server_keeps_serving_while_an_answer_is_delivered \
   test_an_open_branch_sign_off_becomes_a_land_question_once \
