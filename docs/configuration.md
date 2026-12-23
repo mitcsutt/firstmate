@@ -1111,6 +1111,9 @@ A repo that requires no review is asked about only when at least one approval st
 Each newly mergeable PR becomes one dashboard question under "Needs your answer", with the merge as its first option, and the check prints one wake line for it that reads `check: pr-mergeable: ...`.
 The question is deduped on the PR URL and its head commit: an open sign-off from another source suppresses it, a new head updates an unanswered question in place, and a new head after the captain answered asks again unless it is only a merge of the base branch onto the answered head.
 When the PR stops being mergeable its question is closed, and it reopens silently if the same head becomes mergeable again.
+No question is filed for a PR the captain has already settled: any answered question naming the PR URL (a hand-filed one with no head covers every head), a check question closed without an answer at the same head, or a captain-held backlog task naming the PR URL.
+The optional local, gitignored `config/pr-not-mine` lists PRs the check never files for, one pattern per line: `repo#number` or a repo glob such as `acme/*`, with `#` comments.
+Listing a PR also closes its open question.
 An open wait on the same PR is closed when the question is filed.
 Each question is backed by a captain-held backlog task, and answering merge releases it so `bin/fm-pr-merge.sh` accepts that task as its record (`bin/fm-merge-question-lib.sh`); every merge guard still applies.
 A PR whose required reviewers are not all requested gets one separate question, filed again only after the condition has cleared.

@@ -202,6 +202,26 @@ export function migrateSignoffs(asksDir, now = new Date()) {
   return moved;
 }
 
+const prUrls = (r) => [...new Set([
+  ...(r.links || []).map((l) => l.url),
+  ...(String(r.title || '').match(/https?:\/\/[^\s)]+\/pull\/\d+/g) || []),
+].filter(Boolean))];
+
+// config/pr-not-mine: one pattern per line, repo#number or a repo glob (acme/*), # comments.
+function notMineMatcher(configDir) {
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(configDir, 'pr-not-mine'), 'utf8');
+  } catch {
+    return () => false;
+  }
+  const rules = text.split('\n').map((l) => l.replace(/(^|\s)#.*$/, '').trim()).filter(Boolean).map((pat) => ({
+    whole: pat.includes('#'),
+    re: new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i'),
+  }));
+  return (p) => rules.some((r) => r.re.test(r.whole ? `${p.repo}#${p.number}` : p.repo));
+}
+
 const mergeOnlyOn = (p, head) =>Boolean(head) && (p.head_parents || []).length === 2 && p.head_parents.includes(head);
 
 function readJson(file, fallback) {
@@ -373,6 +393,7 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
 
   const open = doc.prs.filter((p) => p.url && p.repo && p.number);
   const live = new Set();
+  const notMine = notMineMatcher(dirs.config);
   const task = taskTools(childEnv, dataDir);
   const upsert = {
     title: (p) => p.title,
@@ -400,19 +421,42 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
 
   const ours = () => listAsks(dirs.asks).filter((r) => (r.kind === 'question' || legacy(r)) && r.source === SOURCE);
   const mineFor = (url) => ours().filter((r) => r.status !== 'closed' && urlOf(r) === url);
-  // Sign-off coverage from every source, plus the heads this check's closed,
-  // answered questions were filed for.
+  // Sign-off coverage from every source, plus the heads a person or this check has
+  // already settled for a PR: any answered ask naming the PR URL (a null head covers
+  // every head), and a check ask closed without an answer, unless it was closed because
+  // the PR stopped being mergeable (that one reopens when the same head turns green).
   function coverage() {
     const cov = signoffCoverage(listAsks(dirs.asks).filter((r) => r.kind === 'signoff'));
+    const tracked = new Set(Object.values(st.prs).map((s) => s.closed_ask).filter(Boolean));
     const asked = new Map();
-    for (const r of ours().filter((x) => x.status === 'closed' && isAnswered(x) && headOf(x))) {
-      asked.set(urlOf(r), [...(asked.get(urlOf(r)) || []), headOf(r)]);
+    for (const r of listAsks(dirs.asks)) {
+      if (legacy(r) || String(r.key || '').startsWith('reviewers-')) continue;
+      const answered = Boolean(r.answer) && r.answer.action !== 'later';
+      const closedUnanswered = r.source === SOURCE && r.status === 'closed' && !r.answer && !tracked.has(r.id);
+      if (!answered && !closedUnanswered) continue;
+      for (const url of prUrls(r)) asked.set(url, [...(asked.get(url) || []), headOf(r)]);
     }
     return {
       filed: cov.filed,
-      isCovered: (url, head) => cov.isCovered(url, head) || (asked.get(url) || []).includes(head),
-      heads: (url) => [...cov.heads(url), ...(asked.get(url) || [])],
+      isCovered: (url, head) => cov.isCovered(url, head) || (asked.get(url) || []).some((h) => h === null || h === head),
+      heads: (url) => [...cov.heads(url), ...(asked.get(url) || []).filter(Boolean)],
     };
+  }
+  // True when a captain-held backlog task other than this check's own merge tasks
+  // names the PR. Read once per run, and only when a question is about to be filed.
+  let holds = null;
+  function heldElsewhere(url) {
+    if (holds === null) {
+      const r = run(path.join(root, 'bin', 'fm-captain-hold.sh'), ['holds'], childEnv, 20);
+      try {
+        holds = r.status === 0 ? JSON.parse(r.stdout) : [];
+      } catch {
+        holds = [];
+      }
+      holds = holds.filter((h) => h && !fs.existsSync(path.join(dataDir, String(h.id), 'merge-question.json')));
+    }
+    const at = new RegExp(`${url.replace(/[.+^${}()|[\]\\?*]/g, '\\$&')}(?!\\d)`);
+    return holds.some((h) => at.test(`${h.title || ''} ${h.reason || ''}`));
   }
   const closeQuiet = (rec, why, keepTask = false) => {
     closeAsk(dirs.asks, rec.id, why, iso);
@@ -424,6 +468,13 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     const v = judge(p);
     const prev = st.prs[p.url] || {};
     const recs = mineFor(p.url);
+    if (notMine(p)) {
+      for (const r of recs) closeQuiet(r, 'Listed in config/pr-not-mine.');
+      const q = prev.reviewer_ask ? listAsks(dirs.asks).find((r) => r.id === prev.reviewer_ask) : null;
+      if (q && q.status !== 'closed') closeAsk(dirs.asks, q.id, 'Listed in config/pr-not-mine.', iso);
+      st.prs[p.url] = { ...prev, reviewer_ask: null };
+      continue;
+    }
     const cov = coverage();
 
     if (cov.filed(SOURCE).has(p.url)) {
@@ -452,7 +503,7 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
           st.prs[p.url] = { ...prev, ask: rec.id, task: rec.task || prev.task || null, closed_ask: null };
         }
       }
-      if (file && !cov.isCovered(p.url, p.head) && !cov.heads(p.url).some((h) => mergeOnlyOn(p, h))) {
+      if (file && !cov.isCovered(p.url, p.head) && !cov.heads(p.url).some((h) => mergeOnlyOn(p, h)) && !heldElsewhere(p.url)) {
         const back = prev.closed_ask && prev.closed_head === p.head ? listAsks(dirs.asks).find((r) => r.id === prev.closed_ask) : null;
         if (back && back.kind === 'question' && back.status === 'closed' && !isAnswered(back)) {
           reopenAsk(dirs.asks, back.id, iso);

@@ -462,6 +462,71 @@ test_arm_binds_a_registered_check_only_with_the_flag() {
   pass "arm binds a registered check only with the flag"
 }
 
+test_a_hand_filed_question_answered_hold_is_not_asked_again() {
+  local home out
+  home=$(make_home hand-hold)
+  prs_are "$home" "$(pr 7)"
+  fmask "$home" add --kind question --title "Merge acme/web#7?" --link "PR=https://github.com/acme/web/pull/7" \
+    --option "Merge it" --option "Hold" >/dev/null || fail "add hand-filed question"
+  fmask "$home" answer Q1 --via chat --choice "Hold" >/dev/null || fail "answer Q1"
+  out=$(poll "$home" 0) || fail "poll failed"
+  assert_equals "" "$out" "an answered hand-filed question keeps the PR quiet"
+  prs_are "$home" "$(pr 7 '.head = "bbbbbbb" | .head_parents = ["ccccccc"]')"
+  out=$(poll "$home" 1) || fail "poll 2 failed"
+  assert_equals "1" "$(asks "$home" 'length')" "still only the hand-filed record"
+  pass "a hand-filed question answered Hold is not asked again"
+}
+
+test_a_check_ask_closed_without_an_answer_stays_closed_until_a_new_head() {
+  local home out
+  home=$(make_home closed-unanswered)
+  prs_are "$home" "$(pr 7 '.head = "abc1234"')"
+  poll "$home" 0 >/dev/null || fail "poll 1"
+  fmask "$home" close Q1 --outcome "Not for now." >/dev/null || fail "close Q1"
+  out=$(poll "$home" 1) || fail "poll 2"
+  assert_equals "" "$out" "a closed, unanswered check ask at the same head is not filed again"
+  assert_equals "1" "$(asks "$home" 'length')" "no second record"
+  prs_are "$home" "$(pr 7 '.head = "def5678" | .head_parents = ["abc1234"]')"
+  out=$(poll "$home" 2) || fail "poll 3"
+  assert_contains "$out" "is mergeable (def5678)" "a new head asks once"
+  out=$(poll "$home" 3) || fail "poll 4"
+  assert_equals "" "$out" "and only once"
+  assert_equals "2" "$(asks "$home" 'length')" "exactly one new record"
+  pass "a check ask closed without an answer stays closed until a new head"
+}
+
+test_a_captain_held_backlog_task_naming_the_pr_keeps_it_quiet() {
+  local home out
+  home=$(make_home held-task)
+  prs_are "$home" "$(pr 7)"
+  env FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" hold alice-web-hold --title "Hold acme web seven" \
+    --reason "Waiting on alice before https://github.com/acme/web/pull/7 merges." >/dev/null || fail "hold task"
+  out=$(poll "$home" 0) || fail "poll failed"
+  assert_equals "" "$out" "a held task naming the PR suppresses the question"
+  assert_equals 0 "$(asks "$home" 'length')" "nothing filed"
+  home=$(make_home held-task-other)
+  prs_are "$home" "$(pr 7)"
+  env FM_HOME="$home" "$ROOT/bin/fm-captain-hold.sh" hold alice-web-hold --title "Hold acme web seventy" \
+    --reason "Waiting on alice before https://github.com/acme/web/pull/70 merges." >/dev/null || fail "hold other task"
+  out=$(poll "$home" 0) || fail "poll 2 failed"
+  assert_contains "$out" "pull/7 is mergeable" "a hold on a different PR number does not suppress it"
+  pass "a captain-held backlog task naming the PR keeps it quiet"
+}
+
+test_prs_in_the_not_mine_list_are_never_filed() {
+  local home
+  home=$(make_home not-mine)
+  printf '%s\n' '# someone else owns these' 'acme/web#7' 'other/*  # a whole org' > "$home/config/pr-not-mine"
+  prs_are "$home" "$(pr 7)" "$(pr 8)" "$(pr 9 '.repo = "other/api" | .url = "https://github.com/other/api/pull/9"')"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals "https://github.com/acme/web/pull/8" "$(asks "$home" '[.[].links[0].url] | join(" ")')" "only the PR not on the list is filed"
+  printf '%s\n' 'acme/web' > "$home/config/pr-not-mine"
+  prs_are "$home" "$(pr 8)"
+  poll "$home" 1 >/dev/null || fail "poll 2 failed"
+  assert_equals "closed" "$(asks "$home" '.[0].status')" "listing a PR closes its open question"
+  pass "PRs in the not-mine list are never filed"
+}
+
 fm_test_run \
   test_a_mergeable_pr_becomes_one_merge_question_with_a_held_task \
   test_a_pr_behind_its_base_is_asked_as_update_then_merge \
@@ -483,4 +548,8 @@ fm_test_run \
   test_an_approval_from_an_owning_user_or_team_member_covers_the_code_owner \
   test_a_github_failure_changes_nothing_and_reports_blindness_twice \
   test_the_check_reads_once_per_interval_and_is_off_without_its_flag \
-  test_arm_binds_a_registered_check_only_with_the_flag
+  test_arm_binds_a_registered_check_only_with_the_flag \
+  test_a_hand_filed_question_answered_hold_is_not_asked_again \
+  test_a_check_ask_closed_without_an_answer_stays_closed_until_a_new_head \
+  test_a_captain_held_backlog_task_naming_the_pr_keeps_it_quiet \
+  test_prs_in_the_not_mine_list_are_never_filed
