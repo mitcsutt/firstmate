@@ -42,6 +42,13 @@
 // changes, or nobody requested at all where review is required, gets one
 // question ask, filed once until the condition clears.
 //
+// DEPLOY HEALTH. A merge question for a repo whose default branch is failing a
+// push-triggered workflow (the latest completed run of any such workflow) is still
+// filed, so the captain sees the PR, but leads with a DEPLOY ON MAIN IS FAILING
+// line naming the run and when it started, a chip, and Hold as the recommended
+// option. One lookup per repo per run; a failed lookup files the question as before
+// and says the deploy could not be checked.
+//
 // READS AND COST. One fm-prs.sh read per run, at most every FM_PR_MERGEABLE_INTERVAL
 // seconds (900). Branch rules are one REST read per distinct repo and base, cached
 // 24 hours in state/pr-mergeable.json; when they require code owner review, up to
@@ -391,6 +398,34 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
     return data;
   }
 
+  // The repo's default-branch push health, once per repo per pass: {failing: {name, url, at}},
+  // {ok: true}, or {unknown: true} when gh could not answer (never a reason to withhold a question).
+  const deploys = new Map();
+  function deployHealth(repo) {
+    if (deploys.has(repo)) return deploys.get(repo);
+    let res = { unknown: true };
+    if (Date.now() <= deadline) {
+      const b = run(ghCmd, ['api', `repos/${repo}`, '--jq', '.default_branch'], childEnv, 8);
+      const branch = b.status === 0 ? String(b.stdout).trim() : '';
+      if (/^[^\s]+$/.test(branch)) {
+        const r = run(ghCmd, ['api', `repos/${repo}/actions/runs?event=push&status=completed&branch=${encodeURIComponent(branch)}&per_page=30`, '--jq', '.workflow_runs[] | [.workflow_id, .name, .conclusion, .html_url, .run_started_at] | @tsv'], childEnv, 8);
+        if (r.status === 0) {
+          const seen = new Set();
+          const failing = [];
+          for (const line of String(r.stdout).split('\n').filter(Boolean)) {
+            const [wf, name, conclusion, url, at] = line.split('\t');
+            if (['cancelled', 'skipped', 'neutral', 'stale'].includes(conclusion) || seen.has(wf)) continue;
+            seen.add(wf);
+            if (['failure', 'timed_out', 'startup_failure'].includes(conclusion)) failing.push({ name, url, at });
+          }
+          res = failing.length ? { failing: failing[0] } : { ok: true };
+        }
+      }
+    }
+    deploys.set(repo, res);
+    return res;
+  }
+
   const open = doc.prs.filter((p) => p.url && p.repo && p.number);
   const live = new Set();
   const notMine = notMineMatcher(dirs.config);
@@ -403,10 +438,22 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
       else if (v.how === 'resolve') bullets.push(`${v.threads} answered review thread${v.threads === 1 ? ' is' : 's are'} still open: resolve ${v.threads === 1 ? 'it' : 'them'} on GitHub, then merge.`);
       else bullets.push('It is up to date with its base branch.');
       const options = [{ ...MERGE }, { ...CHANGES }];
+      const deploy = deployHealth(p.repo);
       if (v.how === 'update') Object.assign(options[0], { label: 'Update the branch, then merge', detail: 'Firstmate updates the branch, then merges it once the checks pass.' });
       else if (v.how === 'resolve') Object.assign(options[0], { label: 'Merge it once resolved', detail: 'Resolve the answered threads on GitHub; Firstmate then merges it.' });
+      let recommend;
+      let chips = [];
+      if (deploy.failing) {
+        const since = deploy.failing.at ? ` since ${String(deploy.failing.at).replace('T', ' ').replace(/:\d\d(\.\d+)?Z$/, ' UTC')}` : '';
+        bullets.unshift(`DEPLOY ON MAIN IS FAILING${since}: ${deploy.failing.url} (${deploy.failing.name}). Merging now lands on a broken deploy; Hold is recommended.`);
+        options.unshift({ verb: 'hold', label: 'Hold', detail: 'Nothing merges. Ask again once the deploy on main is green.', who: 'nobody' });
+        recommend = 1;
+        chips = ['Deploy on main failing'];
+      } else if (deploy.unknown) bullets.push('The deploy on main could not be checked, so its health is unknown.');
       return {
         title: `Merge ${ref(p)}: ${p.title}`,
+        chips,
+        ...(recommend ? { recommend } : {}),
         context: bullets.map((b) => `- ${b}`).join('\n'),
         links: [{ label: ref(p), url: p.url }],
         source: SOURCE,
@@ -417,7 +464,7 @@ export function poll(env = process.env, out = (line) => process.stdout.write(`${
       };
     },
   };
-  const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, (f.links || []).map((l) => l.url), (f.options || [])[0]?.label]);
+  const sig = (f) => JSON.stringify([f.title, f.context, f.source_ref, (f.links || []).map((l) => l.url), (f.options || []).map((o) => o.label), f.chips]);
 
   const ours = () => listAsks(dirs.asks).filter((r) => (r.kind === 'question' || legacy(r)) && r.source === SOURCE);
   const mineFor = (url) => ours().filter((r) => r.status !== 'closed' && urlOf(r) === url);

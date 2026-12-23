@@ -34,6 +34,12 @@ SH
 #!/usr/bin/env bash
 echo "$*" >> "$FM_TEST_HOME/gh-calls"
 case "$*" in
+  *--jq\ .default_branch*)
+    echo main; exit 0 ;;
+  *actions/runs*)
+    if [ -f "$FM_TEST_HOME/runs-fail" ]; then echo "gh: boom (HTTP 500)" >&2; exit 1; fi
+    if [ -f "$FM_TEST_HOME/runs" ]; then cat "$FM_TEST_HOME/runs"; fi
+    exit 0 ;;
   *pulls/*/files*)
     if [ -f "$FM_TEST_HOME/files" ]; then cat "$FM_TEST_HOME/files"; else echo "gh: boom (HTTP 500)" >&2; exit 1; fi
     exit 0 ;;
@@ -108,6 +114,41 @@ test_a_mergeable_pr_becomes_one_merge_question_with_a_held_task() {
   assert_contains "$(cat "$home/data/backlog.md")" "hold-kind: captain" "and held for the captain"
   assert_equals "https://github.com/acme/web/pull/12" "$(jq -r .url "$home/data/merge-acme-web-12-aaaaaaa/merge-question.json")" "the sidecar names the PR"
   pass "a mergeable PR becomes one merge question backed by a held task"
+}
+
+test_a_failing_deploy_on_main_is_flagged_with_hold_recommended() {
+  local home out
+  home=$(make_home deployfail)
+  printf '%s\t%s\t%s\t%s\t%s\n' 7 Deploy failure https://github.com/acme/web/actions/runs/99 2026-12-23T05:00:00Z \
+    7 Deploy success https://github.com/acme/web/actions/runs/50 2026-12-22T05:00:00Z \
+    8 CI success https://github.com/acme/web/actions/runs/98 2026-12-23T04:00:00Z > "$home/runs"
+  prs_are "$home" "$(pr 12)" "$(pr 13)"
+  out=$(poll "$home" 0) || fail "poll failed: $out"
+  assert_equals 2 "$(asks "$home" 'length')" "both questions are still filed"
+  assert_equals "Hold|hold|true Merge it|go|false Needs changes|changes|false" \
+    "$(asks "$home" '[.[0].options[] | "\(.label)|\(.verb)|\(.recommended)"] | join(" ")')" "Hold is first and recommended"
+  assert_contains "$(asks "$home" '.[0].context')" "DEPLOY ON MAIN IS FAILING since 2026-12-23 05:00 UTC: https://github.com/acme/web/actions/runs/99" "the warning names the run and start time"
+  assert_equals "Deploy on main failing" "$(asks "$home" '.[0].chips[0]')" "a chip marks it"
+  assert_equals 1 "$(grep -c 'actions/runs' "$home/gh-calls")" "one runs lookup for two PRs in one repo"
+  pass "a failing deploy on main is flagged with Hold recommended"
+}
+
+test_a_passing_deploy_or_a_failed_lookup_files_as_before() {
+  local home
+  home=$(make_home deployok)
+  printf '%s\t%s\t%s\t%s\t%s\n' 7 Deploy success https://github.com/acme/web/actions/runs/99 2026-12-23T05:00:00Z > "$home/runs"
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals "Merge it|go" "$(asks "$home" '.[0].options[0] | "\(.label)|\(.verb)"')" "merge stays the first option"
+  assert_equals "false" "$(asks "$home" '.[0].context | contains("DEPLOY")')" "no warning when the deploy passes"
+  home=$(make_home deployerr)
+  : > "$home/runs-fail"
+  prs_are "$home" "$(pr 12)"
+  poll "$home" 0 >/dev/null || fail "poll failed"
+  assert_equals 1 "$(asks "$home" 'length')" "a lookup error still files the question"
+  assert_equals "Merge it" "$(asks "$home" '.[0].options[0].label')" "with merge first"
+  assert_contains "$(asks "$home" '.[0].context')" "could not be checked" "and says the deploy could not be checked"
+  pass "a passing deploy or a failed lookup files as before"
 }
 
 test_a_pr_behind_its_base_is_asked_as_update_then_merge() {
@@ -529,6 +570,8 @@ test_prs_in_the_not_mine_list_are_never_filed() {
 
 fm_test_run \
   test_a_mergeable_pr_becomes_one_merge_question_with_a_held_task \
+  test_a_failing_deploy_on_main_is_flagged_with_hold_recommended \
+  test_a_passing_deploy_or_a_failed_lookup_files_as_before \
   test_a_pr_behind_its_base_is_asked_as_update_then_merge \
   test_answered_threads_do_not_block_but_a_waiting_reviewer_does \
   test_a_repo_with_no_required_review_needs_one_approval \
