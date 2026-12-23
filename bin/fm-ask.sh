@@ -43,6 +43,8 @@
 #                                what choosing it does; --who firstmate|captain|nobody
 #                                right after it says who acts; --no-options clears
 #   --recommend <n>              1-based recommended option
+#   --multi                      question only: the captain may tick several options
+#                                (needs two or more --option); the answer carries choices[]
 #   --command <cmd>              the exact shell command a command ask needs run; prose
 #                                or a UI instruction is refused (use --kind action), as is a
 #                                <placeholder> or pulumi without --stack <org>/<project>/<stack>

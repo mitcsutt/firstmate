@@ -1227,7 +1227,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       items.push({
         at: r.closed_at, source: 'ask', tag: 'closed', title: `${r.id} ${r.title}`, detail: r.outcome || null,
         url: (r.links && r.links[0] && r.links[0].url) || null, ask: r.id, links: r.links || [],
-        answer: a ? { via: a.via, action: a.action, choice: a.choice || null, note: a.note || null, at: a.at || null } : null,
+        answer: a ? { via: a.via, action: a.action, choice: a.choice || null, ...(a.choices ? { choices: a.choices } : {}), note: a.note || null, at: a.at || null } : null,
       });
     }
     // A held item an ask settled is the captain's decision, which the page
@@ -1529,7 +1529,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
 
   // The text firstmate reads, in the shape Lavish answers already carry.
   function answerText(a) {
-    let what = a.choice || '(comment only)';
+    let what = a.choices && a.choices.length ? a.choices.join('; ') : a.choice || '(comment only)';
     if (a.action === 'later') what = `Later, until ${a.until}`;
     if (a.action === 'drop') what = "Drop it, I'm not doing this";
     return { what, comment: a.note ? ` | comment: ${a.note}` : '' };
@@ -1560,6 +1560,13 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
 
   const ITEM_KEY_RE = /^[A-Za-z0-9._#/-]{1,80}$/;
 
+  // A multi-select answer's picked labels, in the order the captain's page sent them.
+  function parseChoices(raw) {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw) || raw.length > 50) throw new HttpError(400, 'choices must be a list of option labels');
+    return [...new Set(raw.map((c) => oneLine(c, 500)).filter(Boolean))];
+  }
+
   function parseAnswer(raw) {
     let body;
     try {
@@ -1576,6 +1583,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       revision: body.revision,
       action: body.action,
       choice: oneLine(body.choice, 500),
+      choices: parseChoices(body.choices),
       note: oneLine(body.note, 8000),
       until: body.until === undefined || body.until === null ? '' : String(body.until),
       item: body.item === undefined || body.item === null || body.item === '' ? null : String(body.item),
@@ -1704,6 +1712,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   }
 
   async function answerNow(a, via) {
+    a = { ...a, choices: a.choices || [] };
     const t = now();
     if (listAsks(dirs.asks).some((r) => r.id === a.id && isItemized(r))) return answerSignoff(a, t, via);
     let until = null;
@@ -1723,9 +1732,17 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       if (rec.status !== 'open' && rec.status !== 'sleeping') {
         throw new HttpError(409, `${rec.id} is already ${rec.status}`);
       }
-      if (a.action === 'answer' && !a.choice && !a.note) throw new HttpError(400, 'pick an option or write a note');
+      if (a.action === 'answer' && !a.choice && !a.note && !a.choices.length) throw new HttpError(400, 'pick an option or write a note');
       if (a.choice && !(rec.options || []).some((o) => o.label === a.choice)) {
         throw new HttpError(400, `"${a.choice}" is not one of ${rec.id}'s options`);
+      }
+      if (a.choices.length) {
+        if (!rec.multi) throw new HttpError(400, `${rec.id} takes one pick, not several`);
+        if (a.choice) throw new HttpError(400, 'send choices or a choice, not both');
+        const bad = a.choices.find((c) => !(rec.options || []).some((o) => o.label === c));
+        if (bad) throw new HttpError(400, `"${bad}" is not one of ${rec.id}'s options`);
+      } else if (rec.multi && a.action === 'answer' && a.choice) {
+        throw new HttpError(400, `${rec.id} takes several picks; send them as choices`);
       }
     };
     const rec = readAsk(dirs.asks, a.id);
@@ -1734,7 +1751,8 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     return mutateAsk(dirs.asks, a.id, (cur) => {
       check(cur);
       return recordAnswer(cur, {
-        via, action: a.action, choice: a.choice || null, note: a.note || null, until, ...sent,
+        via, action: a.action, choice: a.choices.length ? a.choices.join('; ') : a.choice || null,
+        ...(a.choices.length ? { choices: a.choices } : {}), note: a.note || null, until, ...sent,
       }, t);
     }, t);
   }

@@ -28,6 +28,8 @@
 //   context      plain text, may span lines; lines starting "- " are bullets
 //   options[]    {label, detail, recommended, who}; detail says what happens and
 //                who is "firstmate", "captain", "nobody" or null (not said)
+//   multi        question only: true when the captain may pick several options
+//                (--multi, needs two or more); the answer then carries choices[]
 //   command      the exact shell command for a "command" ask, or null; a prose or
 //                UI instruction here is refused at filing time (looksRunnable), and
 //                so is a placeholder or an unqualified pulumi stack (lintCommand)
@@ -45,8 +47,9 @@
 //   until        ISO time a sleeping ask wakes, or null
 //   created_at, updated_at, closed_at   ISO times (closed_at null until closed)
 //   revision     increases on every change
-//   answer       null, or {via, action, choice, note, until, at, request_id,
-//                note_id, delivery}; via is "dashboard" or "chat"
+//   answer       null, or {via, action, choice, choices, note, until, at, request_id,
+//                note_id, delivery}; via is "dashboard" or "chat"; choices is the
+//                array of picked labels on a multi question (choice joins them)
 //   outcome      one line set when firstmate closes the ask, or null
 //   requested_by review only: who asked the captain for the review
 //   requested_at review only: ISO time they asked (defaults to created_at)
@@ -486,6 +489,7 @@ const FIELD_KINDS = {
   requested_by: [['review'], '--requested-by'],
   requested_at: [['review'], '--requested-at'],
   subject: [['signoff'], '--subject'],
+  multi: [['question'], '--multi'],
   source: [['signoff', 'question'], '--source'],
   urgent: [['review', 'signoff'], '--urgent'],
   items: [['review', 'signoff'], '--item'],
@@ -603,6 +607,7 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
   if (f.task_home !== undefined) rec.task_home = f.task_home === null ? null : path.resolve(f.task_home);
   if (flags.oneAskPerTask && rec.task && (f.task !== undefined || f.task_home !== undefined)) refuseSecondLinkedAsk(flags.oneAskPerTask, rec);
   if (f.release !== undefined) rec.release = Boolean(f.release);
+  if (f.multi !== undefined) rec.multi = Boolean(f.multi);
   if (f.subject !== undefined) {
     if (!SUBJECTS.has(f.subject)) throw new AskError(`subject must be pr, prready, plan, design, branch or other: ${f.subject}`);
     rec.subject = f.subject;
@@ -654,6 +659,7 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
     if (!(rec.options || []).length) rec.options = ACTION_OPTIONS.map((o) => ({ ...o, recommended: false }));
   }
   if (rec.release && !rec.task) throw new AskError('--release needs --task <task-id>');
+  if (rec.multi && (rec.options || []).length < 2) throw new AskError('--multi lets the captain pick several options, so it needs at least two --option');
   return rec;
 }
 
@@ -683,6 +689,7 @@ export function addAsk(asksDir, fields, now = new Date(), flags = {}) {
       task: null,
       task_home: null,
       release: false,
+      multi: false,
       status: 'open',
       until: null,
       created_at: at,
@@ -739,6 +746,7 @@ function convertKind(old, target, extra, now, flags) {
   if (target !== 'wait') rec.waiting_on = null;
   if (target === 'action' && from === 'command' && rec.command && !(rec.steps || []).length && extra.steps === undefined) rec.steps = [rec.command];
   if (target !== 'command') { rec.command = null; rec.expect = null; }
+  if (target !== 'question') rec.multi = false;
   if (target !== 'action') { delete rec.place; delete rec.steps; }
   if (target !== 'review') { delete rec.requested_by; delete rec.requested_at; }
   if (target !== 'signoff') { delete rec.subject; delete rec.source; delete rec.source_ref; }
@@ -1001,6 +1009,8 @@ function parseFieldArgs(args) {
       case '--task': f.task = take(i, a); i += 1; break;
       case '--task-home': f.task_home = take(i, a); i += 1; break;
       case '--release': f.release = true; break;
+      case '--multi': f.multi = true; break;
+      case '--single': f.multi = false; break;
       case '--requested-by': f.requested_by = take(i, a); i += 1; break;
       case '--requested-at': f.requested_at = take(i, a); i += 1; break;
       case '--urgent': f.urgent = take(i, a); i += 1; break;

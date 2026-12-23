@@ -246,6 +246,61 @@ test_page_answer_reaches_firstmate_and_is_recorded() {
   pass "a page answer reaches firstmate and is recorded"
 }
 
+test_multi_select_answer_lists_every_pick() {
+  local home url code
+  home=$(dash_home multi)
+  ask "$home" add --kind question --multi --title "Which tickets next?" \
+    --option "Ticket A" --option "Ticket B" --option "Ticket C" >/dev/null || fail "add Q1"
+  ask "$home" add --kind question --title "One only" --option A --option B >/dev/null || fail "add Q2"
+  url=$(start "$home") || fail "start: $url"
+  assert_equals true "$(curl -sf "${url}api/state" | jq -r '.asks[] | select(.id=="Q1") | .multi')" "the state marks the ask multi"
+  code=$(post "$url" '{"id":"Q2","revision":1,"action":"answer","choices":["A","B"]}')
+  assert_equals 400 "$code" "several picks on a single question are refused"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choices":["Ticket A","Nope"]}')
+  assert_equals 400 "$code" "a pick the ask does not offer is refused"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Ticket A"}')
+  assert_equals 400 "$code" "a single choice on a multi ask is refused"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choices":["Ticket A","Ticket C"],"note":"B waits"}')
+  assert_equals 200 "$code" "two picks are accepted: $(cat "$POST_OUT")"
+  assert_equals "Ticket A|Ticket C" "$(field "$home" Q1 '.answer.choices | join("|")')" "the answer carries choices[]"
+  assert_equals answered "$(field "$home" Q1 .status)" "the ask is answered"
+  assert_contains "$(note_of "$home" Q1)" "Ticket A; Ticket C | comment: B waits" "the inbox note lists both picks"
+  pass "a multi-select answer carries every pick to firstmate"
+}
+
+wait_for_answer() {  # <home> <id>; the page holds a send for a few seconds before posting it
+  local i
+  for ((i = 0; i < 150; i++)); do
+    [ "$(field "$1" "$2" .status)" = answered ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+test_page_checkboxes_send_several_picks() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(make_home pagemulti)
+  add_notifier "$home"
+  ask "$home" add --kind question --multi --title "Which tickets next?" \
+    --option "Ticket A" --option "Ticket B" --option "Ticket C" >/dev/null || fail "add question"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-multi-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_eval "[...document.querySelectorAll('.opt')].map((o) => o.getAttribute('role')).join('+')")
+  assert_contains "$out" 'checkbox+checkbox+checkbox' "a multi question shows checkboxes"
+  page_eval "['Ticket A', 'Ticket C'].forEach((l) => document.querySelector('.opt[data-label=\"' + l + '\"]').click())" >/dev/null
+  out=$(page_eval "[...document.querySelectorAll('.opt')].map((o) => o.getAttribute('aria-checked')).join('+')")
+  assert_contains "$out" 'true+false+true' "two boxes are ticked at once"
+  page_eval "document.querySelector('.send').click()" >/dev/null
+  wait_for_answer "$home" Q1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page sends the answer"; }
+  chrome-devtools-axi stop >/dev/null 2>&1
+  assert_equals "Ticket A|Ticket C" "$(field "$home" Q1 '.answer.choices | join("|")')" "the record carries both picks"
+  assert_contains "$(note_of "$home" Q1)" "Ticket A; Ticket C" "the inbox note lists both picks"
+  pass "the page's checkboxes send several picks"
+}
+
 test_answers_are_refused_when_unsafe_or_stale() {
   local home url code
   home=$(dash_home refuse)
@@ -2933,6 +2988,8 @@ fm_test_run \
   test_events_push_a_new_ask_live \
   test_alerts_fire_for_new_questions_only \
   test_page_answer_reaches_firstmate_and_is_recorded \
+  test_multi_select_answer_lists_every_pick \
+  test_page_checkboxes_send_several_picks \
   test_answers_are_refused_when_unsafe_or_stale \
   test_summary_view_drops_bulk_and_adds_counts_and_order \
   test_herdr_header_answers_are_recorded_via_herdr \

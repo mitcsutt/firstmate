@@ -286,7 +286,7 @@ function askFrom(r) {
   return {
     id: r.id, kind: r.kind, title: voice(r.title), links: r.links || [], chips: r.chips || [], since: r.since, context: r.context,
     options: doThisOpts(r, normOpts(r.options)), command: r.command, expect: r.expect || null, place: r.place || null, steps: r.steps || [], created: Date.parse(r.created_at), checkedAt: r.checked_at ? Date.parse(r.checked_at) : null,
-    revision: r.revision, task: r.task || null, outcome: r.outcome || null,
+    revision: r.revision, task: r.task || null, outcome: r.outcome || null, multi: Boolean(r.multi),
   };
 }
 function splitNames(s) { return String(s || '').split(/\s*(?:,|&|\+|\band\b)\s*/).map((x) => x.trim()).filter(Boolean); }
@@ -397,14 +397,14 @@ const store = {
 };
 // Answers that could not be sent survive a reload and go out when the server is back.
 function keepHeld() {
-  store.set('held', S.tray.filter((t) => t.stage === 'held').map((t) => ({ id: t.id, revision: t.revision, action: t.action, raw: t.raw, choice: t.choice, note: t.note, title: t.title, at: t.at })));
+  store.set('held', S.tray.filter((t) => t.stage === 'held').map((t) => ({ id: t.id, revision: t.revision, action: t.action, raw: t.raw, choice: t.choice, choices: t.choices, note: t.note, title: t.title, at: t.at })));
 }
 let draftTimer = 0;
 function saveDrafts() {
   clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
     const keep = {};
-    for (const [id, d] of Object.entries(S.drafts)) if (d.choice || (d.note || '').trim()) keep[id] = { choice: d.choice, note: d.note };
+    for (const [id, d] of Object.entries(S.drafts)) if (d.choice || (d.note || '').trim()) keep[id] = { choice: d.choice, choices: d.choices, note: d.note };
     store.set('drafts', keep);
   }, 300);
 }
@@ -419,7 +419,7 @@ async function deliver(it, { keepalive = false } = {}) {
   it.stage = 'sending';
   let res;
   try {
-    res = await post('/api/answer', { id: it.id, revision: it.revision, action: it.action, choice: it.action === 'answer' ? it.raw || '' : '', note: it.action === 'answer' ? it.note || '' : '' }, { keepalive });
+    res = await post('/api/answer', { id: it.id, revision: it.revision, action: it.action, choice: it.action === 'answer' && !it.choices ? it.raw || '' : '', ...(it.action === 'answer' && it.choices ? { choices: it.choices } : {}), note: it.action === 'answer' ? it.note || '' : '' }, { keepalive });
   } catch {
     if (keepalive) return;
     it.stage = 'held'; keepHeld();
@@ -455,8 +455,9 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function trayFrom(r) {
   const a = askFrom(r);
   const ans = r.answer;
-  return { key: ++S.seq, id: r.id, ask: a, index: 0, title: a.title, action: ans.action, choice: ans.action === 'answer' && ans.choice ? normLabel(ans.choice, whoOf(a.options.find((o) => o.raw === ans.choice)).who) : null,
-    raw: ans.choice, note: ans.note || '', via: ans.via, at: Date.parse(ans.at) || NOW(), stage: 'sent', sentAt: Date.parse(ans.at) || NOW(), fresh: false };
+  const multi = Array.isArray(ans.choices) && ans.choices.length;
+  return { key: ++S.seq, id: r.id, ask: a, index: 0, title: a.title, action: ans.action, choice: multi ? ans.choices.join('; ') : ans.action === 'answer' && ans.choice ? normLabel(ans.choice, whoOf(a.options.find((o) => o.raw === ans.choice)).who) : null,
+    choices: multi ? ans.choices : undefined, raw: multi ? null : ans.choice, note: ans.note || '', via: ans.via, at: Date.parse(ans.at) || NOW(), stage: 'sent', sentAt: Date.parse(ans.at) || NOW(), fresh: false };
 }
 const RANK = { grace: 0, held: 0, sending: 1, sent: 2, seen: 3, done: 4 };
 function syncTray(snap) {
@@ -511,7 +512,8 @@ function updateAsk(a, r) {
   const n = askFrom(r);
   n.options.forEach((o) => { if (old.size && !old.has(o.raw)) o._new = true; });
   const d = S.drafts[a.id];
-  if (d && d.choice && !n.options.some((o) => o.label === d.choice)) d.choice = null;
+  if (d && d.choices) { d.choices = d.choices.filter((c) => n.options.some((o) => o.label === c)); d.choice = d.choices.join('; ') || null; }
+  else if (d && d.choice && !n.options.some((o) => o.label === d.choice)) d.choice = null;
   const hadDraft = d && (d.choice || (d.note || '').trim());
   Object.assign(a, n, { failed: a.failed });
   const el = cardFor(a.id);
@@ -566,10 +568,10 @@ function sync(snap) {
   learnLinks((snap.waiting_holds || []).flatMap((c) => c.links || []));
   if (first) {
     const drafts = store.get('drafts', {});
-    for (const [id, d] of Object.entries(drafts)) S.drafts[id] = { choice: d.choice || null, note: d.note || '' };
+    for (const [id, d] of Object.entries(drafts)) S.drafts[id] = { choice: d.choice || null, choices: d.choices || [], note: d.note || '' };
     for (const k of store.get('held', [])) {
       if (!S.recs.has(k.id)) continue;
-      S.tray.push({ key: ++S.seq, id: k.id, ask: askFrom(S.recs.get(k.id)), index: 0, title: k.title, action: k.action, choice: k.choice, raw: k.raw, note: k.note, revision: k.revision, at: k.at, stage: 'held', fresh: false });
+      S.tray.push({ key: ++S.seq, id: k.id, ask: askFrom(S.recs.get(k.id)), index: 0, title: k.title, action: k.action, choice: k.choice, choices: k.choices, raw: k.raw, note: k.note, revision: k.revision, at: k.at, stage: 'held', fresh: false });
     }
   }
   syncTray(snap);
@@ -791,7 +793,7 @@ function startSoft() {
 }
 
 function card(a) {
-  const d = S.drafts[a.id] || (S.drafts[a.id] = { choice: null, note: '' });
+  const d = S.drafts[a.id] || (S.drafts[a.id] = { choice: null, choices: [], note: '' });
   const isDo = FmOrder.isDoThis(a);
   const isCmd = a.kind === 'command' && !isDo;
   const el = h('article', { class: 'q' + (S.newIds.has(a.id) ? ' is-new' : '') + (d.choice ? ' has-pick' : ''), 'data-id': a.id, 'aria-labelledby': 't-' + a.id });
@@ -882,21 +884,21 @@ function toggleCtx(box, btn) {
 }
 function optEl(a, o, i, d) {
   const w = whoOf(o);
-  const checked = d.choice === o.label;
+  const checked = a.multi ? (d.choices || []).includes(o.label) : d.choice === o.label;
   const lid = `ol-${a.id}-${i}`, did = `od-${a.id}-${i}`;
-  const b = h('button', { type: 'button', class: 'opt' + (o._new ? ' opt--new' : ''), role: 'radio', 'aria-checked': String(checked), 'aria-labelledby': lid, 'aria-describedby': w.text ? did : null, 'data-label': o.label, tabindex: (checked || (!d.choice && i === 0)) ? '0' : '-1' },
+  const b = h('button', { type: 'button', class: 'opt' + (o._new ? ' opt--new' : ''), role: a.multi ? 'checkbox' : 'radio', 'aria-checked': String(checked), 'aria-labelledby': lid, 'aria-describedby': w.text ? did : null, 'data-label': o.label, tabindex: (a.multi || checked || (!d.choice && i === 0)) ? '0' : '-1' },
     h('span', { class: 'opt__key', 'aria-hidden': 'true' }, String(i + 1)),
     h('span', { class: 'opt__label', id: lid }, o.label, o.recommended ? h('em', { class: 'rec' }, 'Recommended') : null, o._new ? h('em', { class: 'rec rec--new' }, 'New') : null),
     w.text ? h('span', { class: 'opt__who', id: did }, w.who ? [actor(w.who), ' '] : null, w.text) : null);
   b.onclick = () => pick(a.id, o.label);
-  b.onkeydown = radioKeys;
+  b.onkeydown = a.multi ? null : radioKeys;
   return b;
 }
 function answerEl(a, d) {
   const sec = h('section', { class: 'answer', id: 'ans-' + a.id, 'aria-label': 'Your answer to ' + a.id });
   const hasOpts = a.options.length > 0;
-  sec.append(h('div', { class: 'answer__legend' }, h('b', { id: 'lg-' + a.id }, hasOpts ? 'Your answer' : 'Your reply'), h('span', null, hasOpts ? 'Pick one, add a note, or both' : 'Write a note')));
-  if (hasOpts) sec.append(h('div', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'lg-' + a.id }, a.options.map((o, i) => optEl(a, o, i, d))));
+  sec.append(h('div', { class: 'answer__legend' }, h('b', { id: 'lg-' + a.id }, hasOpts ? 'Your answer' : 'Your reply'), h('span', null, hasOpts ? (a.multi ? 'Pick one or more, add a note, or both' : 'Pick one, add a note, or both') : 'Write a note')));
+  if (hasOpts) sec.append(h('div', { class: 'opts', role: a.multi ? 'group' : 'radiogroup', 'aria-labelledby': 'lg-' + a.id }, a.options.map((o, i) => optEl(a, o, i, d))));
   const ta = h('textarea', { rows: '1', name: 'note-' + a.id, placeholder: a.kind === 'command' || a.kind === 'action' ? 'Anything Firstmate should know? (optional)' : hasOpts ? 'Add a note for Firstmate (optional)' : 'Write your reply', 'aria-label': 'Note for Firstmate' });
   ta.value = d.note || '';
   ta.oninput = () => { d.note = ta.value; syncSend(a.id); };
@@ -929,12 +931,18 @@ function syncSend(id) {
 }
 function pick(id, label, { fromKey = false } = {}) {
   const d = S.drafts[id];
-  d.choice = fromKey && d.choice === label ? null : label;
+  const multi = S.asks.find((x) => x.id === id)?.multi;
+  if (multi) {
+    const set = new Set(d.choices || []);
+    if (set.has(label)) set.delete(label); else set.add(label);
+    d.choices = [...set];
+    d.choice = d.choices.join('; ') || null;
+  } else d.choice = fromKey && d.choice === label ? null : label;
   const el = cardFor(id); if (!el) return;
   $$('.opt', el).forEach((b, i) => {
-    const on = b.dataset.label === d.choice;
+    const on = multi ? d.choices.includes(b.dataset.label) : b.dataset.label === d.choice;
     b.setAttribute('aria-checked', String(on));
-    b.tabIndex = on || (!d.choice && i === 0) ? 0 : -1;
+    b.tabIndex = multi || on || (!d.choice && i === 0) ? 0 : -1;
     if (on && !reduced()) $('.opt__key', b).animate([{ transform: 'scale(.7)' }, { transform: 'scale(1.12)' }, { transform: 'none' }], { duration: 260, easing: EASE_OUT });
   });
   $('.strip--bad', el)?.remove();
@@ -1159,7 +1167,7 @@ function submit(id, action = 'answer', extra = {}) {
   const a = S.asks.find((x) => x.id === id);
   if (!a || a._sending) return;
   if (action !== 'snooze') a.failed = null;
-  const d = S.drafts[id] || (S.drafts[id] = { choice: null, note: '' });
+  const d = S.drafts[id] || (S.drafts[id] = { choice: null, choices: [], note: '' });
   const note = (d.note || '').trim();
   const el = cardFor(id);
   if (action === 'answer' && !d.choice && !note) {
@@ -1186,7 +1194,8 @@ function submit(id, action = 'answer', extra = {}) {
   if (action === 'snooze') { const sn = { ask: a, until: extra.until, index, pending: true }; S.snoozed.unshift(sn); snooze(sn); }
   else {
     const opt = a.options.find((o) => o.label === d.choice);
-    it = { key: ++S.seq, id, ask: a, index, title: a.title, action, choice: action === 'drop' ? null : d.choice, raw: action === 'drop' ? null : opt ? opt.raw : null,
+    const picks = a.multi && action === 'answer' && d.choices && d.choices.length ? d.choices.map((c) => (a.options.find((o) => o.label === c) || { raw: c }).raw) : null;
+    it = { key: ++S.seq, id, ask: a, index, title: a.title, action, choice: action === 'drop' ? null : d.choice, choices: picks || undefined, raw: action === 'drop' || picks ? null : opt ? opt.raw : null,
       note: action === 'drop' ? '' : note, revision: a.revision, at: NOW(), stage: S.offline ? 'held' : 'grace', graceEnd: NOW() + GRACE, fresh: true };
     S.tray.unshift(it);
     if (S.offline) keepHeld();
@@ -1348,7 +1357,7 @@ function failAnswer(it, reason) {
   const back = rec && isOpen(rec) && !S.asks.some((x) => x.id === a.id);
   if (back) {
     a.failed = reason;
-    if (it.action === 'answer') S.drafts[a.id] = { choice: it.choice, note: it.note };
+    if (it.action === 'answer') S.drafts[a.id] = { choice: it.choice, choices: it.choices ? it.choices.map((c) => (a.options.find((o) => o.raw === c) || { label: c }).label) : [], note: it.note };
     if (rec.revision !== a.revision) Object.assign(a, askFrom(rec), { failed: reason });
     addAsk(a, 0);
   }

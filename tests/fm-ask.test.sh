@@ -530,7 +530,25 @@ test_design_signoffs_are_validated_when_filed() {
   pass "design sign-offs are validated when filed"
 }
 
+test_multi_questions_need_two_options_and_only_a_question() {
+  local home out
+  home=$(make_home multi)
+  out=$(ask "$home" add --kind question --multi --title "Which tickets?" \
+    --option "Ticket A" --option "Ticket B" --option "Ticket C") || fail "add multi: $out"
+  assert_equals true "$(field "$home" "$out" .multi)" "a multi question records multi"
+  out=$(ask "$home" add --kind question --title "Which one?" --option A --option B) || fail "add single: $out"
+  assert_equals false "$(field "$home" "$out" .multi)" "a plain question is single-pick"
+  out=$(ask "$home" add --kind question --multi --title "Which?" --option A 2>&1) && fail "one option cannot be multi"
+  assert_contains "$out" "at least two" "the refusal says why"
+  out=$(ask "$home" add --kind command --multi --command "echo hi" --title "Run it" 2>&1) && fail "only a question is multi"
+  assert_contains "$out" "belongs to a question ask" "multi on another kind is refused"
+  ask "$home" reclassify Q1 --kind wait --waiting-on Alice >/dev/null || fail "reclassify"
+  assert_equals false "$(field "$home" Q1 .multi)" "leaving the question kind clears multi"
+  pass "multi questions need two options and belong to questions"
+}
+
 fm_test_run \
+  test_multi_questions_need_two_options_and_only_a_question \
   test_design_signoffs_are_validated_when_filed \
   test_a_held_task_takes_one_open_ask_at_a_time \
   test_command_asks_must_read_as_runnable_shell_commands \
