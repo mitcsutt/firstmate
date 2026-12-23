@@ -601,3 +601,86 @@ print([r for r in json.load(sys.stdin)["replies"] if r["id"] == "'"$nid_stdin"'"
 assert_equals "--help from stdin" "$reply_stdin_body" "stdin reply with leading dashes is preserved"
 
 pass "reply option parsing refuses unknown flags and handles --help without recording"
+
+# --- answer: a recorded answer always gets a receipt, and a release reaches the owning mate ---
+# A copy of bin/ whose fm-captain-hold.sh is a stub, so the intake's outcome can
+# be chosen: FM_TEST_HOLD_MODE=ok records and succeeds, recorded-fail records
+# and then exits non-zero, refused records nothing. `open` reports the hold
+# settled (exit 1) once the stub has recorded an answer in that home.
+STUB_ROOT="$TMP_ROOT/stub-root"
+mkdir -p "$STUB_ROOT"
+cp -R "$ROOT/bin" "$STUB_ROOT/bin"
+cat > "$STUB_ROOT/bin/fm-captain-hold.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+marker="$FM_HOME/state/hold-recorded"
+case "${1:-}" in
+  answers)
+    IFS=$'\t' read -r task _rest || exit 2
+    case "${FM_TEST_HOLD_MODE:-ok}" in
+      ok) : > "$marker"; printf 'closed: %s\nanswers: closed=1 skipped=0\n' "$task" ;;
+      recorded-fail)
+        : > "$marker"
+        printf 'skipped: %s (could not close answered captain-held task %s)\nanswers: closed=0 skipped=1\n' "$task" "$task"
+        exit 1 ;;
+      refused) printf 'refused: %s (away)\nanswers: closed=0 skipped=1\n' "$task"; exit 1 ;;
+    esac ;;
+  open) [ -e "$marker" ] && exit 1; exit 0 ;;
+  *) exit 2 ;;
+esac
+SH
+chmod +x "$STUB_ROOT/bin/fm-captain-hold.sh"
+mkdir -p "$STUB_ROOT/fakebin"
+fm_fake_exit0 "$STUB_ROOT/fakebin" tmux
+
+run_stub_answer() {  # <home> <mode> <answer args...>
+  local home=$1 mode=$2
+  shift 2
+  PATH="$STUB_ROOT/fakebin:$PATH" FM_TEST_HOLD_MODE="$mode" FM_HOME="$home" \
+    FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" \
+    FM_CONFIG_OVERRIDE="$home/config" "$STUB_ROOT/bin/fm-inbox.sh" answer "$@"
+}
+
+home=$(make_home answer-recorded-fail)
+out=$(run_stub_answer "$home" recorded-fail --request-id dash-Q1-r1-answer --source "the dashboard (Q1)" \
+  acme-web-deploy "Go" 2>&1) || fail "an answer the intake recorded before failing must still be delivered: $out"
+assert_equals 1 "$(count_notes "$home")" "a recorded answer must leave a receipt even when the intake exits non-zero"
+grep -q 'Captain answered held task acme-web-deploy from the dashboard (Q1).*: Go' "$home"/state/inbox/*.note \
+  || fail "the receipt must name the task and carry the answer"
+assert_equals 1 "$(count_wakes "$home")" "the receipt wakes firstmate once"
+pass "answer: a recorded answer gets a receipt even when the hold intake exits non-zero"
+
+home=$(make_home answer-refused)
+run_stub_answer "$home" refused --request-id dash-Q1-r1-answer acme-web-deploy "Go" >/dev/null 2>&1 \
+  && fail "a refused answer whose hold is still open must stay refused"
+assert_equals 0 "$(count_notes "$home")" "a refused answer queues no receipt"
+pass "answer: a refusal that left the hold open still queues nothing"
+
+main=$(make_home answer-relay-main)
+mate=$(make_home answer-relay-mate)
+printf -- '- mate-a - sample mate (home: %s; scope: sample scope; projects: sample; added 2026-11-01)\n' \
+  "$mate" > "$main/data/secondmates.md"
+fm_write_secondmate_meta "$main/state/mate-a.meta" "$mate" "firstmate:fm-mate-a" alpha claude
+out=$(run_stub_answer "$main" ok --request-id dash-Q2-r1-answer --source "the dashboard (Q2)" \
+  --home "$mate" --release acme-web-deploy "Go, alice signed off" 2>&1) || fail "release into the mate home: $out"
+relay=$(find "$main/state/mate-a.inbox" -maxdepth 1 -name '*.msg' 2>/dev/null | sort)
+[ "$(printf '%s\n' "$relay" | grep -c .)" = 1 ] || fail "the owning mate must get exactly one steer, got: $relay"
+grep -q 'Captain released acme-web-deploy: Go, alice signed off; dispatch it' "$relay" \
+  || fail "the mate's steer must carry the captain's answer: $(cat "$relay")"
+assert_equals 1 "$(count_notes "$main")" "main gets one receipt"
+grep -q 'mate-a was told to dispatch it' "$main"/state/inbox/*.note \
+  || fail "the receipt must say the owning mate was told"
+run_stub_answer "$main" ok --request-id dash-Q2-r1-answer --source "the dashboard (Q2)" \
+  --home "$mate" --release acme-web-deploy "Go, alice signed off" >/dev/null 2>&1 || fail "an identical retry must succeed"
+[ "$(find "$main/state/mate-a.inbox" -name '*.msg' | grep -c .)" = 1 ] \
+  || fail "a retry must not steer the mate a second time"
+assert_equals 1 "$(count_notes "$main")" "a retry must not queue a second receipt"
+pass "answer: a released hold in a registered mate home steers that mate once"
+
+main=$(make_home answer-relay-unregistered)
+other=$(make_home answer-relay-other)
+run_stub_answer "$main" ok --request-id dash-Q3-r1-answer --home "$other" --release acme-web-deploy "Go" \
+  >/dev/null 2>&1 || fail "release into an unregistered home"
+[ ! -d "$main/state/mate-a.inbox" ] || fail "an unregistered home has no mate to steer"
+assert_equals 1 "$(count_notes "$main")" "the receipt is still written"
+pass "answer: a release into a home that is not a registered mate steers nobody"

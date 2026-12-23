@@ -482,6 +482,71 @@ test_held_ask_answers_through_the_hold_intake() {
   pass "held ask answers through the hold intake"
 }
 
+test_a_released_mate_hold_steers_the_mate_and_leaves_a_receipt() {
+  local main mate url code relay
+  if [ -z "$TASKS_AXI_BIN" ]; then
+    pass "a released mate hold steers the mate and leaves a receipt # SKIP tasks-axi not found"
+    return 0
+  fi
+  main=$(make_home relay-main)
+  add_notifier "$main"
+  mate=$(make_home relay-mate)
+  printf 'mate-a\n' > "$mate/.fm-secondmate-home"
+  printf 'schema=fm-secondmate-parent.v1\nroute=local\nparent_home=%s\n' "$main" > "$mate/.fm-secondmate-parent"
+  printf -- '- mate-a - sample mate (home: %s; scope: sample scope; projects: sample; added 2026-11-01)\n' \
+    "$mate" > "$main/data/secondmates.md"
+  fm_write_secondmate_meta "$main/state/mate-a.meta" "$mate" "firstmate:fm-mate-a" sample claude
+  run_captain "$mate" hold acme-web-deploy --title "Deploy acme/web" --reason "Ship it?" --repo sample >/dev/null \
+    || fail "mate hold"
+  ask "$main" add --kind question --title "Deploy acme/web?" --option Go --option Wait \
+    --task acme-web-deploy --task-home "$mate" --release >/dev/null || fail "add"
+  url=$(start "$main") || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Go","note":"alice signed off"}')
+  assert_equals 200 "$code" "the released answer is accepted: $(cat "$POST_OUT")"
+  assert_equals answered "$(field "$main" Q1 .status)" "the ask is answered"
+  relay=$(cat "$main"/state/mate-a.inbox/*.msg 2>/dev/null)
+  assert_contains "$relay" "Captain released acme-web-deploy: Go | comment: alice signed off; dispatch it" \
+    "the owning mate's steering inbox gets the captain's answer"
+  assert_contains "$(note_of "$main" Q1)" "Captain answered held task acme-web-deploy from the dashboard (Q1)" \
+    "main gets a receipt"
+  assert_contains "$(note_of "$main" Q1)" "mate-a was told to dispatch it" "the receipt says the mate was told"
+  pass "a released mate hold steers the mate and leaves a receipt"
+}
+
+test_an_answer_recorded_after_the_delivery_timeout_still_counts() {
+  local stub home url code
+  stub="$TMP_ROOT/slow-hold-root"
+  mkdir -p "$stub"
+  cp -R "$ROOT/bin" "$stub/bin"
+  cat > "$stub/bin/fm-captain-hold.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+marker="$FM_HOME/state/hold-recorded"
+case "${1:-}" in
+  answers)
+    IFS=$'\t' read -r task _rest || exit 2
+    : > "$marker"
+    sleep 25
+    printf 'closed: %s\nanswers: closed=1 skipped=0\n' "$task" ;;
+  open) [ -e "$marker" ] && exit 1; exit 0 ;;
+  *) exit 2 ;;
+esac
+SH
+  chmod +x "$stub/bin/fm-captain-hold.sh"
+  home=$(dash_home slow-hold)
+  ask "$home" add --kind question --title "Deploy acme/web?" --option Go --option Wait \
+    --task acme-web-deploy --release >/dev/null || fail "add"
+  printf '%s\n' "$home" >> "$STARTED"
+  url=$(DASH="$stub/bin/fm-dashboard.sh" dash "$home" start) || fail "start: $url"
+  code=$(post "$url" '{"id":"Q1","revision":1,"action":"answer","choice":"Go"}')
+  DASH="$stub/bin/fm-dashboard.sh" dash "$home" stop >/dev/null 2>&1
+  assert_equals 200 "$code" "an answer the owning home recorded is not reported as failed: $(cat "$POST_OUT")"
+  assert_equals answered "$(field "$home" Q1 .status)" "the ask still shows the answer"
+  assert_equals Go "$(field "$home" Q1 .answer.choice)" "the recorded answer is the captain's pick"
+  assert_contains "$(note_of "$home" Q1)" "acme-web-deploy" "firstmate still gets a receipt"
+  pass "an answer recorded after the delivery timeout still counts"
+}
+
 post_work() {  # <url> <json> [origin]; prints the status code, body in $POST_OUT
   curl -s -o "$POST_OUT" -w '%{http_code}' -H "Origin: ${3-${1%/}}" \
     -H "Content-Type: application/json" --data "$2" "${1}api/work"
@@ -3029,6 +3094,8 @@ fm_test_run \
   test_herdr_header_answers_are_recorded_via_herdr \
   test_later_defers_and_drop_answers \
   test_held_ask_answers_through_the_hold_intake \
+  test_a_released_mate_hold_steers_the_mate_and_leaves_a_receipt \
+  test_an_answer_recorded_after_the_delivery_timeout_still_counts \
   test_local_paths_in_an_ask_open_in_their_default_app \
   test_file_chips_in_an_ask_open_when_clicked_in_the_page \
   test_done_feed_and_wait_links \

@@ -52,6 +52,13 @@
 # home is used. --release lifts the hold so held work resumes instead of closing
 # the task. `--json` and the exit codes follow `note`; the intake's own lines go
 # to stderr under --json.
+# An intake that exits non-zero after recording still gets its note: when the
+# task is no longer an open captain call afterwards (`fm-captain-hold.sh open`),
+# the answer counts as recorded and the note says the intake failed late.
+# When --release lifts a hold in a registered local second mate's home, that
+# mate is also steered with `fm-send.sh --fire-and-forget` ("Captain released
+# <task>: <answer>; dispatch it"), its delivery id derived from --request-id so
+# a retry lands on the same record; the note says whether the mate was told.
 # `announce` repairs the wake for an already-saved note without creating another.
 # A note already acknowledged (in handled/) gets no wake from `announce` or a
 # request-id replay; both report it as acknowledged and exit 0.
@@ -528,10 +535,62 @@ EOF
   [ "$seen" -eq 1 ]
 }
 
+# Runs fm-captain-hold.sh against the home that owns the task.
+hold_in_owner() {  # <home-or-empty> <args...>
+  local home=$1
+  shift
+  if [ -n "$home" ]; then
+    env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
+      "$SELF_DIR/fm-captain-hold.sh" "$@"
+  else
+    "$SELF_DIR/fm-captain-hold.sh" "$@"
+  fi
+}
+
+# True when the task still exists but is no longer an open captain call, which
+# after a non-zero intake that was not the already-settled refusal means the
+# intake recorded the answer before it failed.
+answer_hold_now_settled() {  # <home-or-empty> <task>
+  local rc=0
+  hold_in_owner "$1" open "$2" --distinguish-absent >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 1 ]
+}
+
+# The id of the registered local second mate whose home is <home>, if any.
+answer_owning_mate() {  # <home>
+  local want line key
+  [ -f "$DATA/secondmates.md" ] || return 1
+  # shellcheck source=bin/fm-secondmate-registry-lib.sh
+  . "$SELF_DIR/fm-secondmate-registry-lib.sh" || return 1
+  want=$(secondmate_registry_path_key "$1") || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    secondmate_registry_parse_line "$line" || continue
+    [ "$SECONDMATE_REGISTRY_REMOTE" -eq 0 ] || continue
+    key=$(secondmate_registry_path_key "$SECONDMATE_REGISTRY_HOME") || continue
+    [ "$key" = "$want" ] || continue
+    printf '%s\n' "$SECONDMATE_REGISTRY_ID"
+    return 0
+  done < "$DATA/secondmates.md"
+  return 1
+}
+
+# Steers the owning mate to dispatch the work its captain hold released. The
+# delivery id comes from the request id, so a retry lands on the same record.
+answer_tell_mate() {  # <mate-id> <task> <answer> <request-id>
+  local delivery
+  if command -v shasum >/dev/null 2>&1; then
+    delivery=$(printf '%s' "$4" | shasum -a 256 | cut -c1-16)
+  else
+    delivery=$(printf '%s' "$4" | sha256sum | cut -c1-16)
+  fi
+  FM_HOME="$FM_HOME" "$SELF_DIR/fm-send.sh" "$1" --fire-and-forget "$delivery" \
+    "Captain released $2: $3; dispatch it" >&2
+}
+
 cmd_answer() {
   local usage_text='usage: fm-inbox.sh answer --request-id <id> [--home <home>] [--release] [--label <label>] [--source <text>] [--json] [--] <task> (<text>... | -)'
   local request_id='' home='' mode='' label='' source='a captain answer from a surface' json=0
-  local task answer out rc=0 body
+  local task answer out rc=0 body extra='' mate
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
@@ -568,15 +627,9 @@ cmd_answer() {
   answer=$(printf '%s' "$answer" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177')
   [ -n "${answer//[[:space:]]/}" ] || die "refusing to record an empty answer"
   label=$(printf '%s' "$label" | tr '\n\r\t' '   ' | LC_ALL=C tr -d '\000-\037\177')
-  if [ -n "$home" ]; then
-    [ -d "$home/data" ] || die "--home is not a firstmate home: $home"
-    out=$(printf '%s\t%s\t%s\t%s\n' "$task" "$answer" "$label" "$mode" \
-      | env -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE FM_HOME="$home" \
-        "$SELF_DIR/fm-captain-hold.sh" answers --source "$source" 2>&1) || rc=$?
-  else
-    out=$(printf '%s\t%s\t%s\t%s\n' "$task" "$answer" "$label" "$mode" \
-      | "$SELF_DIR/fm-captain-hold.sh" answers --source "$source" 2>&1) || rc=$?
-  fi
+  [ -z "$home" ] || [ -d "$home/data" ] || die "--home is not a firstmate home: $home"
+  out=$(printf '%s\t%s\t%s\t%s\n' "$task" "$answer" "$label" "$mode" \
+    | hold_in_owner "$home" answers --source "$source" 2>&1) || rc=$?
   if [ "$json" -eq 1 ] || [ "$rc" -ne 0 ]; then
     printf '%s\n' "$out" >&2
   else
@@ -588,9 +641,18 @@ cmd_answer() {
       queue_note text "$body" "" "$request_id" "$json"
       return $?
     fi
-    die "the answer for $task was not accepted; nothing was queued for firstmate"
+    answer_hold_now_settled "$home" "$task" \
+      || die "the answer for $task was not accepted; nothing was queued for firstmate"
+    extra=" (its hold is settled, but the intake exited $rc after recording it: $(printf '%s\n' "$out" | grep -v '^answers: ' | tail -1))"
   fi
-  body="Captain answered held task $task from $source (request $request_id)${home:+ in home $home}${mode:+, released}: $answer"
+  if [ "$mode" = release ] && [ -n "$home" ] && mate=$(answer_owning_mate "$home"); then
+    if answer_tell_mate "$mate" "$task" "$answer" "$request_id"; then
+      extra="$extra (second mate $mate was told to dispatch it)"
+    else
+      extra="$extra (second mate $mate could NOT be told; steer it to dispatch $task)"
+    fi
+  fi
+  body="Captain answered held task $task from $source (request $request_id)${home:+ in home $home}${mode:+, released}$extra: $answer"
   queue_note text "$body" "" "$request_id" "$json"
 }
 

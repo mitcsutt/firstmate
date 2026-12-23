@@ -1554,8 +1554,46 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         '--', rec.task, `${what}${comment}`]
       : ['note', '--request-id', requestId, '--json', '--',
         `Captain answer from the dashboard [${rec.key}] ${rec.id} ${rec.title}: ${what}${comment}`];
-    const { receipt, status } = await inboxAsync(args);
+    const { receipt, status } = args[0] === 'answer'
+      ? await keyedInbox(rec, args, requestId, release, `${what}${comment}`)
+      : await inboxAsync(args);
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
+  }
+
+  // A keyed answer can be recorded in the owning home and still fail to deliver,
+  // most often when the hold intake outlives DELIVERY_TIMEOUT_MS. When that home's
+  // hold is settled, the answer counts as delivered and firstmate gets the
+  // receipt the interrupted call never wrote, under the same request id.
+  async function keyedInbox(rec, args, requestId, release, words) {
+    try {
+      return await inboxAsync(args);
+    } catch (err) {
+      if (!(err instanceof HttpError) || !(await holdSettled(rec))) throw err;
+      const why = err.message.replace(/^firstmate did not receive it: /, '');
+      return inboxAsync(['note', '--request-id', requestId, '--json', '--',
+        `Captain answered held task ${rec.task} from the dashboard (${rec.id})${rec.task_home ? ` in home ${rec.task_home}` : ''}`
+        + `${release ? ', released' : ''} (its hold is settled, but delivery did not finish: ${why}; confirm the answer took effect`
+        + `${release ? ' and the released work is dispatched' : ''}): ${words}`]);
+    }
+  }
+
+  // True when the ask's task still exists but is no longer an open captain call
+  // in the home that owns it (fm-captain-hold.sh `open` exits 1).
+  function holdSettled(rec) {
+    const owner = { ...env };
+    if (rec.task_home) {
+      delete owner.FM_STATE_OVERRIDE;
+      delete owner.FM_DATA_OVERRIDE;
+      delete owner.FM_CONFIG_OVERRIDE;
+      owner.FM_HOME = rec.task_home;
+    }
+    return new Promise((resolve) => {
+      const child = spawn(path.join(dirs.root, 'bin', 'fm-captain-hold.sh'), ['open', rec.task, '--distinguish-absent'],
+        { env: owner, stdio: 'ignore' });
+      const timer = setTimeout(() => child.kill('SIGTERM'), DELIVERY_TIMEOUT_MS);
+      child.on('error', () => { clearTimeout(timer); resolve(false); });
+      child.on('close', (status) => { clearTimeout(timer); resolve(status === 1); });
+    });
   }
 
   const ITEM_KEY_RE = /^[A-Za-z0-9._#/-]{1,80}$/;
@@ -1609,7 +1647,9 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         '--', rec.task, `${option.label} (${rec.id} ${what})${comment}`]
       : ['note', '--request-id', requestId, '--json', '--',
         `Captain ${rec.kind === 'review' ? 'review' : 'sign-off'} from the dashboard [${rec.key}] ${rec.id} ${what}: ${option.label}${comment}`];
-    const { receipt, status } = await inboxAsync(args);
+    const { receipt, status } = keyed
+      ? await keyedInbox(rec, args, requestId, rec.release && option.verb === 'go', `${option.label} (${rec.id} ${what})${comment}`)
+      : await inboxAsync(args);
     return { request_id: requestId, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
   }
 
