@@ -1138,6 +1138,7 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 /* The scaled canvas may overhang the scene by part of one art pixel; the overhang is clipped, never scrollable. */
 .dk-clip { position: absolute; inset: 0; overflow: clip; }
 .dk-cv { position: absolute; left: 0; top: 0; display: block; image-rendering: pixelated; }
+.dk-under { position: absolute; image-rendering: pixelated; }
 .dk-ov { position: absolute; inset: 0; }
 .dk-hit { position: absolute; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 3px; color: inherit; font: inherit; }
 .dk-hit:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }

@@ -774,7 +774,8 @@
     const cv = el('canvas', 'dk-cv'); cv.setAttribute('aria-hidden', 'true');
     const ov = el('div', 'dk-ov');
     const tip = el('div', 'dk-tip'); tip.hidden = true; tip.setAttribute('aria-hidden', 'true');
-    const clip = el('div', 'dk-clip', [cv]);
+    const under = el('canvas', 'dk-under'); under.hidden = true; under.setAttribute('aria-hidden', 'true');
+    const clip = el('div', 'dk-clip', [under, cv]);
     scene.append(clip, ov, tip);
     const ctx = cv.getContext('2d', { alpha: false });
     const buf = document.createElement('canvas'); const g = buf.getContext('2d');
@@ -782,6 +783,7 @@
     const hullC = document.createElement('canvas'); const hc = hullC.getContext('2d');
     const backC = document.createElement('canvas'); const bc = backC.getContext('2d');
     const fogC = document.createElement('canvas'); const fc = fogC.getContext('2d');
+    const uc = under.getContext('2d', { alpha: false });
     const T = changeTracker();
     const st = {
       fleet: null, homes: [], sel: null, looks: new Map(), L: null, F: null, back: [0, 0], dpr: 1, running: false, raf: 0, last: 0, visible: true,
@@ -844,22 +846,38 @@
     }
     // When a change of fleet or of what covers the scene moves the ship, the canvas and its buttons
     // ease from where the ship was drawn to where it is now rather than jumping.
-    // While the canvas glides, the sky's top colour and the sea's bottom colour fill the scene behind
-    // it, so any edge it uncovers still reads as sky above and sea below.
     function easeFrom(Fo, Lo) {
       const F = st.F; const L = st.L; if (!F || !Fo || !motion()) return;
       if (Fo.k === F.k && Fo.wl === F.wl && Fo.ox === F.ox) return;
       if (st.backDirty) buildBack();
-      const rgb = (y) => { const d = bc.getImageData(0, y, 1, 1).data; return `rgb(${d[0]} ${d[1]} ${d[2]})`; };
-      const cut = `${(F.wl * F.css).toFixed(2)}px`;
-      clip.style.background = `linear-gradient(${rgb(0)} ${cut}, ${rgb(F.bh - 1)} ${cut})`;
-      const dpr = F.backW / (st.css[0] || 1);
+      const dpr = F.backW / (st.css[0] || 1); const px = F.k / dpr;
       const c0 = [((Fo.ox + Lo.w / 2) * Fo.k) / dpr, (Fo.wl * Fo.k) / dpr]; const c1 = [((F.ox + L.w / 2) * F.k) / dpr, (F.wl * F.k) / dpr];
-      const origin = `${c1[0].toFixed(2)}px ${c1[1].toFixed(2)}px`;
-      const from = { transformOrigin: origin, transform: `translate(${(c0[0] - c1[0]).toFixed(2)}px, ${(c0[1] - c1[1]).toFixed(2)}px) scale(${Fo.k / F.k})` };
-      const glide = [cv, ov].map((e) => e.animate([from, { transformOrigin: origin, transform: 'none' }], { duration: EASE_MS, easing: 'ease-in-out' }))[0];
+      const s0 = Fo.k / F.k; const d = [c0[0] - c1[0], c0[1] - c1[1]];
+      // How far past each edge of the canvas the scene shows at any moment of the ease, in art pixels.
+      const [cw, ch] = st.css; const edge = [[0, cw, F.bw * px], [0, ch, F.bh * px]]; const m = [0, 0, 0, 0];
+      for (let e = 0; e <= 1; e += 0.05) {
+        const sc = s0 + (1 - s0) * e;
+        for (const a of [0, 1]) {
+          const lo = c1[a] + (edge[a][0] - c1[a] - (1 - e) * d[a]) / sc; const hi = c1[a] + (edge[a][1] - c1[a] - (1 - e) * d[a]) / sc;
+          m[a] = Math.max(m[a], -lo); m[a + 2] = Math.max(m[a + 2], hi - edge[a][2]);
+        }
+      }
+      const [ml, mt, mr, mb] = m.map((v) => (v > 0 ? Math.ceil(v / px) + 1 : 0));
+      const moves = [cv, ov];
+      if (ml + mt + mr + mb) {
+        st.underM = [ml, mt, mr, mb];
+        Object.assign(under.style, { left: `${-ml * px}px`, top: `${-mt * px}px`, width: `${(F.bw + ml + mr) * px}px`, height: `${(F.bh + mt + mb) * px}px` });
+        under.hidden = false; drawUnder(performance.now(), true);
+        moves.push(under);
+      } else under.hidden = true;
+      const tf = `translate(${d[0].toFixed(2)}px, ${d[1].toFixed(2)}px) scale(${s0})`;
+      const glide = moves.map((e) => {
+        const o = e === under ? [c1[0] + ml * px, c1[1] + mt * px] : c1;
+        const origin = `${o[0].toFixed(2)}px ${o[1].toFixed(2)}px`;
+        return e.animate([{ transformOrigin: origin, transform: tf }, { transformOrigin: origin, transform: 'none' }], { duration: EASE_MS, easing: 'ease-in-out' });
+      })[0];
       st.glide = glide;
-      glide.finished.then(() => { if (st.glide === glide) clip.style.background = ''; }, () => {});
+      glide.finished.then(() => { if (st.glide === glide) under.hidden = true; }, () => {});
     }
     function relayout() {
       if (!st.fleet || !st.hold) return;
@@ -877,31 +895,43 @@
     }
 
     // ---- the sky and sea behind everything, cached until the size, hour or phase changes ----
-    function buildBack() {
-      const F = st.F; const P = TOD[st.sky.phase];
-      backC.width = F.bw; backC.height = F.bh;
+    // The painters take a span of art columns, and the sea a last row, so the same sky and sea can run on
+    // past the frame.
+    const skyStop = (P, t) => { const k = t * (P.sky.length - 1); const i = Math.min(P.sky.length - 2, Math.floor(k)); return mixc(P.sky[i], P.sky[i + 1], k - i); };
+    // Bands of the sky's ramp, each edge broken into a two-row dither so the steps read as a gradient
+    // rather than stripes: pixel art has no smooth gradients.
+    function paintSky(c, F, P, x0, x1) {
       const wl = F.wl; const n = 10;
-      // Bands of the sky's ramp, each edge broken into a two-row dither so the steps read as a gradient
-      // rather than stripes: pixel art has no smooth gradients.
-      const stop = (t) => { const k = t * (P.sky.length - 1); const i = Math.min(P.sky.length - 2, Math.floor(k)); return mixc(P.sky[i], P.sky[i + 1], k - i); };
       const bandH = Math.max(2, Math.ceil(wl / n));
       for (let b = 0; b < n; b++) {
         const y0 = b * bandH; if (y0 > wl) break;
-        const c = rgb(stop(b / (n - 1)));
-        R(bc, 0, y0, F.bw, Math.min(bandH, wl + 1 - y0), c);
-        if (b && bandH > 3) for (const [dy, step] of [[1, 2], [2, 4]]) for (let x = dy & 1; x < F.bw; x += step) R(bc, x, y0 - dy, 1, 1, c);
+        const col = rgb(skyStop(P, b / (n - 1)));
+        R(c, x0, y0, x1 - x0, Math.min(bandH, wl + 1 - y0), col);
+        if (b && bandH > 3) for (const [dy, step] of [[1, 2], [2, 4]]) for (let x = x0 + ((((dy & 1) - x0) % step) + step) % step; x < x1; x += step) R(c, x, y0 - dy, 1, 1, col);
       }
-      if (P.stars) for (let i = 0; i < F.bw / 6; i++) { const x = (i * 97 + 13) % F.bw; const y = (i * 53 + 7) % Math.max(1, wl - 14); bc.globalAlpha = P.stars * (i % 3 ? 0.55 : 1); R(bc, x, y, 1, 1, i % 4 ? '#c9d6f0' : '#fff6d8'); }
-      bc.globalAlpha = 1;
+    }
+    function paintStars(c, F, P, dx) {
+      if (P.stars) for (let i = 0; i < F.bw / 6; i++) { const x = (i * 97 + 13) % F.bw; const y = (i * 53 + 7) % Math.max(1, F.wl - 14); c.globalAlpha = P.stars * (i % 3 ? 0.55 : 1); R(c, x + dx, y, 1, 1, i % 4 ? '#c9d6f0' : '#fff6d8'); }
+      c.globalAlpha = 1;
+    }
+    // The sea: three depths in bands, to the very bottom of the frame.
+    function paintSea(c, F, P, x0, x1, y1) {
+      const wl = F.wl; const depth = F.bh - wl;
+      for (let y = wl; y < y1; y++) { const t = (y - wl) / Math.max(1, depth); R(c, x0, y, x1 - x0, 1, rgb(t < 0.3 ? P.sea[0] : t < 0.65 ? P.sea[1] : P.sea[2])); }
+      for (const [t0, a] of [[0.3, 0], [0.65, 1]]) { const y = wl + Math.round(t0 * depth); c.fillStyle = rgb(P.sea[a]); for (let x = x0 - (((x0 % 2) + 2) % 2); x < x1; x += 2) c.fillRect(x + (y & 1), y, 1, 1); }
+    }
+    function buildBack() {
+      const F = st.F; const P = TOD[st.sky.phase];
+      backC.width = F.bw; backC.height = F.bh;
+      const wl = F.wl;
+      paintSky(bc, F, P, 0, F.bw);
+      paintStars(bc, F, P, 0);
       // The sun or moon, where the hour puts it.
       const sx = Math.round(F.bw * (0.06 + st.sky.x * 0.88)); const sy = Math.round(F.cover + 8 + (1 - st.sky.y) * Math.max(8, (wl - F.cover) * 0.45));
       st.orb = [sx, sy];
       if (st.sky.body === 'moon') { glow(bc, sx, sy, 7, '#e9e3c9', 0.5); R(bc, sx - 3, sy - 4, 7, 9, '#e9e3c9'); R(bc, sx - 4, sy - 3, 9, 7, '#e9e3c9'); R(bc, sx + 1, sy - 3, 2, 5, '#cfc7a6'); R(bc, sx - 2, sy + 1, 2, 2, '#d8d0b2'); }
       else { const c = st.sky.phase === 'day' ? '#ffe28a' : '#ffb36b'; glow(bc, sx, sy, 9, c, 0.7); R(bc, sx - 4, sy - 5, 9, 11, c); R(bc, sx - 5, sy - 4, 11, 9, c); R(bc, sx - 3, sy - 4, 3, 2, '#fff3c8'); }
-      // The sea: three depths in bands, to the very bottom of the frame.
-      const depth = F.bh - wl;
-      for (let y = wl; y < F.bh; y++) { const t = (y - wl) / Math.max(1, depth); R(bc, 0, y, F.bw, 1, rgb(t < 0.3 ? P.sea[0] : t < 0.65 ? P.sea[1] : P.sea[2])); }
-      for (const [t0, a] of [[0.3, 0], [0.65, 1]]) { const y = wl + Math.round(t0 * depth); bc.fillStyle = rgb(P.sea[a]); for (let x = 0; x < F.bw; x += 2) bc.fillRect(x + (y & 1), y, 1, 1); }
+      paintSea(bc, F, P, 0, F.bw, F.bh);
       st.backKey = `${F.bw}x${F.bh}:${wl}:${F.cover}`; st.backDirty = false;
     }
 
@@ -1360,6 +1390,61 @@
       s.setTransform(1, 0, 0, 1, 0, 0);
     }
 
+    function skyLife(c, F, P, t, mo) {
+      // clouds and gulls drift by whole pixels at less than a pixel a frame
+      {
+        for (let i = 0; i < 4; i++) {
+          const sp = [0.9, 0.55, 1.3, 0.7][i]; const span = F.bw + 70;
+          const x = Math.floor((((mo ? t : 40000) / 1000) * sp + i * 191) % span) - 40; const y = 4 + ((i * 11) % Math.max(6, Math.round(F.wl * 0.4)));
+          c.globalAlpha = st.sky.phase === 'night' ? 0.55 : 0.92;
+          const w = 18 + i * 5;
+          R(c, x, y, w, 3, P.cloud); R(c, x + 4, y - 2, Math.round(w * 0.45), 2, P.cloud); R(c, x + Math.round(w * 0.5), y - 3, Math.round(w * 0.3), 3, P.cloud); R(c, x + 2, y + 3, w - 4, 1, P.cloud2);
+          c.globalAlpha = 1;
+        }
+        if (st.sky.phase !== 'night' && mo) for (let i = 0; i < 2; i++) {
+          const span = F.bw + 60; const x = Math.floor(((t / 1000) * (5 + i * 2) + i * 230) % span) - 30; const y = 10 + i * 8 + Math.round(Math.sin(t / 900 + i) * 2);
+          const up = Math.floor(t / 200 + i) % 2;
+          R(c, x, y + up, 2, 1, '#2b3445'); R(c, x + 2, y + 1 - up, 1, 1, '#2b3445'); R(c, x + 3, y + up, 2, 1, '#2b3445');
+        }
+        // Now and then a shooting star crosses the night sky.
+        const sh = (t % 17000) / 650;
+        if (P.stars > 0.5 && mo && sh < 1) { const x0 = Math.floor(F.bw * (0.15 + ((Math.floor(t / 17000) * 0.37) % 0.7))); for (let k = 0; k < 6; k++) { c.globalAlpha = (1 - k / 6) * (1 - sh); R(c, x0 + Math.round(sh * 40) - k * 2, 6 + Math.round(sh * 14) - k, 2, 1, "#fff6d8"); } c.globalAlpha = 1; }
+        if (P.stars && mo) for (let i = 0; i < 6; i++) { const x = (i * 211 + 37) % F.bw; const y = (i * 71 + 5) % Math.max(1, F.wl - 16); if (Math.floor(t / 700 + i * 1.7) % 4 === 0) R(c, x, y, 1, 1, '#ffffff'); }
+      }
+    }
+    function seaLife(c, F, P, t, mo, x0, x1, y1) {
+      // Wave rows fill the whole sea, spaced, sized and sped up toward the viewer so the water has depth.
+      for (let b = 0; ; b++) {
+        const y = F.wl + 1 + Math.round(b * 3 + b * b * 0.45); if (y >= y1) break;
+        const sp = (6 + b * 2.5) * (b % 2 ? -1 : 1); const gap = 13 + b * 4; const len = Math.min(9, 3 + (b >> 1));
+        const off = Math.floor(((((mo ? t : 0) / 1000) * sp) % gap + gap) % gap);
+        c.globalAlpha = Math.max(0.16, 0.7 - b * 0.07);
+        let x = -gap + off; while (x > x0) x -= gap;
+        for (; x < x1; x += gap) R(c, x + ((Math.floor((x - off) / gap) * 7) % 5), y + ((Math.floor((x - off) / gap) & 1) ? 1 : 0), len, 1, P.foam);
+      }
+      // the sun's or moon's path on the water
+      if (st.orb) for (let y = F.wl + 2; y < y1; y++) {
+        if ((y * 5 + (mo ? Math.floor(t / 420) : 0)) % 7 < 3) continue;
+        const d = (y - F.wl) / Math.max(1, F.bh - F.wl); const w = 1 + ((y * 3) % 3) + Math.round(d * 5);
+        c.globalAlpha = 0.34 * (1 - d * 0.55); R(c, st.orb[0] - (w >> 1) + (mo ? Math.round(Math.sin(t / 700 + y * 0.9)) : 0), y, w, 1, st.sky.body === 'sun' ? '#fff3c8' : '#e9e3c9');
+      }
+      c.globalAlpha = 1;
+    }
+    // While the canvas eases, the sky and sea run on past its edges on a canvas behind it, drawn at the
+    // same scale and moving with it, so the scene stays edge to edge with one waterline and no seam.
+    function drawUnder(t, mo) {
+      const F = st.F; const P = TOD[st.sky.phase]; const [ml, mt, mr, mb] = st.underM;
+      const w = F.bw + ml + mr; const h = F.bh + mt + mb;
+      if (under.width !== w || under.height !== h) { under.width = w; under.height = h; }
+      uc.setTransform(1, 0, 0, 1, ml, mt);
+      R(uc, -ml, -mt, w, mt + 1, rgb(skyStop(P, 0)));
+      paintSky(uc, F, P, -ml, F.bw + mr);
+      for (const dx of [-F.bw, F.bw]) paintStars(uc, F, P, dx);
+      paintSea(uc, F, P, -ml, F.bw + mr, F.bh + mb);
+      uc.drawImage(backC, 0, 0);
+      skyLife(uc, F, P, t, mo);
+      seaLife(uc, F, P, t, mo, -ml, F.bw + mr, F.bh + mb);
+    }
     function draw(t, counted) {
       const t0 = performance.now();
       const L = st.L; const F = st.F;
@@ -1368,26 +1453,7 @@
       if (st.backDirty) buildBack();
       const P = TOD[st.sky.phase];
       g.drawImage(backC, 0, 0);
-      // clouds and gulls drift by whole pixels at less than a pixel a frame
-      {
-        for (let i = 0; i < 4; i++) {
-          const sp = [0.9, 0.55, 1.3, 0.7][i]; const span = F.bw + 70;
-          const x = Math.floor((((mo ? t : 40000) / 1000) * sp + i * 191) % span) - 40; const y = 4 + ((i * 11) % Math.max(6, Math.round(F.wl * 0.4)));
-          g.globalAlpha = st.sky.phase === 'night' ? 0.55 : 0.92;
-          const w = 18 + i * 5;
-          R(g, x, y, w, 3, P.cloud); R(g, x + 4, y - 2, Math.round(w * 0.45), 2, P.cloud); R(g, x + Math.round(w * 0.5), y - 3, Math.round(w * 0.3), 3, P.cloud); R(g, x + 2, y + 3, w - 4, 1, P.cloud2);
-          g.globalAlpha = 1;
-        }
-        if (st.sky.phase !== 'night' && mo) for (let i = 0; i < 2; i++) {
-          const span = F.bw + 60; const x = Math.floor(((t / 1000) * (5 + i * 2) + i * 230) % span) - 30; const y = 10 + i * 8 + Math.round(Math.sin(t / 900 + i) * 2);
-          const up = Math.floor(t / 200 + i) % 2;
-          R(g, x, y + up, 2, 1, '#2b3445'); R(g, x + 2, y + 1 - up, 1, 1, '#2b3445'); R(g, x + 3, y + up, 2, 1, '#2b3445');
-        }
-        // Now and then a shooting star crosses the night sky.
-        const sh = (t % 17000) / 650;
-        if (P.stars > 0.5 && mo && sh < 1) { const x0 = Math.floor(F.bw * (0.15 + ((Math.floor(t / 17000) * 0.37) % 0.7))); for (let k = 0; k < 6; k++) { g.globalAlpha = (1 - k / 6) * (1 - sh); R(g, x0 + Math.round(sh * 40) - k * 2, 6 + Math.round(sh * 14) - k, 2, 1, "#fff6d8"); } g.globalAlpha = 1; }
-        if (P.stars && mo) for (let i = 0; i < 6; i++) { const x = (i * 211 + 37) % F.bw; const y = (i * 71 + 5) % Math.max(1, F.wl - 16); if (Math.floor(t / 700 + i * 1.7) % 4 === 0) R(g, x, y, 1, 1, '#ffffff'); }
-      }
+      skyLife(g, F, P, t, mo);
       // the ship rides the swell by one art pixel and carries everyone on it
       const bob = mo ? Math.round((Math.sin(t / 520) + 1) / 2) : 0;
       drawShip(t, mo);
@@ -1403,21 +1469,7 @@
         g.drawImage(sb, 0, F.wl - r + bob - 1, F.bw, 1, dx, F.wl + 1 + r, F.bw, 1);
       }
       g.globalAlpha = 1;
-      // Wave rows fill the whole sea, spaced, sized and sped up toward the viewer so the water has depth.
-      for (let b = 0; ; b++) {
-        const y = F.wl + 1 + Math.round(b * 3 + b * b * 0.45); if (y >= F.bh) break;
-        const sp = (6 + b * 2.5) * (b % 2 ? -1 : 1); const gap = 13 + b * 4; const len = Math.min(9, 3 + (b >> 1));
-        const off = Math.floor(((((mo ? t : 0) / 1000) * sp) % gap + gap) % gap);
-        g.globalAlpha = Math.max(0.16, 0.7 - b * 0.07);
-        for (let x = -gap + off; x < F.bw; x += gap) R(g, x + ((Math.floor((x - off) / gap) * 7) % 5), y + ((Math.floor((x - off) / gap) & 1) ? 1 : 0), len, 1, P.foam);
-      }
-      // the sun's or moon's path on the water
-      if (st.orb) for (let y = F.wl + 2; y < F.bh; y++) {
-        if ((y * 5 + (mo ? Math.floor(t / 420) : 0)) % 7 < 3) continue;
-        const d = (y - F.wl) / Math.max(1, F.bh - F.wl); const w = 1 + ((y * 3) % 3) + Math.round(d * 5);
-        g.globalAlpha = 0.34 * (1 - d * 0.55); R(g, st.orb[0] - (w >> 1) + (mo ? Math.round(Math.sin(t / 700 + y * 0.9)) : 0), y, w, 1, st.sky.body === 'sun' ? '#fff3c8' : '#e9e3c9');
-      }
-      g.globalAlpha = 1;
+      seaLife(g, F, P, t, mo, 0, F.bw, F.bh);
       // foam at the bow and a wake astern while anyone works
       if (L.jib) {
         const bx = F.ox + L.stemX + 1; const sx2 = F.ox + L.sternX;
@@ -1426,6 +1478,7 @@
       }
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(buf, 0, 0);
+      if (!under.hidden) drawUnder(t, mo);
       if (st.fade) {
         const p = (performance.now() - st.fade.t0) / 280;
         if (p >= 1 || !mo) st.fade = null;
