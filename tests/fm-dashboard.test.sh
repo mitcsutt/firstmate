@@ -1614,7 +1614,12 @@ test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
   pass "the crew pane shows each worker's stage, last sign of life and status lines"
 }
 
-test_page_now_fits_one_screen_with_sign_off_in_view_and_pr_tabs() {
+# Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
+# labels and header counters are cut off.
+SIGNOFFS_IN_VIEW="((b, so) => so.filter((a) => { const r = a.getBoundingClientRect(); return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5; }).length + '/' + so.length)(document.querySelector('#moveBody').getBoundingClientRect(), [...document.querySelectorAll('#grp-signoff article.so')])"
+LABELS_CLIPPED="[[...document.querySelectorAll('#prStages .stg em')].filter((e) => e.scrollWidth > e.clientWidth).length, [...document.querySelectorAll('#ctrs .ctr')].filter((b) => b.offsetParent && b.getBoundingClientRect().right > document.querySelector('#ctrs').getBoundingClientRect().right + 0.5).length].join('|')"
+
+test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs() {
   local home url out
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
   home=$(prs_home bridge)
@@ -1632,8 +1637,13 @@ test_page_now_fits_one_screen_with_sign_off_in_view_and_pr_tabs() {
   chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
-  out=$(page_js "const b = document.querySelector('#moveBody').getBoundingClientRect(); const s = document.querySelector('#h-signoff').getBoundingClientRect(); return [innerWidth, document.documentElement.scrollHeight <= innerHeight, s.top >= b.top && s.bottom <= b.bottom && s.bottom <= innerHeight, new Set(['#paneMove', '#panePrs', '#paneCrew'].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().top))).size].join('|')")
-  assert_contains "$out" "1440|true|true|1" "at 1440x900 the Now view fits the screen with the sign-off heading in view and the three panes side by side"
+  out=$(page_js "return [innerWidth, document.documentElement.scrollHeight <= innerHeight, $SIGNOFFS_IN_VIEW, new Set(['#paneMove', '#panePrs', '#paneCrew'].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().top))).size].join('|')")
+  assert_contains "$out" "1440|true|3/3|1" "at 1440x900 the Now view fits the screen with every sign-off in view and the three panes side by side"
+  page_js "document.querySelector('#Q3 .so__more').click(); return 1" >/dev/null
+  out=$(page_js "return [...document.querySelectorAll('#Q3 .so__menu button')].map((b) => b.firstChild.textContent).join(',')")
+  assert_contains "$out" "Add a note,Open the full card" "a sign-off row keeps its other choices behind its menu"
+  page_js "[...document.querySelectorAll('#Q3 .so__menu button')].pop().click(); return 1" >/dev/null
+  assert_contains "$(page_js "return document.querySelector('#Q3').dataset.open")" "true" "the menu opens the full card"
   out=$(page_js "return [...document.querySelectorAll('#ctrs .ctr')].map((b) => b.dataset.go + ':' + b.querySelector('b').textContent + (b.classList.contains('bad') ? '!' : '')).join(' ')")
   assert_contains "$out" "answer:2! signoff:3! prs:3! asked:1 running:1" "the header counts what waits on the captain, PRs included"
   out=$(page_js "return [document.querySelector('#grp-signoff').querySelector('.age')?.textContent, document.querySelector('#Q3').classList.contains('so--old')].join('|')")
@@ -1651,12 +1661,53 @@ test_page_now_fits_one_screen_with_sign_off_in_view_and_pr_tabs() {
   assert_contains "$(page_js "return document.querySelector('#prTabs [aria-pressed=true]').dataset.prtab")" "merged" "the tab is remembered across a reload"
   page_js "document.querySelector('#ctrs [data-go=prs]').click(); return 1" >/dev/null
   assert_contains "$(page_js "return document.querySelector('#prTabs [aria-pressed=true]').dataset.prtab")" "mine" "the PR counter opens your PRs"
+  chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
+  sleep 0.5
+  assert_contains "$(page_js "return $LABELS_CLIPPED")" "0|0" "at 1280 no PR stage label or header counter is cut off"
   chrome-devtools-axi resize 1200 900 >/dev/null 2>&1
   sleep 0.5
-  out=$(page_js "return [getComputedStyle(document.querySelector('#paneMove > .pane__h')).display, document.querySelector('#panePrs').getBoundingClientRect().top > document.querySelector('#nowMain').getBoundingClientRect().bottom, getComputedStyle(document.querySelector('#ctrs')).display].join('|')")
-  assert_contains "$out" "none|true|none" "below 1280 the old stacked layout returns with the PR and crew panes below"
+  out=$(page_js "return [getComputedStyle(document.querySelector('#paneMove > .pane__h')).display, document.querySelector('#panePrs').getBoundingClientRect().top > document.querySelector('#nowMain').getBoundingClientRect().bottom, [...document.querySelectorAll('#ctrs .ctr')].filter((b) => b.offsetParent).map((b) => b.dataset.go).join()].join('|')")
+  assert_contains "$out" "none|true|answer,signoff" "below 1280 the old stacked layout returns with the PR and crew panes below, and the header keeps the two counters that are the captain's move"
   chrome-devtools-axi stop >/dev/null 2>&1
-  pass "the Now view fits one screen with the sign-off heading in view, and the PR tabs switch"
+  pass "the Now view fits one screen with every sign-off in view, and the PR tabs switch"
+}
+
+test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs() {
+  local home url out i
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home bridge-many)
+  for i in $(seq 1 30); do
+    case $((i % 6)) in
+      0) pr_node "$i" true - - ;;
+      1) pr_node "$i" false SUCCESS - ;;
+      2) pr_node "$i" false SUCCESS CHANGES_REQUESTED ;;
+      3) pr_node "$i" false SUCCESS APPROVED ;;
+      4) pr_node "$i" false SUCCESS APPROVED me "$i" ;;
+      5) pr_node "$i" false FAILURE - ;;
+    esac
+  done | jq -sc . > "$home/gh-mine.json"
+  for i in 1 2 3 4 5 6; do
+    ask "$home" add --kind question --title "Question $i about the release" --option "Yes" --option "No" >/dev/null || fail "add question $i"
+  done
+  for i in 1 2 3 4 5 6 7 8 9; do
+    ask "$home" add --kind signoff --subject plan --title "Plan $i for the platform move" --item "Plan $i" >/dev/null || fail "add sign-off $i"
+  done
+  age_ask "$home" Q7 90000
+  age_ask "$home" Q8 20000
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-bridge-many-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  out=$(page_js "return [document.documentElement.scrollHeight <= innerHeight, $SIGNOFFS_IN_VIEW, document.querySelector('#soJump').hidden].join('|')")
+  assert_contains "$out" "true|9/9|true" "at 1440x900 all nine sign-offs show beside six questions, with nothing to jump to"
+  chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
+  sleep 0.5
+  assert_contains "$(page_js "return $LABELS_CLIPPED")" "0|0" "with thirty PRs no stage label or header counter is cut off at 1280"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "every sign-off fits beside six questions, and thirty PRs keep their stage labels whole"
 }
 
 nudges() {  # <home>; the day-old sign-off nudges raised so far
@@ -2520,7 +2571,8 @@ fm_test_run \
   test_github_off_says_so_and_hides_the_pr_counters \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
-  test_page_now_fits_one_screen_with_sign_off_in_view_and_pr_tabs \
+  test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
+  test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \

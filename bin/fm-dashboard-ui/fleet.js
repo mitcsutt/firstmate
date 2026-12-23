@@ -320,6 +320,7 @@
     put(fbtn, D.ico('filter', 'ico--sm'), D.h('span', null, 'Filter'), n ? D.h('span', { class: 'n' }, n) : null);
     fbtn.classList.toggle('is-on', n > 0);
     fbtn.setAttribute('aria-expanded', String(F.filt));
+    fbtn.setAttribute('aria-label', n ? `Filter the fleet, ${n} on` : 'Filter the fleet');
     fbtn.hidden = !open;
     $('#flKey').hidden = !open || !(harbour() || decky());
     $('#flKey').setAttribute('aria-expanded', String(F.key));

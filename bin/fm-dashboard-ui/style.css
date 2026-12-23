@@ -1220,7 +1220,18 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 .ctr.warn { border-color: oklch(83% 0.15 80 / 0.45); background: var(--warn-soft); }
 .ctr.warn b { color: var(--warn); }
 .ctr.zero { opacity: 0.55; }
-@container app (max-width: 1279px) { .ctrs { display: none; } }
+.ctr__s { display: none; }
+@container app (max-width: 1599px) { .ctr__l { display: none; } .ctr__s { display: inline; } }
+/* Below 1280 px the header keeps the two counters that are the captain's own move. */
+@container app (max-width: 1279px) {
+  .ctrs { flex: none; }
+  .ctr:not([data-go="answer"]):not([data-go="signoff"]) { display: none; }
+  .top .clock, .top .fl-strip .fl-long { display: none; }
+  .top .fl-strip .fl-short { display: inline-flex; }
+}
+@container app (max-width: 1099px) { .brand__name { display: none; } }
+@container app (max-width: 999px) { .top .live__label, .ctr__x { display: none; } }
+@container app (max-width: 879px) { .ctrs { display: none; } }
 @container app (min-width: 1280px) { .top .fl-strip .fl-long { display: none; } }
 
 .pane { min-width: 0; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-3); overflow: hidden; grid-column: 1 / -1; }
@@ -1259,7 +1270,7 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 
 /* PRs */
 .stagebar { flex: none; display: flex; gap: 3px; padding: 8px 12px 9px; border-bottom: 1px solid var(--line); }
-.stg { flex: var(--n, 1) 1 0; min-width: 52px; border: 0; padding: 0; background: none; cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.stg { flex: var(--n, 1) 1 auto; min-width: max-content; border: 0; padding: 0; background: none; cursor: pointer; text-align: left; font: inherit; color: inherit; }
 .stg__bar { display: block; height: 6px; border-radius: 3px; background: var(--c); opacity: 0.85; }
 .stg.is-zero .stg__bar { opacity: 0.25; }
 .stg.is-on .stg__bar { box-shadow: 0 0 0 2px var(--c); opacity: 1; }
@@ -1385,7 +1396,7 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
   #view-now .q .actions .btn { height: 30px; font-size: 13px; }
   /* Sign-offs come straight after the questions, ahead of reviews asked of you, as in the mockup. */
   #view-now #soBody { display: flex; flex-direction: column; }
-  #view-now #soBody[hidden] { display: none; }
+  #view-now #soBody[hidden] { display: flex; }
   #view-now #grp-signoff { order: -1; }
   #view-now #soSec .fold__d { display: none; }
   .top .wrap { max-width: none; gap: 16px; }
@@ -1402,3 +1413,61 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 
 /* The page's live regions sit at its top, so a one-screen Now view never gains a pixel of scroll. */
 body > .sr-only { top: 0; left: 0; }
+
+/* Your move at 1280 px and up: a compact question stage, then every sign-off as a one-line row. */
+.note__add, .so__ago { display: none; }
+.so__more { width: 30px; padding: 0; justify-content: center; flex: none; }
+.so__menu { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.qchips { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 8px; font-size: 11.5px; color: var(--text-3); }
+.qchip { height: 20px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line-2); background: none; color: var(--text-2); font: inherit; font-size: 11.5px; font-family: var(--mono); cursor: pointer; }
+.qchip:hover { border-color: var(--accent-line); color: var(--accent-text); }
+.qchip--soft { border-style: dashed; }
+@container app (min-width: 1280px) {
+  #view-now .queue { margin-top: 0; }
+  #view-now .q { padding: 10px 12px; }
+  #view-now .answer { margin-top: 8px; padding-top: 8px; }
+  #view-now .answer__legend { display: none; }
+  #view-now .note__add { display: inline-flex; }
+  #view-now .answer:not(.note-open) .note { display: none; }
+  #view-now .q .actions { flex-wrap: nowrap; gap: 4px; min-width: 0; }
+  #view-now .q .actions .btn { height: 28px; padding: 0 9px; font-size: 12.5px; gap: 5px; }
+  #view-now .q .actions kbd, #view-now .send__what, #view-now .snzbtn > .ico:last-child { display: none; }
+  #view-now .q .actions .send { min-width: 0; }
+  #view-now .now__h > div:not(.grow):not(.progress) { min-width: 0; }
+  #view-now .now__title, #view-now .now__sub, #view-now .now__h .seg button { white-space: nowrap; }
+  #view-now .now__title, #view-now .now__sub { overflow: hidden; text-overflow: ellipsis; }
+  #view-now .now__h .progress { display: none; }
+  #view-now .so__more { color: var(--text-2); }
+  #view-now .ctx--clamped { max-height: 4.6em; }
+  #view-now #soSec { margin-top: 10px; }
+  #view-now #soSec > .fold__h { display: none; }
+  #view-now .qgroup__sub { display: none; }
+  #view-now .qgroup__h { margin-bottom: 6px; }
+  #view-now .so[data-open="false"] { padding: 4px 6px 4px 4px; box-shadow: none; }
+  #view-now .so[data-open="false"] + .so { margin-top: 4px; }
+  #view-now .so[data-open="false"] .so__head { flex-wrap: nowrap; gap: 6px; }
+  #view-now .so[data-open="false"] .kind { flex: none; height: 22px; padding: 0 5px; }
+  #view-now .so[data-open="false"] .kind__w,
+  #view-now .so[data-open="false"] .so__head > .grow,
+  #view-now .so[data-open="false"] .so__meta,
+  #view-now .so[data-open="false"] > .so__who,
+  #view-now .so[data-open="false"] > .so__sum { display: none; }
+  #view-now .so[data-open="false"] .so__t { flex: 1 1 auto; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+  #view-now .so[data-open="false"] .urgent { flex: none; }
+  #view-now .so__ago { display: inline; flex: none; font-size: 11.5px; font-weight: 650; }
+  #view-now .so[data-open="false"] .so__go { display: block; flex: none; max-width: 150px; height: 26px; line-height: 24px; padding: 0 9px; margin: 0; overflow: hidden; text-overflow: ellipsis; }
+  #view-now .so[data-open="false"] .so__more { height: 26px; width: 26px; }
+  /* When the rows still do not all fit, the question stage and the rows tighten a step at a time. */
+  #view-now #paneMove[data-fit] .pane__b { padding-top: 6px; }
+  #view-now #paneMove[data-fit] .now__h { margin-bottom: 4px; }
+  #view-now #paneMove[data-fit] .q__title { font-size: 14.5px; margin-bottom: 4px; }
+  #view-now #paneMove[data-fit] .opts { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  #view-now #paneMove[data-fit] .opt { padding: 4px 8px 4px 6px; }
+  #view-now #paneMove[data-fit] .so[data-open="false"] { padding-top: 2px; padding-bottom: 2px; }
+  #view-now #paneMove[data-fit] .so[data-open="false"] + .so { margin-top: 3px; }
+  #view-now #paneMove[data-fit] #soSec { margin-top: 6px; }
+  #view-now #paneMove[data-fit="2"] .q__head, #view-now #paneMove[data-fit="2"] .opt__who, #view-now #paneMove[data-fit="2"] .q__check { display: none; }
+  #view-now #paneMove[data-fit="2"] .ctx--clamped { max-height: 2.4em; }
+  #view-now #paneMove[data-fit="2"] .so[data-open="false"] { padding-top: 0; padding-bottom: 0; border-width: 0 0 1px; border-radius: 0; background: none; }
+  #view-now #paneMove[data-fit="2"] .so[data-open="false"] + .so { margin-top: 2px; }
+}

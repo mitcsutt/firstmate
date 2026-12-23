@@ -875,13 +875,16 @@ function answerEl(a, d) {
   ta.value = d.note || '';
   ta.oninput = () => { d.note = ta.value; syncSend(a.id); };
   sec.append(h('div', { class: 'note' }, ta));
+  if ((d.note || '').trim()) sec.classList.add('note-open');
+  const addNote = h('button', { type: 'button', class: 'btn btn--quiet note__add', 'aria-label': 'Add a note for Firstmate' }, '+ note');
+  addNote.onclick = () => { sec.classList.add('note-open'); ta.focus(); };
   const send = h('button', { type: 'button', class: 'btn btn--primary send' }, ico('send', 'ico--sm'), h('span', { class: 'send__lbl' }), h('kbd', null, '⌘↵'));
   send.onclick = () => submit(a.id, 'answer');
   const snz = h('button', { type: 'button', class: 'btn btn--quiet snzbtn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, ico('snooze', 'ico--sm'), 'Snooze', ico('down', 'ico--sm'));
   snz.onclick = () => openSnooze(a.id, snz);
   const drop = h('button', { type: 'button', class: 'btn btn--quiet' }, 'Not doing this');
   drop.onclick = () => submit(a.id, 'drop');
-  sec.append(h('div', { class: 'actions' }, send, snz, h('span', { class: 'grow' }), drop));
+  sec.append(h('div', { class: 'actions' }, send, addNote, snz, h('span', { class: 'grow' }), drop));
   later(() => syncSend(a.id), 0);
   return sec;
 }
@@ -934,6 +937,14 @@ function renderQueue() {
   const before = new Map($$('.qrow', q).map((r) => [r.dataset.id, r.getBoundingClientRect()]));
   const max = S.queueOpen ? hard.length : 3;
   const parts = [];
+  if (bridgeOn()) {
+    const chip = (a) => h('button', { type: 'button', class: 'qchip' + (a.soft ? ' qchip--soft' : ''), 'data-id': a.id, 'data-key': a.id, title: a.title, onclick: () => goTo(a.id) }, a.id);
+    if (hard.length) parts.push(h('div', { class: 'qchips' }, h('span', null, `then ${hard.length} more:`), hard.map(chip)));
+    if (soft.length) parts.push(h('div', { class: 'qchips' }, h('span', null, 'for later:'), soft.map(chip)));
+    keepFocus(q, () => q.replaceChildren(...parts), () => $('.q__title', $('#stage')));
+    updateSoJump();
+    return;
+  }
   if (hard.length) {
     parts.push(h('div', { class: 'queue__h' }, h('b', null, 'Up next'), h('span', { class: 'queue__n' }, hard.length), h('span', { class: 'grow' }), h('span', { class: 'queue__k' }, h('kbd', null, ']'), ' next')));
     parts.push(h('ul', { class: 'queue__list' }, hard.slice(0, max).map(qrow)));
@@ -945,6 +956,7 @@ function renderQueue() {
   }
   keepFocus(q, () => q.replaceChildren(...parts), () => $('.q__title', $('#stage')));
   flip($$('.qrow', q), before);
+  updateSoJump();
 }
 function qrow(a) {
   const d = S.drafts[a.id];
@@ -2393,7 +2405,7 @@ document.addEventListener('keydown', (e) => {
   const a = S.asks.find((x) => x.id === q.dataset.id);
   if (!a) return;
   if (/^[1-9]$/.test(e.key) && a.options[Number(e.key) - 1]) { e.preventDefault(); const lbl = a.options[Number(e.key) - 1].label; pick(a.id, lbl, { fromKey: true }); $(`.opt[data-label="${CSS.escape(lbl)}"]`, q)?.focus({ preventScroll: true }); return; }
-  if (e.key === 'n') { e.preventDefault(); $('textarea', q)?.focus(); return; }
+  if (e.key === 'n') { e.preventDefault(); $('.answer', q)?.classList.add('note-open'); $('textarea', q)?.focus(); return; }
   if (e.key === 's') { e.preventDefault(); openSnooze(a.id, $('.snzbtn', q), { fromKey: true }); }
 });
 
@@ -2477,6 +2489,8 @@ const spinner = () => h('span', { class: 'spin', 'aria-hidden': 'true' });
 // Whether this press is the one in flight on its card: {verb, item} must match.
 const soSendingAs = (r, verb, item = null) => { const s = SO.sending.get(r.id); return !!s && s.verb === verb && (s.item || null) === (item || null); };
 const foldOf = (k, def = true) => { const v = store.get('fold', {})[k]; return v === undefined ? def : v; };
+// The one-screen Now view at 1280 px and up, where sign-offs start as one-line rows.
+const bridgeOn = () => document.documentElement.dataset.bridge === 'true';
 function setFold(k, open) { const f = store.get('fold', {}); f[k] = open; store.set('fold', f); }
 // Your queue has two groups, one per queued kind; each shows its waiting items, then any just answered here.
 const QGROUPS = {
@@ -2751,7 +2765,7 @@ function soActions(r) {
 }
 function soCard(r) {
   const st = subj(r);
-  const open = foldOf('card:' + r.id);
+  const open = foldOf('card:' + r.id, !bridgeOn());
   const n = (r.items || []).length, left = unanswered(r).length;
   const rv = isReview(r);
   const created = Date.parse((rv && r.requested_at) || r.created_at);
@@ -2765,14 +2779,17 @@ function soCard(r) {
   const goLabel = go && (isStack(r) && n > 1 ? subst(go.label_all, n) || go.label : go.label);
   el.append(h('div', { class: 'so__head' },
     h('button', { type: 'button', class: 'so__fold', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Unfold ') + r.title, onclick: () => { setFold('card:' + r.id, !open); renderSignoff(); } }, ico('chev', 'ico--sm')),
-    h('span', { class: 'kind ' + st.cls }, ico(st.icon, 'ico--sm'), r.subject === 'pr' && n > 1 ? `Draft PRs · ${n} in order` : st.tag),
+    h('span', { class: 'kind ' + st.cls, title: st.tag }, ico(st.icon, 'ico--sm'), h('span', { class: 'kind__w' }, r.subject === 'pr' && n > 1 ? `Draft PRs · ${n} in order` : st.tag)),
     h('h3', { class: 'so__t' }, voice(r.title)),
     r.urgent ? h('span', { class: 'urgent', title: r.urgent }, 'Urgent') : null,
     h('span', { class: 'grow', style: 'flex:1' }),
     h('span', { class: 'so__meta' }, !open && n > 1 && left < n ? `${n - left} of ${n} ${rv ? 'done' : 'signed off'} · ` : '', !open && look ? h('span', { class: 'stale-tag' }, 'needs a look · ') : '',
       days >= 3 ? h('span', { class: 'stale-tag' }, when) : rv ? when : h('span', { class: 'age ' + ageCls(NOW() - created) }, when), ' · ', h('span', { class: 'qid' }, r.id)),
+    open ? null : h('span', { class: 'so__ago age ' + ageCls(NOW() - created), title: when }, short(NOW() - created)),
     go ? h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', disabled: SO.sending.has(r.id) || null, title: go.detail || null, onclick: () => soAct(r, 'go', { note: '' }) },
-      ...(soSendingAs(r, 'go') ? [spinner(), SENDING] : [goLabel])) : null));
+      ...(soSendingAs(r, 'go') ? [spinner(), SENDING] : [goLabel])) : null,
+    open ? null : soMore(r)));
+  if (!open && SO.menus.has('card:' + r.id)) el.append(soMenu(r));
   if (rv || r.urgent) {
     el.append(h('p', { class: 'so__who' }, rv ? `Asked by ${r.requested_by || 'someone'}` : null, rv && r.urgent ? ' · ' : null, r.urgent ? h('b', null, r.urgent) : null));
   }
@@ -2789,6 +2806,24 @@ function soCard(r) {
   body.append(h('div', { class: 'so__foot' }, h('span', null, from)));
   el.append(body);
   return el;
+}
+// A folded sign-off keeps its other choices one press away, behind ⋯.
+function soMore(r) {
+  const k = 'card:' + r.id, on = SO.menus.has(k);
+  return h('button', { type: 'button', class: 'btn btn--sm btn--quiet so__more', disabled: SO.sending.has(r.id) || null, 'aria-label': 'More choices for ' + r.title, 'aria-expanded': String(on), title: 'More choices',
+    onclick: () => { on ? SO.menus.delete(k) : SO.menus.add(k); renderSignoff(); } }, ico('dots', 'ico--sm'));
+}
+function soMenu(r) {
+  const k = 'card:' + r.id;
+  const unfold = (then) => () => { SO.menus.delete(k); setFold(k, true); then(); renderSignoff(); };
+  const opts = [
+    optOf(r, 'hold') ? [optOf(r, 'hold'), () => { SO.menus.delete(k); soAct(r, 'hold', { note: '' }); }] : null,
+    optOf(r, 'changes') ? [optOf(r, 'changes'), unfold(() => { SO.compose = { id: r.id, item: null }; SO.confirm = null; SO.focus = 'compose'; })] : null,
+    optOf(r, 'drop') ? [optOf(r, 'drop'), unfold(() => { SO.confirm = { id: r.id, item: null }; SO.compose = null; })] : null,
+    [{ label: 'Add a note', detail: 'goes with whichever button you press' }, unfold(() => { SO.notes.add(r.id); SO.focus = 'note'; })],
+    [{ label: 'Open the full card', detail: 'every item and choice' }, unfold(() => {})],
+  ].filter(Boolean);
+  return h('div', { class: 'so__menu' }, opts.map(([o, fn]) => h('button', { type: 'button', class: 'abtn abtn--sm', disabled: SO.sending.has(r.id) || null, onclick: fn }, o.label, h('small', null, o.detail || ''))));
 }
 // The words for each group of Your queue; which records belong to a group is order.cjs's call.
 const GROUP_TEXT = {
@@ -2866,8 +2901,8 @@ function initFolds() {
 /* ================= Bridge: header counters, Your move, the PRs pane and the Crew pane ================= */
 const BR = { prTab: store.get('pr-tab', 'mine'), stage: null, crew: store.get('crew-show', 'all'), open: new Set() };
 const PR_STAGES = [
-  { id: 'draft', label: 'Draft' }, { id: 'review', label: 'In review' }, { id: 'changes', label: 'Changes asked' },
-  { id: 'approved', label: 'Approved' }, { id: 'queue', label: 'Merge queue' }, { id: 'merged', label: 'Merged today' },
+  { id: 'draft', label: 'Draft', short: 'draft' }, { id: 'review', label: 'In review', short: 'review' }, { id: 'changes', label: 'Changes asked', short: 'changes' },
+  { id: 'approved', label: 'Approved', short: 'approved' }, { id: 'queue', label: 'Merge queue', short: 'queue' }, { id: 'merged', label: 'Merged today', short: 'merged' },
 ];
 const STEPS = {
   ship: { names: ['Started', 'Building', 'Checking', 'PR open', 'In review', 'Landed'], at: { started: 0, building: 1, checking: 2, pr: 3, review: 4, landed: 5 } },
@@ -2899,17 +2934,20 @@ function renderCounters() {
   const box = $('#ctrs');
   if (!S.snap) return;
   const c = bridgeCounts();
-  const ctr = (key, n, label, cls, title, go) => h('button', { type: 'button', class: 'ctr' + (n ? (cls ? ' ' + cls : '') : ' zero'), 'data-go': key, title, onclick: go }, h('b', null, String(n)), ' ' + label);
+  // Each counter carries a long and a short label; the short one shows where the header is narrow.
+  const ctr = (key, n, [long, brief], cls, title, go) => h('button', { type: 'button', class: 'ctr' + (n ? (cls ? ' ' + cls : '') : ' zero'), 'data-go': key, title, onclick: go },
+    n === null ? null : h('b', null, String(n)), h('span', { class: 'ctr__l' }, n === null ? null : ' ', long), h('span', { class: 'ctr__s' }, n === null ? null : ' ', brief));
   const kids = [
-    ctr('answer', c.needs_you, 'to answer', 'bad', 'Questions work is blocked on', () => goNow('#nowMain')),
-    ctr('signoff', c.signoff, c.signoff_old ? `to sign off · ${c.signoff_old} over a day` : 'to sign off', c.signoff_old ? 'bad' : 'warn', 'Finished work waiting on your go-ahead', () => goNow('#grp-signoff')),
+    ctr('answer', c.needs_you, ['to answer', 'to answer'], 'bad', 'Questions work is blocked on', () => goNow('#nowMain')),
+    ctr('signoff', c.signoff, c.signoff_old ? [`to sign off · ${c.signoff_old} over a day`, ['to sign off', h('span', { class: 'ctr__x' }, ` · ${c.signoff_old} >1d`)]] : ['to sign off', 'to sign off'], c.signoff_old ? 'bad' : 'warn', 'Finished work waiting on your go-ahead', () => goNow('#grp-signoff')),
   ];
   if (c.prs_open !== null) {
-    kids.push(ctr('prs', c.prs_need, `of ${c.prs_open} PRs need you`, c.prs_need_bad ? 'bad' : 'warn', 'Your open PRs that nobody is moving', () => goPrs('mine')),
-      ctr('asked', c.prs_asked, `review${c.prs_asked === 1 ? '' : 's'} asked of you`, '', 'PRs where someone asked for your review', () => goPrs('asked')));
+    kids.push(c.prs_open ? ctr('prs', c.prs_need, [`of ${c.prs_open} PRs need you`, 'PRs need you'], c.prs_need_bad ? 'bad' : 'warn', 'Your open PRs that nobody is moving', () => goPrs('mine'))
+      : ctr('prs', null, ['no open PRs', 'no open PRs'], '', 'You have no open PRs', () => goPrs('mine')),
+    ctr('asked', c.prs_asked, [`review${c.prs_asked === 1 ? '' : 's'} asked of you`, 'asked of you'], '', 'PRs where someone asked for your review', () => goPrs('asked')));
   }
-  kids.push(ctr('running', c.running, 'running', '', 'Workers running across every home', () => goCrew('running')));
-  if (c.stuck) kids.push(ctr('stuck', c.stuck, 'stuck or silent', 'warn', 'Workers with no recent sign of progress; Firstmate is checking them', () => goCrew('look')));
+  kids.push(ctr('running', c.running, ['running', 'running'], '', 'Workers running across every home', () => goCrew('running')));
+  if (c.stuck) kids.push(ctr('stuck', c.stuck, ['stuck or silent', 'stuck'], 'warn', 'Workers with no recent sign of progress; Firstmate is checking them', () => goCrew('look')));
   box.replaceChildren(...kids);
 }
 
@@ -2979,7 +3017,7 @@ function renderPrs() {
       const k = n(s.id);
       const b = h('button', { type: 'button', class: 'stg stg--' + s.id + (BR.stage === s.id ? ' is-on' : '') + (k ? '' : ' is-zero'), 'data-stage': s.id, 'aria-pressed': String(BR.stage === s.id), title: `${s.label}: ${k}`,
         onclick: () => { if (s.id === 'merged') { BR.prTab = 'merged'; BR.stage = null; } else BR.stage = BR.stage === s.id ? null : s.id; renderPrs(); } },
-      h('span', { class: 'stg__bar' }), h('em', null, h('b', null, String(k)), ' ' + s.label.toLowerCase()));
+      h('span', { class: 'stg__bar' }), h('em', null, h('b', null, String(k)), ' ' + s.short));
       b.style.setProperty('--n', String(Math.max(k, 0.6)));
       return b;
     }));
@@ -3096,14 +3134,27 @@ function renderCrew() {
   const body = $('#crewBody');
   keepFocus(body, () => body.replaceChildren(...kids));
 }
-// While the move pane scrolls inside itself and its sign-off heading is below what shows, a bar at the
-// pane's foot says what waits there, so a sign-off is never out of sight.
-function updateSoJump() {
+// At 1280 px and up every sign-off row belongs on the first screen: when the rows do not all fit, the
+// question stage and the rows tighten a step at a time.
+function fitMove() {
+  const pane = $('#paneMove'), body = $('#moveBody');
+  pane.removeAttribute('data-fit');
+  if (!bridgeOn() || getComputedStyle(body).overflowY === 'visible') return;
+  const rows = $$('#grp-signoff article.so');
+  if (!rows.length) return;
+  const fits = () => rows[rows.length - 1].getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop <= body.clientHeight;
+  for (const step of ['1', '2']) { if (fits()) return; pane.dataset.fit = step; }
+}
+// While the move pane scrolls inside itself and a sign-off is below what shows, a bar at the pane's foot
+// says what waits there, so a sign-off is never out of sight.
+function updateSoJump({ refit = true } = {}) {
+  if (refit) fitMove();
   const jump = $('#soJump');
   const body = $('#moveBody');
   const head = $('#grp-signoff');
+  const last = $$('#grp-signoff article.so').pop() || head;
   const c = S.snap ? bridgeCounts() : null;
-  const below = head && body && getComputedStyle(body).overflowY !== 'visible' && head.getBoundingClientRect().top > body.getBoundingClientRect().bottom - 24;
+  const below = last && body && getComputedStyle(body).overflowY !== 'visible' && last.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom + 1;
   jump.hidden = !(c && c.signoff && below);
   if (jump.hidden) return;
   const oldest = Date.parse(c.signoff_oldest);
@@ -3126,8 +3177,14 @@ async function init() {
     h, ico, store, foldOf, setFold, reduced, setView, time,
     showBacklog: (title) => { setView('backlog'); $('#blSearch').value = title; S.blQuery = title; renderBacklog(); },
   });
-  new ResizeObserver(() => { de.dataset.narrow = String($('#app').clientWidth <= 980); renderDock(); updateSoJump(); }).observe($('#app'));
-  $('#moveBody').addEventListener('scroll', () => updateSoJump(), { passive: true });
+  de.dataset.bridge = String($('#app').clientWidth >= 1280);
+  new ResizeObserver(() => {
+    const w = $('#app').clientWidth, bridge = String(w >= 1280);
+    de.dataset.narrow = String(w <= 980);
+    if (de.dataset.bridge !== bridge) { de.dataset.bridge = bridge; if (S.snap) { renderSignoff(); renderQueue(); } }
+    renderDock(); updateSoJump();
+  }).observe($('#app'));
+  $('#moveBody').addEventListener('scroll', () => updateSoJump({ refit: false }), { passive: true });
   if (p.get('v')) setView(p.get('v'), { silent: true });
   try {
     const res = await fetch('/api/state');
