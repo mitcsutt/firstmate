@@ -212,11 +212,25 @@
 # leased home releases its durable treehouse lease so the pool slot is freed,
 # never left leased forever. If the treehouse return fails, teardown leaves the
 # leased home and state in place instead of hiding a still-held lease.
-# Usage: fm-teardown.sh <task-id> [--force] [--legacy-record]
+# Usage: fm-teardown.sh <task-id> [--force [--expect-unlanded <sha,...>]] [--legacy-record]
+#        fm-teardown.sh <task-id> --list-unlanded
 #   --force skips ordinary-task dirty and landed-work checks, skips scout report
 #   checks and closes the scout as discarded with no report recorded, and
 #   discards secondmate child work for kind=secondmate. Only use it when the
 #   captain has explicitly said to discard the work.
+#   --list-unlanded prints the task copy's unlanded commits from live git, one
+#   `<12-char sha> <subject>` per line (plus an `uncommitted changes: N paths`
+#   line when the copy is dirty), changes nothing, and exits 0. Unlanded means
+#   reachable from HEAD but from no remote-tracking branch other than the
+#   no-mistakes mirror, and, for a local-only task, from no local base or
+#   default branch either. It reads the refs as they are now and fetches
+#   nothing. Build a discard ask from this output, never from a backlog note.
+#   --expect-unlanded <sha,...> (only with --force; empty means expect none)
+#   pins the commits a forced discard was approved for: teardown refuses
+#   before changing anything unless the live unlanded set equals the pinned
+#   set, abbreviated shas allowed, and names each commit that differs.
+#   Uncommitted changes cannot be pinned, so a dirty copy also refuses.
+#   Plain --force without the pin behaves exactly as before.
 #   --legacy-record accepts a task record that predates the spawn_gen field:
 #   teardown then proceeds only when the recorded endpoint is confirmed dead or
 #   agent-less (bin/fm-backend.sh's recovery-grade classifier), and without
@@ -546,11 +560,21 @@ ID=$1
 TEARDOWN_LOST_SLOT_EXIT=4
 FORCE=
 LEGACY_RECORD_GIVEN=0
+LIST_UNLANDED=0
+EXPECT_UNLANDED=
+EXPECT_UNLANDED_GIVEN=0
 shift
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --force) FORCE=--force ;;
     --legacy-record) LEGACY_RECORD_GIVEN=1 ;;
+    --list-unlanded) LIST_UNLANDED=1 ;;
+    --expect-unlanded)
+      [ "$#" -ge 2 ] || { echo "error: invalid teardown request" >&2; exit 2; }
+      EXPECT_UNLANDED_GIVEN=1
+      EXPECT_UNLANDED=$2
+      shift
+      ;;
     *)
       echo "error: invalid teardown request" >&2
       exit 2
@@ -558,6 +582,90 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
+if [ "$LIST_UNLANDED" = 1 ] && { [ -n "$FORCE" ] || [ "$EXPECT_UNLANDED_GIVEN" = 1 ] || [ "$LEGACY_RECORD_GIVEN" = 1 ]; }; then
+  echo "error: --list-unlanded only reads and takes no other option" >&2
+  exit 2
+fi
+if [ "$EXPECT_UNLANDED_GIVEN" = 1 ] && [ "$FORCE" != --force ]; then
+  echo "error: --expect-unlanded pins a forced discard and requires --force" >&2
+  exit 2
+fi
+
+# The live unlanded set of a task copy, from git as it is now (contract:
+# header, --list-unlanded). Prints one `<full sha> <subject>` per commit.
+# Returns 1 when the copy cannot be read, so a caller never mistakes an
+# unreadable copy for an empty set.
+live_unlanded_commits() {  # <worktree> <project> <mode> <base-branch>
+  local wt=$1 proj=$2 mode=$3 base=$4 ref branch local_ref='' out
+  if [ "$mode" = local-only ]; then
+    if [ -n "$base" ]; then
+      local_ref="refs/heads/$base"
+    else
+      ref=$(git -C "$proj" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
+      if [ -n "$ref" ]; then
+        local_ref="refs/heads/${ref#origin/}"
+      else
+        for branch in main master; do
+          if git -C "$proj" show-ref --verify --quiet "refs/heads/$branch"; then
+            local_ref="refs/heads/$branch"
+            break
+          fi
+        done
+      fi
+    fi
+    git -C "$proj" show-ref --verify --quiet "$local_ref" 2>/dev/null || return 1
+  fi
+  if [ -n "$local_ref" ]; then
+    out=$(git -C "$wt" log --format='%H %s' HEAD --not --exclude='no-mistakes/*' --remotes "$local_ref" -- 2>/dev/null) || return 1
+  else
+    out=$(git -C "$wt" log --format='%H %s' HEAD --not --exclude='no-mistakes/*' --remotes -- 2>/dev/null) || return 1
+  fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+
+# Number of paths with uncommitted changes, counting every untracked file.
+live_dirty_path_count() {  # <worktree>
+  local raw
+  raw=$(git -C "$1" status --porcelain --untracked-files=all 2>/dev/null) || return 1
+  printf '%s\n' "$raw" | grep -vE '^\?\? (\.claude/|\.fm-(grok|kimi)-turnend$)' | grep -c . || true
+}
+
+if [ "$LIST_UNLANDED" = 1 ]; then
+  LIST_META="$STATE/$ID.meta"
+  if [ ! -f "$LIST_META" ] || [ -L "$LIST_META" ]; then
+    echo "error: no task record for $ID" >&2
+    exit 1
+  fi
+  LIST_KIND=$(fm_meta_get "$LIST_META" kind)
+  if [ "$LIST_KIND" = secondmate ]; then
+    echo "error: --list-unlanded does not apply to a secondmate home" >&2
+    exit 2
+  fi
+  LIST_WT=$(fm_meta_get "$LIST_META" worktree)
+  LIST_PROJ=$(fm_meta_get "$LIST_META" project)
+  LIST_MODE=$(grep '^mode=' "$LIST_META" | cut -d= -f2- || true)
+  [ -n "$LIST_MODE" ] || LIST_MODE=no-mistakes
+  LIST_BASE=$(grep '^base_branch=' "$LIST_META" | cut -d= -f2- || true)
+  if [ -z "$LIST_WT" ] || ! git -C "$LIST_WT" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "error: cannot inspect the task copy at ${LIST_WT:-<missing>}" >&2
+    exit 1
+  fi
+  LIST_OUT=$(live_unlanded_commits "$LIST_WT" "$LIST_PROJ" "$LIST_MODE" "$LIST_BASE") || {
+    echo "error: cannot read the unlanded commits of $LIST_WT" >&2
+    exit 1
+  }
+  LIST_DIRTY=$(live_dirty_path_count "$LIST_WT") || {
+    echo "error: cannot read the uncommitted changes of $LIST_WT" >&2
+    exit 1
+  }
+  if [ -n "$LIST_OUT" ]; then
+    printf '%s\n' "$LIST_OUT" | while IFS= read -r line; do
+      printf '%s %s\n' "$(printf '%s' "${line%% *}" | cut -c1-12)" "${line#* }"
+    done
+  fi
+  [ "$LIST_DIRTY" -eq 0 ] || echo "uncommitted changes: $LIST_DIRTY paths"
+  exit 0
+fi
 fm_backlog_directory_present "$STATE" "state directory" || {
   echo "error: teardown refused: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -3871,6 +3979,69 @@ if [ "$BACKEND" = orca ] && [ "$KIND" != scout ] && [ "$KIND" != secondmate ] &&
   fi
   require_orca_worktree_path_match "$ORCA_WORKTREE_ID" "$WT" || exit 1
   ORCA_PATH_MATCH_VERIFIED=1
+fi
+
+# --expect-unlanded: a forced discard approved for named commits proceeds only
+# while the live unlanded set is exactly those commits (header, Usage).
+validate_expected_unlanded() {
+  local live dirty live_sha live_subject pin matched found missing='' extra='' wants=()
+  if [ "$KIND" = secondmate ]; then
+    echo "error: --expect-unlanded does not apply to a secondmate home" >&2
+    return 2
+  fi
+  if [ ! -d "$WT" ] || ! git -C "$WT" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "REFUSED: --expect-unlanded cannot verify task $ID: ${WT:-<missing>} is not an inspectable git copy; nothing was changed." >&2
+    return 1
+  fi
+  live=$(live_unlanded_commits "$WT" "$PROJ" "$MODE" "$BASE_BRANCH") || {
+    echo "REFUSED: --expect-unlanded cannot read the live unlanded commits of $WT; nothing was changed." >&2
+    return 1
+  }
+  dirty=$(live_dirty_path_count "$WT") || {
+    echo "REFUSED: --expect-unlanded cannot read the uncommitted changes of $WT; nothing was changed." >&2
+    return 1
+  }
+  IFS=, read -r -a wants <<< "$EXPECT_UNLANDED"
+  for pin in "${wants[@]+"${wants[@]}"}"; do
+    case "$pin" in
+      ''|*[!0-9a-fA-F]*)
+        echo "error: --expect-unlanded takes comma-separated commit shas, got '$pin'" >&2
+        return 2
+        ;;
+    esac
+    [ "${#pin}" -ge 7 ] || { echo "error: --expect-unlanded sha '$pin' is shorter than 7 characters" >&2; return 2; }
+  done
+  while IFS=' ' read -r live_sha live_subject; do
+    [ -n "$live_sha" ] || continue
+    matched=0
+    for pin in "${wants[@]+"${wants[@]}"}"; do
+      case "$live_sha" in "$pin"*) matched=1 ;; esac
+    done
+    [ "$matched" = 1 ] || extra="$extra  ${live_sha:0:12} $live_subject"$'\n'
+  done <<< "$live"
+  for pin in "${wants[@]+"${wants[@]}"}"; do
+    found=0
+    while IFS=' ' read -r live_sha live_subject; do
+      [ -n "$live_sha" ] || continue
+      case "$live_sha" in "$pin"*) found=1 ;; esac
+    done <<< "$live"
+    [ "$found" = 1 ] || missing="$missing  $pin"$'\n'
+  done
+  if [ -n "$extra" ] || [ -n "$missing" ] || [ "$dirty" -ne 0 ]; then
+    echo "REFUSED: the live unlanded work of $WT differs from --expect-unlanded; nothing was changed." >&2
+    [ -z "$extra" ] || printf 'unlanded now but not in your list:\n%s' "$extra" >&2
+    [ -z "$missing" ] || printf 'in your list but not unlanded now:\n%s' "$missing" >&2
+    [ "$dirty" -eq 0 ] || echo "uncommitted changes: $dirty paths (a pin cannot cover them; commit or inspect them first)" >&2
+    echo "Re-run fm-teardown.sh $ID --list-unlanded and get the captain's approval for what it prints." >&2
+    return 1
+  fi
+}
+if [ "$EXPECT_UNLANDED_GIVEN" = 1 ]; then
+  if validate_expected_unlanded; then
+    :
+  else
+    exit $?
+  fi
 fi
 
 if teardown_owns_worktree && [ -d "$WT" ] && [ "$FORCE" != "--force" ]; then

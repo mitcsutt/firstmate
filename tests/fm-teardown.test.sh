@@ -892,6 +892,108 @@ test_local_only_truly_unpushed_refuses() {
   pass "local-only worktree with truly unpushed work is refused (safety preserved)"
 }
 
+# Three unpushed commits on a local-only copy; echoes their full shas oldest first.
+three_unlanded_commits() {
+  local case_dir=$1
+  wt_commit "$case_dir" "first unlanded"
+  wt_commit "$case_dir" "second unlanded"
+  wt_commit "$case_dir" "third unlanded"
+  git -C "$case_dir/wt" log --format=%H -3 --reverse
+}
+
+test_list_unlanded_prints_live_commits_and_changes_nothing() {
+  local case_dir rc shas
+  case_dir=$(make_case list-unlanded)
+  write_meta "$case_dir" local-only ship
+  shas=$(three_unlanded_commits "$case_dir")
+
+  set +e
+  run_teardown "$case_dir" --list-unlanded > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "list-unlanded: should exit 0"
+  [ "$(grep -c . "$case_dir/stdout")" = 3 ] || fail "list-unlanded: expected 3 lines, got: $(cat "$case_dir/stdout")"
+  for sha in $shas; do
+    grep -q "^${sha:0:12} " "$case_dir/stdout" || fail "list-unlanded: missing ${sha:0:12}"
+  done
+  grep -q "third unlanded" "$case_dir/stdout" || fail "list-unlanded: subject not printed"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "list-unlanded: task record was removed"
+  [ -d "$case_dir/wt" ] || fail "list-unlanded: worktree was removed"
+  pass "--list-unlanded prints the live unlanded commits and changes nothing"
+}
+
+test_force_expect_unlanded_refuses_when_live_set_differs() {
+  local case_dir rc shas first second third
+  case_dir=$(make_case expect-unlanded-differs)
+  write_meta "$case_dir" local-only ship
+  shas=$(three_unlanded_commits "$case_dir")
+  first=$(printf '%s\n' "$shas" | sed -n 1p)
+  second=$(printf '%s\n' "$shas" | sed -n 2p)
+  third=$(printf '%s\n' "$shas" | sed -n 3p)
+
+  set +e
+  run_teardown "$case_dir" --force --expect-unlanded "$first,$second" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "expect-unlanded: a pin missing a live commit should refuse"
+  grep -q "not in your list" "$case_dir/stderr" || fail "expect-unlanded: refusal did not say what was missing from the pin"
+  grep -q "${third:0:12}" "$case_dir/stderr" || fail "expect-unlanded: refusal did not name the unpinned commit"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "expect-unlanded: task record removed despite refusal"
+  [ -d "$case_dir/wt" ] || fail "expect-unlanded: worktree removed despite refusal"
+
+  set +e
+  run_teardown "$case_dir" --force --expect-unlanded "$first,$second,$third,0123456789abcdef" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "expect-unlanded: a pin naming a commit that is not unlanded should refuse"
+  grep -q "not unlanded now" "$case_dir/stderr" || fail "expect-unlanded: refusal did not name the stale pin"
+  grep -q "0123456789abcdef" "$case_dir/stderr" || fail "expect-unlanded: refusal did not name the stale commit"
+  [ -d "$case_dir/wt" ] || fail "expect-unlanded: worktree removed on stale pin"
+  pass "--force --expect-unlanded refuses and names each commit that differs"
+}
+
+test_force_expect_unlanded_matching_set_proceeds() {
+  local case_dir rc shas short
+  case_dir=$(make_case expect-unlanded-match)
+  write_meta "$case_dir" local-only ship
+  shas=$(three_unlanded_commits "$case_dir")
+  short=$(printf '%s\n' "$shas" | cut -c1-9 | paste -sd, -)
+
+  set +e
+  run_teardown "$case_dir" --force --expect-unlanded "$short" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "expect-unlanded: an exact pin with abbreviated shas should proceed"
+  [ ! -f "$case_dir/state/task-x1.meta" ] || fail "expect-unlanded: matching pin did not tear down"
+  pass "--force --expect-unlanded with the exact live set proceeds"
+}
+
+test_force_expect_unlanded_refuses_dirty_copy_and_needs_force() {
+  local case_dir rc shas
+  case_dir=$(make_case expect-unlanded-dirty)
+  write_meta "$case_dir" local-only ship
+  shas=$(three_unlanded_commits "$case_dir")
+  printf 'scratch\n' > "$case_dir/wt/uncommitted.txt"
+
+  set +e
+  run_teardown "$case_dir" --force --expect-unlanded "$(printf '%s\n' "$shas" | paste -sd, -)" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "expect-unlanded: uncommitted changes cannot be pinned and should refuse"
+  grep -q "uncommitted changes" "$case_dir/stderr" || fail "expect-unlanded: dirty refusal not explained"
+  [ -f "$case_dir/wt/uncommitted.txt" ] || fail "expect-unlanded: uncommitted file lost despite refusal"
+
+  set +e
+  run_teardown "$case_dir" --expect-unlanded "$(printf '%s\n' "$shas" | paste -sd, -)" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 2 "$rc" "expect-unlanded: the pin without --force is an invalid request"
+  pass "--expect-unlanded refuses a dirty copy and requires --force"
+}
+
 test_local_only_merged_to_local_main_allows() {
   local case_dir rc
   case_dir=$(make_case merged-main)
@@ -6780,6 +6882,10 @@ test_teardown_closes_a_gerrit_task_with_its_change_url_as_a_note
 test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
+test_list_unlanded_prints_live_commits_and_changes_nothing
+test_force_expect_unlanded_refuses_when_live_set_differs
+test_force_expect_unlanded_matching_set_proceeds
+test_force_expect_unlanded_refuses_dirty_copy_and_needs_force
 test_local_only_merged_to_local_main_allows
 test_local_only_landed_check_uses_recorded_base_branch
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
