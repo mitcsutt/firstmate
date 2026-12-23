@@ -12,6 +12,7 @@ command -v jq >/dev/null 2>&1 || { echo "skip: jq not found"; exit 0; }
 
 ASK="$ROOT/bin/fm-ask.sh"
 TMP_ROOT=$(fm_test_tmproot fm-ask)
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP_ROOT/hold-always.sh"
 
 make_home() {  # <name>
   local home="$TMP_ROOT/$1"
@@ -22,7 +23,7 @@ make_home() {  # <name>
 ask() {  # <home> <args...>
   local home=$1
   shift
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
+  FM_ASK_CAPTAIN_HOLD_BIN="${FM_ASK_CAPTAIN_HOLD_BIN:-$TMP_ROOT/hold-always.sh}" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
 }
 
 field() {  # <home> <id> <jq>
@@ -218,6 +219,42 @@ test_a_ready_branch_is_a_question_with_landing_first() {
   out=$(ask "$home" add --ready-branch fm/x 2>&1)
   expect_code 1 "$?" "a ready branch needs a title"
   pass "a ready branch is a question with landing first"
+}
+
+test_a_linked_task_must_be_held_for_the_captain() {
+  local home out stub
+  home=$(make_home held-task)
+  stub="$TMP_ROOT/hold-by-id.sh"
+  # shellcheck disable=SC2016
+  printf '%s\n' '#!/usr/bin/env bash' '[ "$1" = open ] || exit 2' 'case "$2" in acme-web-held) exit 0 ;; acme-web-gone) exit 3 ;; acme-web-broken) exit 2 ;; *) exit 1 ;; esac' >"$stub"
+  out=$(FM_ASK_CAPTAIN_HOLD_BIN="$stub" ask "$home" add --kind question --title "Queued" --task acme-web-x 2>&1)
+  expect_code 1 "$?" "an ask on a queued task that is not held is refused"
+  assert_contains "$out" "not a task held for the captain" "the refusal says the task is not held"
+  assert_contains "$out" "fm-captain-hold.sh hold acme-web-x" "the refusal points at the hold command"
+  [ ! -e "$home/state/asks/Q1.json" ] || fail "a refused ask leaves no record"
+  out=$(FM_ASK_CAPTAIN_HOLD_BIN="$stub" ask "$home" add --kind question --title "Missing" --task acme-web-gone 2>&1)
+  expect_code 1 "$?" "an ask on a task that does not exist is refused"
+  assert_contains "$out" "does not exist" "the refusal says the task is absent"
+  out=$(FM_ASK_CAPTAIN_HOLD_BIN="$stub" ask "$home" add --kind question --title "Unknown" --task acme-web-broken 2>&1)
+  expect_code 1 "$?" "an ask is refused when the hold state cannot be read"
+  assert_contains "$out" "could not check" "the refusal says the check failed"
+  FM_ASK_CAPTAIN_HOLD_BIN="$stub" ask "$home" add --kind question --title "Held" --task acme-web-held >/dev/null \
+    || fail "an ask on a held task is accepted"
+  FM_ASK_CAPTAIN_HOLD_BIN="$stub" ask "$home" add --kind question --title "Plain note" >/dev/null \
+    || fail "an ask with no task needs no hold"
+  out=$(FM_ASK_CAPTAIN_HOLD_BIN="$stub" ask "$home" add --kind question --title "Elsewhere" --task acme-web-x --task-home "$TMP_ROOT/mate-a" 2>&1)
+  expect_code 1 "$?" "the check follows --task-home"
+  assert_contains "$out" "mate-a" "the refusal names the owning home"
+  pass "a linked task must be held for the captain"
+}
+
+test_the_real_hold_check_refuses_a_task_with_no_backlog_row() {
+  local home out
+  home=$(make_home real-hold)
+  out=$(FM_ASK_CAPTAIN_HOLD_BIN="$ROOT/bin/fm-captain-hold.sh" ask "$home" add --kind question --title "Orphan" --task acme-web-x 2>&1)
+  expect_code 1 "$?" "the real hold script refuses a task its home does not hold"
+  assert_contains "$out" "fm-captain-hold.sh hold acme-web-x" "the refusal points at the hold command"
+  pass "the real hold check refuses a task with no backlog row"
 }
 
 test_a_held_task_takes_one_open_ask_at_a_time() {
@@ -550,6 +587,8 @@ test_multi_questions_need_two_options_and_only_a_question() {
 fm_test_run \
   test_multi_questions_need_two_options_and_only_a_question \
   test_design_signoffs_are_validated_when_filed \
+  test_a_linked_task_must_be_held_for_the_captain \
+  test_the_real_hold_check_refuses_a_task_with_no_backlog_row \
   test_a_held_task_takes_one_open_ask_at_a_time \
   test_command_asks_must_read_as_runnable_shell_commands \
   test_action_asks_carry_place_steps_and_a_link \

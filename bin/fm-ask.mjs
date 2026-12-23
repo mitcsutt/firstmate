@@ -89,6 +89,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { spawnSync } from 'node:child_process';
 
 const FmOrder = createRequire(import.meta.url)('./fm-dashboard-ui/order.cjs');
 
@@ -551,6 +552,26 @@ function refuseSecondLinkedAsk(asksDir, rec) {
     && (r.task_home || null) === (rec.task_home || null) && (r.status === 'open' || r.status === 'sleeping'));
   if (!other) return;
   throw new AskError(`${other.id} is already open on held task ${rec.task}, and only one ask can answer a held task. File this one without --task (it reaches firstmate as a plain note), or hold a separate task for it first (fm-captain-hold.sh hold <new-task-id> ...) and pass that id.`);
+}
+
+// `add --task` links an ask to a task the captain's answer releases, and only a task held for
+// the captain accepts that answer (fm-captain-hold.sh answer). Filing against any other task
+// loses the answer later, so the link is checked when the ask is filed, against the home that
+// owns the task. FM_ASK_CAPTAIN_HOLD_BIN replaces the hold script for tests.
+export function requireCaptainHeldTask(task, taskHome, env = process.env) {
+  const bin = env.FM_ASK_CAPTAIN_HOLD_BIN || path.join(path.dirname(fileURLToPath(import.meta.url)), 'fm-captain-hold.sh');
+  const childEnv = { ...env };
+  if (taskHome) {
+    childEnv.FM_HOME = path.resolve(taskHome);
+    for (const k of ['FM_STATE_OVERRIDE', 'FM_DATA_OVERRIDE', 'FM_CONFIG_OVERRIDE', 'FM_ROOT_OVERRIDE']) delete childEnv[k];
+  }
+  const r = spawnSync('bash', [bin, 'open', task, '--distinguish-absent'], { env: childEnv, encoding: 'utf8' });
+  if (r.status === 0) return;
+  const where = taskHome ? `in ${path.resolve(taskHome)}` : 'in this home';
+  const fix = `Hold it for the captain first: fm-captain-hold.sh hold ${task} --reason "<what the captain decides>" (add --title and --repo if the task does not exist yet), then file the ask with --task ${task}. Or file the ask without --task.`;
+  if (r.status === 1) throw new AskError(`--task ${task} is not a task held for the captain ${where}, so the captain's answer could not release it. ${fix}`);
+  if (r.status === 3) throw new AskError(`--task ${task} does not exist ${where}. ${fix}`);
+  throw new AskError(`could not check that --task ${task} is held for the captain ${where} (fm-captain-hold.sh open exited ${r.status ?? 'without a status'}${r.error ? `: ${r.error.message}` : ''}). Fix that and file the ask again.`);
 }
 
 export function applyFields(rec, f, now = new Date(), flags = {}) {
@@ -1041,6 +1062,7 @@ export function main(argv, env = process.env) {
     case 'add': {
       const { f, flags } = parseFieldArgs(rest);
       flags.oneAskPerTask = asks;
+      if (f.task) requireCaptainHeldTask(f.task, f.task_home, env);
       emit(addAsk(asks, f.ready_branch === undefined ? f : readyBranchFields(f), new Date(), flags), flags.json);
       return 0;
     }

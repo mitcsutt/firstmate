@@ -23,6 +23,7 @@ command -v curl >/dev/null 2>&1 || { echo "skip: curl not found"; exit 0; }
 DASH="$ROOT/bin/fm-dashboard.sh"
 ASK="$ROOT/bin/fm-ask.sh"
 TMP_ROOT=$(fm_test_tmproot fm-dashboard)
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP_ROOT/hold-always.sh"
 TASKS_AXI_BIN=$(command -v tasks-axi || true)
 STARTED="$TMP_ROOT/.started"
 : > "$STARTED"
@@ -78,7 +79,7 @@ dash() {  # <home> <args...>
 ask() {  # <home> <args...>
   local home=$1
   shift
-  FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
+  FM_ASK_CAPTAIN_HOLD_BIN="${FM_ASK_CAPTAIN_HOLD_BIN:-$TMP_ROOT/hold-always.sh}" FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
 }
 
 # Files a design sign-off in a shape fm-ask now refuses (one design, or paths with no link), so
