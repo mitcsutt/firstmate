@@ -4,7 +4,8 @@
 # server-sent events, the summary view, desktop alerts, answers from the page
 # and from Herdr, bringing a snoozed
 # ask back, start requests and nudges, plain backlog fields, the done feed,
-# opening files the page shows, and the captain surface switch.
+# opening files the page shows, serving sign-off images and pages from data/
+# folders, and the captain surface switch.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -1506,6 +1507,171 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   pass "the page shows the sign-off section, folds it, and signs off one item"
 }
 
+add_media() {  # <dir>; an image, a two-file mockup with a stylesheet and script, and a folder of pages
+  local d=$1
+  mkdir -p "$d/mockup" "$d/pages"
+  printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAFklEQVR4nGNgYPj/n4GBgYmBgYGBAQAjBAIBEtkU7gAAAABJRU5ErkJggg==' | base64 --decode > "$d/shot.png"
+  cat > "$d/mockup/index.html" <<'EOF'
+<!doctype html><meta charset="utf-8"><title>Mockup</title><link rel="stylesheet" href="style.css">
+<button id="expand">Expand</button><p id="state"></p><div id="panel">Expanded panel</div><script src="app.js"></script>
+EOF
+  printf '%s\n' 'body { background: rgb(1, 2, 3); color: #fff; } #panel { display: none; } .expanded #panel { display: block; }' > "$d/mockup/style.css"
+  cat > "$d/mockup/app.js" <<'EOF'
+const show = () => { document.getElementById('state').textContent = 'state=' + (new URLSearchParams(location.search).get('state') || 'none') + ' hash=' + (location.hash.slice(1) || 'none') + ' expanded=' + document.body.classList.contains('expanded'); };
+document.getElementById('expand').addEventListener('click', () => { document.body.classList.toggle('expanded'); show(); });
+show();
+EOF
+  printf '<!doctype html><title>A</title><p>Page A</p>\n' > "$d/pages/a.html"
+  printf '<!doctype html><title>B</title><p>Page B</p>\n' > "$d/pages/b <&> c.html"
+}
+
+files_code() {  # <url> <raw path after /files>; prints the status code, body in $POST_OUT
+  curl -s --path-as-is -o "$POST_OUT" -w '%{http_code}' "${1}files$2"
+}
+
+test_signoff_media_is_served_from_data_folders_only() {
+  local home url body code d mate stranger img page folder headers
+  home=$(dash_home files)
+  d="$home/data/fm-media"
+  add_media "$d"
+  mate="$TMP_ROOT/files-mate"
+  stranger="$TMP_ROOT/files-stranger"
+  mkdir -p "$mate/data" "$stranger/data" "$home/data/.hidden"
+  printf '<p>mate</p>\n' > "$mate/data/mate.html"
+  printf '<p>stranger</p>\n' > "$stranger/data/stranger.html"
+  printf -- '- mate-f - files (home: %s; scope: files; projects: acme/web; added 2026-01-02)\n' "$mate" > "$home/data/secondmates.md"
+  printf '<p>secret</p>\n' > "$home/state/secret.html"
+  printf '<p>config</p>\n' > "$home/config/x.html"
+  printf 'TOKEN=1\n' > "$home/data/.env"
+  printf '<p>hidden</p>\n' > "$home/data/.hidden/x.html"
+  printf 'notes\n' > "$home/data/notes.md"
+  ln -s "$home/state/secret.html" "$d/escape.html"
+  ln -s "$home/state" "$d/statelink"
+  ln -s "$d/mockup/index.html" "$d/alias.html"
+  ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "shot.png" --item-path "$d/shot.png" \
+    --item "The mockup" --item-path "$d/mockup/index.html" \
+    --item "Every page" --item-path "$d/pages" \
+    --item "Notes" --item-path "$home/data/notes.md" \
+    --item "Outside" --item-path "$home/state/secret.html" >/dev/null || fail "add"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  img=$(jq -r '.asks[0].items[0].view | "\(.kind) \(.bytes) \(.url)"' <<<"$body")
+  assert_contains "$img" "image $(wc -c < "$d/shot.png" | tr -d ' ') /files$d/shot.png" "an image item carries an inline view"
+  page=$(jq -r '.asks[0].items[1].view | "\(.kind) \(.url)"' <<<"$body")
+  assert_equals "page /files$d/mockup/index.html" "$page" "an html item carries a live page view"
+  folder=$(jq -r '.asks[0].items[2].view | "\(.kind) \(.pages) \(.url)"' <<<"$body")
+  assert_equals "folder 2 /files$d/pages/" "$folder" "a folder of pages carries a folder view"
+  assert_equals "null null" "$(jq -r '[.asks[0].items[3].view, .asks[0].items[4].view] | map(tostring) | join(" ")' <<<"$body")" "a markdown file and a path outside data/ keep the open-in-app path"
+
+  headers=$(curl -s -D - -o "$POST_OUT" "${url}files$d/shot.png")
+  assert_contains "$headers" "Content-Type: image/png" "the image is served as an image"
+  cmp -s "$POST_OUT" "$d/shot.png" || fail "the image bytes are served unchanged"
+  headers=$(curl -s -D - -o "$POST_OUT" "${url}files$d/mockup/index.html?state=open#tab2")
+  assert_contains "$headers" "Content-Type: text/html; charset=utf-8" "the page is served as html"
+  assert_contains "$headers" "Content-Security-Policy: sandbox allow-scripts" "a served page runs sandboxed, away from the dashboard's origin"
+  assert_contains "$(cat "$POST_OUT")" 'href="style.css"' "a query string still serves the page"
+  headers=$(curl -s -D - -o "$POST_OUT" "${url}files$d/mockup/style.css")
+  assert_contains "$headers" "Content-Type: text/css" "a relative stylesheet resolves and is served as css"
+  code=$(files_code "$url" "$d/mockup/app.js")
+  assert_equals 200 "$code" "a relative script resolves"
+  code=$(files_code "$url" "$d/alias.html")
+  assert_equals 200 "$code" "a symlink that stays inside data/ is served"
+  code=$(files_code "$url" "$mate/data/mate.html")
+  assert_equals 200 "$code" "a registered local secondmate's data/ is served"
+
+  headers=$(curl -s -D - -o /dev/null "${url}files$d/pages?x=1")
+  assert_contains "$headers" "301" "a folder without its slash redirects"
+  assert_contains "$headers" "Location: /files$d/pages/?x=1" "to the folder with its slash, keeping the query"
+  code=$(files_code "$url" "$d/pages/")
+  assert_equals 200 "$code" "a folder with no index lists its pages"
+  body=$(cat "$POST_OUT")
+  assert_contains "$body" '<a href="a.html">a.html</a>' "the list links each page relatively"
+  assert_contains "$body" '<a href="b%20%3C%26%3E%20c.html">b &#60;&#38;&#62; c.html</a>' "a page name is encoded in the link and escaped in the text"
+  code=$(files_code "$url" "$d/mockup/")
+  assert_equals 200 "$code" "a folder with an index serves it"
+  assert_contains "$(cat "$POST_OUT")" '<title>Mockup</title>' "the folder's index.html is the page"
+
+  code=$(files_code "$url" "$home/state/secret.html")
+  assert_equals 403 "$code" "a file in state/ is refused"
+  code=$(files_code "$url" "$home/config/x.html")
+  assert_equals 403 "$code" "a file in config/ is refused"
+  code=$(files_code "$url" "$home/data/../state/secret.html")
+  assert_equals 403 "$code" "a dot-dot path cannot climb out of data/"
+  code=$(files_code "$url" "$home/data/%2e%2e/state/secret.html")
+  assert_equals 403 "$code" "an encoded dot-dot cannot climb out of data/"
+  code=$(files_code "$url" "$home/data/fm-media%2F..%2F..%2Fstate/secret.html")
+  assert_equals 403 "$code" "an encoded slash cannot smuggle a dot-dot"
+  code=$(files_code "$url" "/../../etc/hosts")
+  [ "$code" = 403 ] || [ "$code" = 404 ] || fail "a dot-dot from the files root is refused, got $code"
+  code=$(files_code "$url" "$d/escape.html")
+  assert_equals 403 "$code" "a symlink out of data/ is refused"
+  code=$(files_code "$url" "$d/statelink/secret.html")
+  assert_equals 403 "$code" "a symlinked folder out of data/ is refused"
+  code=$(files_code "$url" "$stranger/data/stranger.html")
+  assert_equals 403 "$code" "a home the dashboard does not read is refused"
+  code=$(files_code "$url" "$home/data/.env")
+  assert_equals 403 "$code" ".env is never served"
+  code=$(files_code "$url" "$home/data/.hidden/x.html")
+  assert_equals 403 "$code" "a hidden folder is never served"
+  code=$(files_code "$url" "$home/data/notes.md")
+  assert_equals 403 "$code" "a type that is not a page, script, style or image is refused"
+  code=$(files_code "$url" "$home/data/missing.html")
+  assert_equals 404 "$code" "a missing file is not found"
+  code=$(files_code "$url" "$home/data/fm-media/%ZZ.html")
+  assert_equals 400 "$code" "a broken escape is refused"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "${url}files$d/shot.png")
+  assert_equals 405 "$code" "files are GET only"
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "${url}files$d/shot.png")
+  assert_equals 403 "$code" "a foreign Host cannot read files"
+  pass "sign-off media is served from data/ folders only, with relative assets and folders"
+}
+
+test_page_shows_signoff_images_inline_and_opens_live_pages() {
+  local home url out d
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home media-page)
+  d="$home/data/fm-media"
+  add_media "$d"
+  ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "shot.png" --item-path "$d/shot.png" \
+    --item "The mockup" --item-path "$d/mockup/index.html" \
+    --item "Every page" --item-path "$d/pages" \
+    --item "Report" --item-path "$home/report.md" >/dev/null || fail "add design"
+  ask "$home" add --kind signoff --subject design --title "One mockup" \
+    --item "index.html" --item-path "$d/mockup/index.html" >/dev/null || fail "add single"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-media-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_js "const i = document.querySelector('#Q1 .it:nth-child(1) .thumb img'); return i ? [i.complete, i.naturalWidth, i.getAttribute('loading'), i.closest('a').target, i.closest('a').getAttribute('href')].join(' ') : 'none';")
+  assert_contains "$out" "true 4 lazy _blank /files$d/shot.png" "an image item shows a loaded thumbnail that opens full size in a new tab"
+  out=$(page_js "return [...document.querySelectorAll('#Q1 .it')].map((li) => (li.querySelector('.it__sub')?.textContent || '-')).join(' | ');")
+  assert_contains "$out" "image · " "the image's sub-line says what it is and its size"
+  assert_not_contains "$out" "shot.png" "the sub-line never repeats the label"
+  assert_contains "$out" "index.html · live page · " "a page's sub-line names its file and says it is live"
+  assert_contains "$out" "folder of 2 pages" "a folder says how many pages"
+  assert_contains "$out" "in media-page/" "a file that is not served says which folder it is in"
+  out=$(page_js "const a = document.querySelector('#Q1 .it:nth-child(2) .it__t a'); return a ? [a.target, a.rel, a.getAttribute('href')].join(' ') : 'none';")
+  assert_contains "$out" "_blank noopener /files$d/mockup/index.html" "a page item opens the live page in a new tab"
+  out=$(page_js "return document.querySelector('#Q1 .it:nth-child(4) .it__t button.inline-file') ? 'button' : 'none';")
+  assert_contains "$out" button "a file outside data/ still opens in its default app"
+  out=$(page_js "return document.querySelector('#Q2 .thing__p')?.textContent ?? 'no sub-line';")
+  assert_not_contains "$out" "index.html" "a single item's sub-line does not repeat its label"
+  assert_contains "$out" "live page · " "and says what it opens"
+  chrome-devtools-axi open "${url}files$d/mockup/index.html?state=open#tab2" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the live page opens"; }
+  sleep 1
+  out=$(page_js "return [document.getElementById('state').textContent, getComputedStyle(document.body).backgroundColor, getComputedStyle(document.getElementById('panel')).display].join(' | ');")
+  assert_contains "$out" "state=open hash=tab2 expanded=false | rgb(1, 2, 3) | none" "the live page runs its script and stylesheet and reads its query and hash"
+  page_js "document.getElementById('expand').click(); return 1;" >/dev/null
+  out=$(page_js "return [document.getElementById('state').textContent, getComputedStyle(document.getElementById('panel')).display].join(' | ');")
+  assert_contains "$out" "state=open hash=tab2 expanded=true | block" "a state change works in the live page"
+  out=$(page_js "return fetch('/api/state').then(() => 'read', () => 'refused');")
+  assert_contains "$out" refused "a served page cannot read the dashboard's state"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the page shows sign-off images inline and opens html items as live pages"
+}
+
 iso_ago() {  # <seconds ago>; UTC ISO time
   node -e "console.log(new Date(Date.now() - $1 * 1000).toISOString())"
 }
@@ -1924,6 +2090,8 @@ fm_test_run \
   test_an_answered_draft_is_not_filed_again_until_its_head_changes \
   test_signoff_plan_path_opens_from_its_card \
   test_page_shows_the_signoff_section_folds_and_signs_off_one_item \
+  test_signoff_media_is_served_from_data_folders_only \
+  test_page_shows_signoff_images_inline_and_opens_live_pages \
   test_lifecycle_start_status_url_stop \
   test_state_api_serves_records_holds_and_refuses_foreign_hosts \
   test_events_push_a_new_ask_live \

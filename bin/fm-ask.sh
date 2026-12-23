@@ -83,7 +83,9 @@
 #   --subject pr|prready|plan|design|branch|other   picks the four default actions
 #   --item <label>               repeatable, in merge order; each may be followed by
 #                                --item-url <http(s)>, --item-path <absolute path>,
-#                                --item-branch, --item-repo, --item-number, --item-commits, --item-key
+#                                --item-branch, --item-repo, --item-number, --item-commits, --item-key;
+#                                an image, .html page or folder of pages under data/ shows
+#                                on the dashboard itself (bin/fm-dashboard.mjs, GET /files/)
 #   --source firstmate|github-drafts|github-mergeable, --source-ref <id>   who filed it, and its id there
 #   --verb go|hold|changes|drop  right after an --option: marks it one of the four
 #                                actions (only needed to write your own instead of the

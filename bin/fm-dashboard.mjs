@@ -25,6 +25,14 @@
 //                            question, or check or stop a wait (see work())
 //   POST /api/work/nudge     remind firstmate of a request it has not picked up (see nudge())
 //   POST /api/open           open a local file the page shows in its default app (see openFile())
+//   GET  /files/<abs path>   a file under a home's data/ folder, read-only (see servable()): each
+//                            path segment percent-encoded, so a page's relative assets resolve; a
+//                            folder serves its index.html or a list of its .html pages
+// A sign-off or review item whose path is an image, an .html page, or a folder of pages carries
+// `view` {kind: image|page|folder, url, bytes|pages} in the snapshot, and the page shows the image
+// inline or opens the page in a new tab; any other path still goes through POST /api/open.
+// Served files carry a sandbox CSP, so a page runs in an opaque origin: its scripts work, but it
+// cannot read or post to this server (and has no localStorage).
 // Every request must carry a Host of 127.0.0.1:<port> or localhost:<port>, which
 // blocks DNS rebinding. Responses carry no CORS headers, so no other origin can
 // read them. A POST must also carry an Origin of this server and a JSON content
@@ -113,6 +121,26 @@ const UI_FILES = {
 };
 const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
   + "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+// What GET /files/ serves, by extension of the file's real path; anything else is refused.
+const FILE_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.svg': 'image/svg+xml',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+};
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.avif']);
+const PAGE_EXTS = new Set(['.html', '.htm']);
+const FILES_CSP = 'sandbox allow-scripts allow-forms allow-popups allow-modals';
 const POLL_MS = 2000;
 const WAKE_CHECK_MS = 15000;
 const DEBOUNCE_MS = 200;
@@ -1109,7 +1137,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
           acknowledged: acknowledged(r),
           ...(r.kind === 'wait' ? { request: waitRequest(work, r.id, r.created_at, r.checked_at) } : {}),
         };
-        return r.kind === 'signoff' ? liveOverlay(withRequestState(row)) : row;
+        return r.kind === 'signoff' ? liveOverlay(withViews(withRequestState(row))) : withViews(row);
       });
     const backlog = readBacklog();
     const items = backlog.items.map((i) => {
@@ -1781,9 +1809,150 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     return { id: o.id, path: o.file };
   }
 
+  // The data/ folders GET /files/ serves from: this home's and each local secondmate's, as
+  // written and as their real paths.
+  function dataRoots() {
+    const roots = [dataDir];
+    try {
+      for (const m of parseSecondmates(fs.readFileSync(matesFile, 'utf8'))) if (!m.host && m.home) roots.push(path.join(m.home, 'data'));
+    } catch {
+      // no secondmates registered
+    }
+    const out = new Set();
+    for (const r of roots) {
+      out.add(path.resolve(r));
+      try {
+        out.add(fs.realpathSync(r));
+      } catch {
+        // a home without a data folder serves nothing
+      }
+    }
+    return [...out];
+  }
+
+  // Strictly below root, with no dot-named part (so no .env, no hidden folder).
+  function under(root, p) {
+    const rel = path.relative(root, p);
+    return rel !== '' && !path.isAbsolute(rel) && !rel.split(path.sep).some((s) => s.startsWith('.'));
+  }
+
+  // What GET /files/ may serve for an absolute path: a folder, or a regular file of a FILE_TYPES
+  // type, whose path both as written and after resolving symlinks lies under a data root.
+  function servable(file) {
+    const abs = path.resolve(file);
+    const roots = dataRoots();
+    if (!roots.some((r) => under(r, abs))) throw new HttpError(403, 'only files in a firstmate data folder are served');
+    let real;
+    let st;
+    try {
+      real = fs.realpathSync(abs);
+      st = fs.statSync(real);
+    } catch {
+      throw new HttpError(404, 'there is no such file');
+    }
+    if (!roots.some((r) => under(r, real))) throw new HttpError(403, 'only files in a firstmate data folder are served');
+    if (st.isDirectory()) return { real, dir: true };
+    const type = FILE_TYPES[path.extname(real).toLowerCase()];
+    if (!st.isFile() || !type) throw new HttpError(403, 'that kind of file is not served');
+    return { real, dir: false, type, size: st.size };
+  }
+
+  const fileUrl = (abs) => `/files${path.resolve(abs).split('/').map(encodeURIComponent).join('/')}`;
+
+  function htmlPages(dir) {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true })
+        .filter((d) => !d.name.startsWith('.') && PAGE_EXTS.has(path.extname(d.name).toLowerCase()) && (d.isFile() || d.isSymbolicLink()))
+        .map((d) => d.name).sort();
+    } catch {
+      return [];
+    }
+  }
+
+  // How the page shows an item's path: null leaves it to POST /api/open.
+  function itemView(file) {
+    let v;
+    try {
+      v = servable(file);
+    } catch {
+      return null;
+    }
+    if (v.dir) {
+      const pages = htmlPages(v.real).length;
+      return pages ? { kind: 'folder', url: `${fileUrl(file)}/`, pages } : null;
+    }
+    const ext = path.extname(v.real).toLowerCase();
+    if (IMAGE_EXTS.has(ext)) return { kind: 'image', url: fileUrl(file), bytes: v.size };
+    if (PAGE_EXTS.has(ext)) return { kind: 'page', url: fileUrl(file), bytes: v.size };
+    return null;
+  }
+
+  function withViews(rec) {
+    if (!(rec.items || []).some((i) => i.path)) return rec;
+    return { ...rec, items: rec.items.map((i) => (i.path ? { ...i, view: itemView(i.path) } : i)) };
+  }
+
+  // The absolute path a /files/ URL names, decoding each segment on its own so an encoded
+  // slash or dot-dot cannot climb out of it.
+  function filesPath(pathname) {
+    const parts = pathname.slice('/files'.length).split('/').slice(1);
+    const folder = parts.length > 1 && parts[parts.length - 1] === '';
+    if (folder) parts.pop();
+    const segs = parts.map((s) => {
+      let d;
+      try {
+        d = decodeURIComponent(s);
+      } catch {
+        throw new HttpError(400, 'that path is not valid');
+      }
+      if (!d || d === '.' || d === '..' || /[/\\\0]/.test(d)) throw new HttpError(403, 'that path is not served');
+      return d;
+    });
+    return { file: `/${segs.join('/')}`, folder };
+  }
+
+  function sendServed(res, v) {
+    res.writeHead(200, {
+      'Content-Type': v.type,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': FILES_CSP,
+    });
+    fs.createReadStream(v.real).on('error', () => res.destroy()).pipe(res);
+  }
+
+  // GET /files/<abs path>: see servable(). A folder URL without its trailing slash redirects to
+  // it, so the pages inside resolve their relative links against the folder.
+  function serveFile(res, url) {
+    const { file, folder } = filesPath(url.pathname);
+    const v = servable(file);
+    if (!v.dir) {
+      if (folder) throw new HttpError(404, 'that is not a folder');
+      return sendServed(res, v);
+    }
+    if (!folder) {
+      res.writeHead(301, { Location: `${url.pathname}/${url.search}`, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    const pages = htmlPages(v.real);
+    const index = pages.find((n) => /^index\.html?$/i.test(n));
+    if (index) return sendServed(res, servable(path.join(file, index)));
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    const name = esc(path.basename(file));
+    const list = pages.map((n) => `<li><a href="${esc(encodeURIComponent(n))}">${esc(n)}</a></li>`).join('');
+    return send(res, 200, 'text/html; charset=utf-8',
+      `<!doctype html><meta charset="utf-8"><title>${name}</title><h1>${name}</h1><ul>${list || '<li>No pages here.</li>'}</ul>\n`,
+      { 'Content-Security-Policy': FILES_CSP });
+  }
+
   async function handle(req, res) {
     if (!hostAllowed(req)) return send(res, 403, 'text/plain; charset=utf-8', 'forbidden host\n');
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    if (url.pathname.startsWith('/files/')) {
+      if (req.method !== 'GET') throw new HttpError(405, 'files are read with GET only');
+      return serveFile(res, url);
+    }
     if (req.method === 'GET' && UI_FILES[url.pathname]) {
       const [file, type] = UI_FILES[url.pathname];
       return send(res, 200, type, fs.readFileSync(path.join(uiDir, file)), { 'Content-Security-Policy': CSP });
