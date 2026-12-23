@@ -502,6 +502,10 @@ DOORBELL_APPEND=$(fm_watcher_doorbell_shell_cmd "$FM_ROOT/bin/fm-watch-doorbell.
 # append; the watcher poll and backstop capture remain authoritative.
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; } && $DOORBELL_APPEND"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
+# One sentence shared by the status-append rule and the inbox section: a chained
+# project or cloud command makes the whole line wait on that command's
+# permission prompt, so the firstmate bookkeeping writes never share a call.
+OWN_CALL_RULE='Run each status append and each inbox acknowledgement as its own Bash call, never chained (&&, ;, |) with a project or cloud command: a permission prompt on the other command would hold the bookkeeping write too.'
 
 # config/brief-status-first (docs/configuration.md) opts this home into the
 # status-then-work opening: a second line telling the worker to append its
@@ -535,6 +539,7 @@ Firstmate steers you through durable message files in $INBOX_DIR.
 When a terminal message says an instruction is waiting there - and at any natural checkpoint when you are unsure - list them with \`find $INBOX_DIR -maxdepth 1 -name '*.msg' 2>/dev/null | sort -V\`, read the complete contents of each record (including its final line even when it is not newline-terminated) and act on each message in numeric order, then acknowledge each handled message by moving it: \`mv $INBOX_DIR/NNN.msg $INBOX_DIR/handled/\`.
 Prefer the format-aware \`fm_task_inbox_body\` reader from \`bin/fm-task-inbox-lib.sh\` when it is available. If you read manually, a header line \`body-terminator=1\` means the writer added exactly one synthetic final newline to terminate the record file; that marked newline is not part of the logical message body, so remove only it and preserve any intentional trailing newlines. Legacy records without that marker may end without a newline; read them through the file end.
 The move IS the acknowledgement: without it firstmate rings again and eventually treats you as stuck. An empty or absent inbox needs no action.
+$OWN_CALL_RULE
 EOF
 if [ -e "$CONFIG/wait-no-turns" ]; then
   INBOX_SECTION+="Do not poll or list the inbox while waiting; a waiting instruction rings."$'\n'
@@ -790,6 +795,7 @@ The report is the only thing that survives, so anything worth keeping must be in
 3. Use gh-axi for GitHub operations and chrome-devtools-axi for browser operations.
 4. Report status by appending one line:
    \`$STATUS_APPEND\`
+   $OWN_CALL_RULE
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
    A \`done\` or \`failed\` line may open its note with \`[pr=<url>]\` and \`[report=<path>]\` tags when it has a PR or a report to point at, for example \`done [at=<epoch>]: [pr=<url>] {one plain sentence}\`.
@@ -874,6 +880,7 @@ $RULE1
 3. $FORGE_RULE_LINE
 4. Report status by appending one line:
    \`$STATUS_APPEND\`
+   $OWN_CALL_RULE
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
    A \`done\` or \`failed\` line may open its note with \`[pr=<url>]\` and \`[report=<path>]\` tags when it has a PR or a report to point at, for example \`done [at=<epoch>]: [pr=<url>] {one plain sentence}\`.

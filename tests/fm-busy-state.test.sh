@@ -875,6 +875,21 @@ test_permission_prompt_hook_records_and_classifies() {
   pass "a PermissionRequest payload records a prompt that classifies unknown permission-prompt with its command"
 }
 
+test_permission_prompt_sanitize_names_every_program_when_cut() {
+  local long out
+  long="echo \"resolved [at=1]: $(printf 'x%.0s' $(seq 1 120))\" >> /long/path/to/state/acme-web/mate-a.status; aws sts get-caller-identity --profile alice"
+  [ "${#long}" -gt 200 ] || fail "fixture must exceed the 200 character cut"
+  out=$(printf '%s' "$long" | fm_busy_prompt_sanitize)
+  [ "${#out}" -le 200 ] || fail "a sanitized command must stay within 200 characters, got ${#out}"
+  case "$out" in
+    'programs: echo; aws | '*) ;;
+    *) fail "a cut command must lead with every subcommand program, got '$out'" ;;
+  esac
+  out=$(printf '%s' 'mv a b && aws sts get-caller-identity' | fm_busy_prompt_sanitize)
+  [ "$out" = 'mv a b && aws sts get-caller-identity' ] || fail "a command within the limit must pass through unchanged, got '$out'"
+  pass "fm_busy_prompt_sanitize names every program of a command that needs the cut"
+}
+
 test_permission_prompt_clears_on_tool_run_and_lifecycle() {
   local state gen out
   state=$(new_state_dir prompt-clear)
@@ -989,6 +1004,7 @@ test_permission_prompt_other_harnesses_unaffected() {
 }
 
 test_permission_prompt_hook_records_and_classifies
+test_permission_prompt_sanitize_names_every_program_when_cut
 test_permission_prompt_clears_on_tool_run_and_lifecycle
 test_permission_prompt_is_generation_bound
 test_permission_prompt_rendered_claude_dialog_mid_turn

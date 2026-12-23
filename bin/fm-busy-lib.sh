@@ -1164,9 +1164,38 @@ fm_busy_prompt_path() {  # <state-dir> <id>
 }
 
 # fm_busy_prompt_sanitize: one printable line, whitespace collapsed, at most
-# 200 characters, so the text is safe inside a one-line wake reason.
+# 200 characters, so the text is safe inside a one-line wake reason. A command
+# that needs the cut leads with "programs: a; b | " naming the program of every
+# subcommand, so a relay still names the part that raised the prompt.
 fm_busy_prompt_sanitize() {
-  LC_ALL=C tr -c '[:print:]' ' ' | tr -s ' ' | sed 's/^ //; s/ $//' | cut -c1-200
+  local text programs
+  text=$(LC_ALL=C tr -c '[:print:]' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
+  if [ "${#text}" -le 200 ]; then
+    printf '%s\n' "$text"
+    return 0
+  fi
+  programs=$(printf '%s' "$text" | LC_ALL=C awk '
+    {
+      gsub(/"[^"]*"/, ""); gsub(/\047[^\047]*\047/, "")
+      gsub(/&&|\|\||[;|]/, "\n")
+      n = split($0, seg, "\n")
+      for (i = 1; i <= n; i++) {
+        m = split(seg[i], w, " ")
+        for (j = 1; j <= m; j++) {
+          if (w[j] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) continue
+          p = w[j]; sub(/^[({]+/, "", p); sub(/.*\//, "", p)
+          if (p != "" && !(p in seen)) { seen[p] = 1; out = out (out == "" ? "" : "; ") p }
+          break
+        }
+      }
+    }
+    END { print substr(out, 1, 80) }
+  ')
+  if [ -z "$programs" ]; then
+    printf '%s\n' "$text" | cut -c1-200
+    return 0
+  fi
+  printf '%s\n' "programs: $programs | $text" | cut -c1-200
 }
 
 # fm_busy_prompt_hook_read: "<ts> <command>" from a sidecar bound to the armed

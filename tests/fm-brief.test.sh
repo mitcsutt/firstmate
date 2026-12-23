@@ -850,6 +850,27 @@ test_status_first_opening_is_off_by_default() {
   pass "fm-brief.sh: status-then-work opening is off without config/brief-status-first"
 }
 
+# The status append and the inbox acknowledgement must run as their own Bash
+# call: chained onto a project or cloud command, a permission prompt on that
+# command holds the bookkeeping write too.
+test_bookkeeping_own_call_rule() {
+  local home id brief kind
+  home="$TMP_ROOT/own-call-home"
+  mkdir -p "$home/data"
+  for kind in ship scout; do
+    id="brief-own-call-$kind"
+    if [ "$kind" = scout ]; then
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --scout >/dev/null 2>&1
+    else
+      FM_HOME="$home" "$ROOT/bin/fm-brief.sh" "$id" firstmate --mode no-mistakes >/dev/null 2>&1
+    fi
+    brief="$home/data/$id/brief.md"
+    [ "$(grep -c 'as its own Bash call, never chained' "$brief")" = 2 ] \
+      || fail "$kind scaffold must carry the own-call rule after the status append and in the inbox section"
+  done
+  pass "fm-brief.sh: status and inbox bookkeeping carry the own-call rule"
+}
+
 # Regression (issue #2575): AGENTS.md section 11 and this script's own help tell
 # firstmate to fill `{TASK}` and `{FIRSTMATE_SPEC}`. The unguarded Herdr gate used
 # to quote `{TASK}` in its own prose, so that documented global replace spliced
@@ -1980,5 +2001,6 @@ test_branch_prefix_command_is_shell_safe
 test_crewmate_scaffolds_forbid_pool_administration
 test_crewmate_scaffolds_open_with_status_then_work
 test_status_first_opening_is_off_by_default
+test_bookkeeping_own_call_rule
 test_repository_positional_is_scout_optional_and_ship_required
 test_missing_task_id_is_refused
