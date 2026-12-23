@@ -1131,6 +1131,56 @@ EOF
   pass "home summary carries workers[] with record fields and open[] for secondmates"
 }
 
+# Each published worker says how far its work has come: a stage from its kind,
+# state, pr and report, its last busy-state event, and its last three status lines.
+test_home_summary_worker_progress() {
+  local home fakebin out
+  home=$(make_home summary-progress)
+  mkdir -p "$home/projects/web" "$home/data/plan-it"
+  cat > "$home/data/backlog.md" <<'EOF'
+## In flight
+- [ ] web-fix - Cart totals round wrongly (repo: acme/web) (kind: ship) (since 2026-07-11)
+- [ ] web-pr - Sticky header (repo: acme/web) (kind: ship) (since 2026-07-11)
+- [ ] fresh - Just started (repo: acme/web) (kind: ship) (since 2026-07-11)
+- [ ] plan-it - Plan the gateway (repo: acme/infra) (kind: scout) (since 2026-07-11)
+
+## Queued
+
+## Done
+EOF
+  for id in web-fix web-pr fresh; do
+    fm_write_meta "$home/state/$id.meta" "window=firstmate:fm-$id" "worktree=$home/projects/web" \
+      "project=acme/web" "harness=claude" "spawned_at=1780000000" "kind=ship" "mode=no-mistakes"
+  done
+  fm_write_meta "$home/state/web-pr.meta" "window=firstmate:fm-web-pr" "worktree=$home/projects/web" \
+    "project=acme/web" "harness=claude" "spawned_at=1780000000" "kind=ship" "mode=no-mistakes" \
+    "pr=https://github.com/acme/web/pull/7"
+  fm_write_meta "$home/state/plan-it.meta" "window=firstmate:fm-plan-it" "worktree=$home/projects/web" \
+    "project=acme/infra" "harness=claude" "spawned_at=1780000000" "kind=scout" "mode=no-mistakes"
+  record_claude_idle "$home/state" web-fix
+  printf '%s\n' 'working [at=1780000100]: setup done' 'working [at=1780000200]: bug reproduced' '' \
+    'working [at=1780000300]: fix implemented' 'working [at=1780000400]: tests pass, linting' > "$home/state/web-fix.status"
+  printf 'working [at=1780000100]: PR opened\n' > "$home/state/web-pr.status"
+  printf 'working [at=1780000100]: reading the network config\n' > "$home/state/plan-it.status"
+  printf '# Report\n' > "$home/data/plan-it/report.md"
+  fakebin=$(make_fakebin "$home")
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" "$SNAPSHOT" --secondmate-home-summary)
+  printf '%s' "$out" | jq -e '
+    (.workers | map({key: .id, value: .}) | from_entries) as $w
+    | $w["web-fix"].stage == "building"
+      and $w["web-pr"].stage == "pr"
+      and $w["fresh"].stage == "started"
+      and $w["plan-it"].stage == "writing"
+      and ($w["web-fix"].active_at | type) == "number"
+      and $w["web-fix"].activity.state == "idle"
+      and $w["fresh"].active_at == null
+      and ($w["web-fix"].notes | map(.note)) == ["tests pass, linting", "fix implemented", "bug reproduced"]
+      and $w["web-fix"].notes[0].state == "working" and $w["web-fix"].notes[0].at == 1780000400
+      and $w["fresh"].notes == []
+  ' >/dev/null || fail "home summary must carry each worker's stage, active_at and last three notes: $out"
+  pass "home summary workers carry stage, last sign of life and the last three status lines"
+}
+
 # Home-summary validity treats persistent secondmates as registered homes, not
 # in-flight children. They have no backlog rows, so they must not produce
 # unowned_current or terminal_in_flight. Ordinary crew/ship metas still do.
@@ -1291,6 +1341,7 @@ fm_test_run \
   test_fixture_snapshot_json \
   test_home_summary_excludes_secondmate_from_child_inventory \
   test_home_summary_workers_and_open \
+  test_home_summary_worker_progress \
   test_undated_captain_hold_phrasing_and_aging \
   test_hold_buckets_are_total_and_text_blind \
   test_main_inventory_orphan_and_unstructured_disclosure \

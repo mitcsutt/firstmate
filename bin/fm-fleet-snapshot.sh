@@ -75,6 +75,9 @@
 #     supervision rather than this snapshot path.
 #     model, effort and spawned_at (epoch, else the record's birth time, else
 #     null) come from the task record; last_event.at is that event's epoch.
+#     activity {state,at} is the task's state/<id>.busy-state record (null when
+#     absent or remote) and status_notes the last three status lines, newest
+#     first, each {state,note,at}; both feed the home summary's workers[].
 #     paths.status_log.last_event is historical wake-event data only, never
 #     current state. age_seconds is null when the emission time is unknown;
 #     fm-classify-lib.sh owns the optional emission-time field, and only the
@@ -280,10 +283,20 @@ workers[] lists every non-secondmate task with kind, project, title, current
 state, source and detail, harness, model, effort, since (spawned_at epoch, else
 the task record's birth time, else null), last_event_at (epoch of the last
 status line), pr, report (present), waiting_on, question (an open decision or
-captain-hold question, else null) and open {backend,target}; it is bounded like
+captain-hold question, else null), open {backend,target}, stage, active_at and
+notes; it is bounded like
 endpoints and counted in counts.workers. open[] carries {id,backend,target} for
 each secondmate this home launched. Both are additive: the validator ignores
 them, and readers fall back to endpoints[] when a summary predates them.
+A worker's stage is where its work stands, from its kind, current state, run
+step, pr and report: a ship is started (no status line yet), building, checking
+(a no-mistakes run step is its current source), pr (a PR is recorded, or a done
+PR awaits landing), review (a done local branch awaits landing) or landed (done);
+a scout is started, researching (it has a status line), writing (its report
+exists) or report (done). active_at is the epoch of the worker's last busy-state
+event (state/<id>.busy-state, its harness's own turn record), null when none;
+activity carries that record's state with it. notes are the last three status
+lines, newest first, each {state, note, at}.
 Actionable tasks-axi captain holds appear as decisions_open and stay visible in
 queued with hold_reason, hold_kind, hold_until,
 hold_bucket, hold_age_days, and plural blocker fields for downstream
@@ -415,6 +428,36 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
     --argjson at "$epoch" \
     --argjson present "$(bool_json "$present")" \
     '{path:$path,present:$present,kind:"event_history",last_event:{state:$verb,note:$note,raw:$raw,age_seconds:$age,at:$at}}'
+}
+
+# The last three status lines, newest first, as [{state,note,at}].
+status_notes_json() {  # <status-log>
+  local log=$1 line verb note epoch out='[]'
+  [ -f "$log" ] || { printf '[]'; return 0; }
+  while IFS= read -r line; do
+    verb=$(status_line_verb "$line")
+    note=$(status_line_note "$line")
+    epoch=$(status_line_at_epoch "$line") || epoch=null
+    out=$(jq -c --arg v "$verb" --arg n "$note" --argjson at "$epoch" '[{state:$v,note:$n,at:$at}] + .' <<<"$out")
+  done < <(grep -v '^[[:space:]]*$' "$log" 2>/dev/null | tail -n 3)
+  printf '%s' "$out"
+}
+
+# The task's busy-state record (bin/fm-busy-lib.sh owns its format) as {state,at},
+# or null. Only the last sign of life is read here, never a current-state verdict.
+busy_activity_json() {  # <busy-state-file>
+  local f st='' ts=''
+  local -a fields
+  [ -f "$1" ] || { printf 'null'; return 0; }
+  IFS=' ' read -r -a fields < "$1" 2>/dev/null || { printf 'null'; return 0; }
+  for f in "${fields[@]}"; do
+    case "$f" in
+      state=*) st=${f#state=} ;;
+      ts=*) ts=${f#ts=} ;;
+    esac
+  done
+  case "$ts" in '' | *[!0-9]*) printf 'null'; return 0 ;; esac
+  jq -nc --arg s "$st" --argjson at "$ts" '{state:(if $s == "" then "unknown" else $s end),at:$at}'
 }
 
 first_pr_url_in_file() {  # <file>
@@ -852,6 +895,7 @@ task_json_row() {  # <captured-meta> <id>
   local pr pr_source event_json current_json endpoint_exists agent_alive meta_json status_json report_json worktree_json home_json
   local last_event_raw current_state current_source pending_decision blocked_event report_present=0 pr_from_status
   local open_decisions_tsv open_decisions_json awaiting_landing=false model effort spawned_at
+  local activity_json notes_json
 
   original_meta="$STATE/$id.meta"
   kind=$(meta_value "$meta" kind)
@@ -897,6 +941,8 @@ task_json_row() {  # <captured-meta> <id>
   current_json=$(<"$current_file") || return 1
   event_json=$(status_event_json "$status_log" "$STATE/$id.status")
   last_event_raw=$(printf '%s' "$event_json" | jq -r '.last_event.raw // ""')
+  notes_json=$(status_notes_json "$status_log")
+  if [ -n "$remote_host" ]; then activity_json=null; else activity_json=$(busy_activity_json "$STATE/$id.busy-state"); fi
   read -r current_state current_source < <(
     printf '%s' "$current_json" | jq -r '[.state // "", .source // ""] | @tsv'
   )
@@ -996,6 +1042,8 @@ task_json_row() {  # <captured-meta> <id>
     --argjson pending_decision "$(bool_json "$pending_decision")" \
     --argjson blocked_event "$(bool_json "$blocked_event")" \
     --argjson report_present "$(bool_json "$report_present")" \
+    --argjson activity "$activity_json" \
+    --argjson status_notes "$notes_json" \
     '{
       id:$id,
       kind:$kind,
@@ -1025,6 +1073,8 @@ task_json_row() {  # <captured-meta> <id>
                 else "unknown" end),
         observed_at:$observed_at,freshness:"fresh"},
       pr:{url:($pr | if . == "" then null else . end),source:$pr_source,head:($pr_head | if . == "" then null else . end)},
+      activity:$activity,
+      status_notes:$status_notes,
       hints:{
         pending_decision:$pending_decision,
         blocked_event:$blocked_event,
@@ -1206,7 +1256,20 @@ secondmate_home_summary_json() {  # <backlog-json-file> <tasks-json-file>
             report:(.paths.report.present == true),
             waiting_on:(($row.waiting_on // null) | if . == null then null else trunc(80) end),
             question:(if ($questions | length) > 0 then ($questions[0] | trunc(240)) else null end),
-            open:{backend:.backend,target:((.endpoint.target // null) | if . == null then null else trunc(240) end)}} ]) as $workers_all
+            open:{backend:.backend,target:((.endpoint.target // null) | if . == null then null else trunc(240) end)},
+            stage:(.current_state.state as $s | ((.status_notes // []) | length) as $n
+              | if .kind == "scout" then
+                  (if $s == "done" then "report" elif .paths.report.present == true then "writing"
+                   elif $n > 0 then "researching" else "started" end)
+                elif $s == "done" then
+                  (if .awaiting_landing == true then (if .mode == "local-only" then "review" else "pr" end) else "landed" end)
+                elif .pr.url != null then "pr"
+                elif .current_state.source == "run-step" then "checking"
+                elif $n == 0 then "started"
+                else "building" end),
+            active_at:(.activity.at // null),
+            activity:(.activity // null),
+            notes:[ (.status_notes // [])[] | {state,note:(.note | trunc(200)),at} ]} ]) as $workers_all
     | ($captain_holds_all
        + ([ $tasks[] as $t | ($t.hints.open_decisions // [])[]
             | {id:$t.id,key,verb,summary:(.summary | trunc(160)),reason:null,source:"status"} ])) as $decisions_all
