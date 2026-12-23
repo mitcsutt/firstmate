@@ -77,6 +77,22 @@ ask() {  # <home> <args...>
   FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" FM_CONFIG_OVERRIDE="$home/config" "$ASK" "$@"
 }
 
+# Files a design sign-off in a shape fm-ask now refuses (one design, or paths with no link), so
+# the dashboard's own rendering of such records stays covered: it files the ask as "other", then
+# makes it a design with the design actions.
+ask_design_fixture() {  # <home> <fm-ask add args, with --subject design>
+  local home=$1 id opts args=() prev=""
+  shift
+  for a in "$@"; do
+    if [ "$prev" = "--subject" ] && [ "$a" = design ]; then args+=(other); else args+=("$a"); fi
+    prev=$a
+  done
+  id=$(ask "$home" "${args[@]}") || return 1
+  opts=$(node --input-type=module -e "import('$ROOT/bin/fm-ask.mjs').then((m) => console.log(JSON.stringify(m.SIGNOFF_ACTIONS.design.map((o) => ({ ...o, recommended: false })))))") || return 1
+  jq --argjson o "$opts" '.subject = "design" | .options = $o' "$home/state/asks/$id.json" > "$home/state/asks/$id.json.tmp" \
+    && mv "$home/state/asks/$id.json.tmp" "$home/state/asks/$id.json"
+}
+
 start() {  # <home>; prints the URL
   printf '%s\n' "$1" >> "$STARTED"
   dash "$1" start
@@ -1172,7 +1188,7 @@ test_a_design_sign_off_press_on_one_option_names_only_that_option() {
   home=$(make_home design-option-press)
   add_notifier "$home"
   run_captain "$home" hold pick-design --title "Pick a design" --reason "Which design?" --repo sample >/dev/null || fail "hold"
-  ask "$home" add --kind signoff --subject design --title "Dashboard redesign" --task pick-design --release \
+  ask_design_fixture "$home" add --kind signoff --subject design --title "Dashboard redesign" --task pick-design --release \
     --item "A Bridge" --item-key opt-a --item-path "$home/a.html" --item "B Voyage" --item-key opt-b --item-path "$home/b.html" \
     --item "C Logbook" --item-key opt-c --item-path "$home/c.html" >/dev/null || fail "add"
   url=$(start "$home") || fail "start: $url"
@@ -1307,7 +1323,7 @@ test_signoffs_have_their_own_count_order_and_never_alert() {
   ask "$home" add --kind question --title "A question" --option A >/dev/null || fail "add question"
   add_stack "$home" || fail "add stack"
   ask "$home" add --kind signoff --subject plan --title "Token rule" --item "Token rule plan" --item-path "$home/plan.md" >/dev/null || fail "add plan"
-  ask "$home" add --kind signoff --subject design --title "Held design" --item "Mockup" --item-path "$home/m.html" >/dev/null || fail "add design"
+  ask_design_fixture "$home" add --kind signoff --subject design --title "Held design" --item "Mockup" --item-path "$home/m.html" >/dev/null || fail "add design"
   url=$(start "$home") || fail "start: $url"
   code=$(post "$url" '{"id":"Q4","revision":1,"action":"answer","choice":"Like it, not yet"}')
   assert_equals 200 "$code" "hold the design: $(cat "$POST_OUT")"
@@ -1507,7 +1523,7 @@ test_page_shows_the_signoff_section_folds_and_signs_off_one_item() {
   home=$(dash_home signoff-page)
   ask "$home" add --kind question --title "Keep the export on?" --option Yes --option No >/dev/null || fail "add question"
   add_stack "$home" || fail "add stack"
-  ask "$home" add --kind signoff --subject design --title "One token rule" --context "Every command reads the same token." \
+  ask_design_fixture "$home" add --kind signoff --subject design --title "One token rule" --context "Every command reads the same token." \
     --chip "tests pass" --item "Token mockup" --item-path "$home/mockup.html" >/dev/null || fail "add design"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-signoff-$$"
@@ -1586,7 +1602,7 @@ test_signoff_media_is_served_from_data_folders_only() {
   ln -s "$home/state/secret.html" "$d/escape.html"
   ln -s "$home/state" "$d/statelink"
   ln -s "$d/mockup/index.html" "$d/alias.html"
-  ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+  ask_design_fixture "$home" add --kind signoff --subject design --title "Pick a layout" \
     --item "shot.png" --item-path "$d/shot.png" \
     --item "The mockup" --item-path "$d/mockup/index.html" \
     --item "Every page" --item-path "$d/pages" \
@@ -1671,12 +1687,12 @@ test_page_shows_signoff_images_inline_and_opens_live_pages() {
   home=$(dash_home media-page)
   d="$home/data/fm-media"
   add_media "$d"
-  ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+  ask_design_fixture "$home" add --kind signoff --subject design --title "Pick a layout" \
     --item "shot.png" --item-path "$d/shot.png" \
     --item "The mockup" --item-path "$d/mockup/index.html" \
     --item "Every page" --item-path "$d/pages" \
     --item "Report" --item-path "$home/report.md" >/dev/null || fail "add design"
-  ask "$home" add --kind signoff --subject design --title "One mockup" \
+  ask_design_fixture "$home" add --kind signoff --subject design --title "One mockup" \
     --item "index.html" --item-path "$d/mockup/index.html" >/dev/null || fail "add single"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-media-$$"

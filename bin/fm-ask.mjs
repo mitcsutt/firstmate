@@ -368,6 +368,47 @@ function cleanWho(value) {
   return value;
 }
 
+const DESIGN_IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
+
+// The data/ folders the dashboard serves under /files/: this home's and each local secondmate's.
+export function servedDataRoots(env = process.env) {
+  const { home } = homeDirs(env);
+  const roots = [path.join(home, 'data')];
+  try {
+    for (const line of fs.readFileSync(path.join(home, 'data', 'secondmates.md'), 'utf8').split('\n')) {
+      const m = line.match(/^- \S+.*\(home:\s*([^;)]*);\s*scope:/);
+      if (m && m[1].trim()) roots.push(path.join(m[1].trim(), 'data'));
+    }
+  } catch {
+    // no secondmates registered
+  }
+  const out = new Set();
+  for (const r of roots) {
+    out.add(path.resolve(r));
+    try { out.add(fs.realpathSync(r)); } catch { /* a home without a data folder serves nothing */ }
+  }
+  return [...out];
+}
+
+// A design sign-off must show every design: 2 or more items, each a link or an image the
+// dashboard serves, and never a markdown file.
+function checkDesignItems(items, roots) {
+  if (items.length < 2) throw new AskError('a design sign-off lists at least 2 designs to choose between: add one --item per design');
+  for (const it of items) {
+    const where = `design "${it.label}"`;
+    if (/\.md$/i.test(it.url || '') || /\.md$/i.test(it.path || '')) {
+      throw new AskError(`${where} links a markdown file; the captain cannot view it: link an http(s) page or an image under a data folder`);
+    }
+    if (it.url) continue;
+    if (!it.path) throw new AskError(`${where} has no --item-url (http or https) and no --item-path image, so the captain cannot see it`);
+    if (!DESIGN_IMAGE.test(it.path)) throw new AskError(`${where} has a path that is not an image (png, jpg, gif, webp, svg): give it an --item-url or an image path`);
+    const abs = path.resolve(it.path);
+    const real = (() => { try { return fs.realpathSync(abs); } catch { return abs; } })();
+    const served = (p) => roots.some((r) => { const rel = path.relative(r, p); return rel !== '' && !path.isAbsolute(rel) && !rel.split(path.sep).some((x) => x.startsWith('.')); });
+    if (!served(abs) && !served(real)) throw new AskError(`${where} has an image path outside a data folder the dashboard serves: ${it.path}`);
+  }
+}
+
 const itemSlug = (text) => String(text).replace(/[^A-Za-z0-9._#/-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80);
 
 function cleanItem(it, i) {
@@ -565,6 +606,7 @@ export function applyFields(rec, f, now = new Date(), flags = {}) {
     rec.urgent ??= null;
     rec.subject ??= 'other';
     rec.items ??= [];
+    if (rec.subject === 'design' && (flags.creating || f.items !== undefined || f.subject !== undefined)) checkDesignItems(rec.items, flags.dataRoots ?? servedDataRoots());
     rec.source ??= 'firstmate';
     rec.source_ref ??= null;
     if (!(rec.options || []).length) {

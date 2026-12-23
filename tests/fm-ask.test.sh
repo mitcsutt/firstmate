@@ -464,7 +464,44 @@ test_reclassify_turns_a_prose_command_into_an_action() {
   pass "reclassify turns a prose command into an action"
 }
 
+test_design_signoffs_are_validated_when_filed() {
+  local home out
+  home=$(make_home design)
+  mkdir -p "$home/data/mockups"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "Layout A" --item-path "$home/data/mockups/a/index.html" \
+    --item "Notes" --item-path "$home/data/mockups/report.md" \
+    --item "Shots" --item-path "$home/data/mockups/shots" 2>&1)
+  expect_code 1 "$?" "three path-only items with no link are refused"
+  assert_contains "$out" "not an image" "the refusal says the path is not a viewable image"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "Notes" --item-path "$home/data/mockups/report.md" --item "Layout B" --item-url https://example.com/b 2>&1)
+  expect_code 1 "$?" "an item that links a markdown file is refused"
+  assert_contains "$out" "markdown" "the refusal names the markdown link"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" --item "Layout A" --item-url https://example.com/a 2>&1)
+  expect_code 1 "$?" "a single design is refused"
+  assert_contains "$out" "at least 2" "the refusal says how many are needed"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "Layout A" --item-url https://example.com/a --item "Layout B" --item-path "$home/data/mockups/b/index.html" 2>&1)
+  expect_code 1 "$?" "an html path with no link is refused"
+  assert_contains "$out" "not an image" "the refusal says the path must be an image"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "Layout A" --item-url https://example.com/a --item "Layout B" --item-path /tmp/elsewhere/b.png 2>&1)
+  expect_code 1 "$?" "an image outside a served data folder is refused"
+  assert_contains "$out" "outside a data folder" "the refusal says where images must live"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "Layout A" --item-url https://example.com/a --item "Layout B" --item-url https://example.com/b.md 2>&1)
+  expect_code 1 "$?" "a url that links a markdown file is refused"
+  [ ! -e "$home/state/asks/Q1.json" ] || fail "no refused design sign-off was written"
+  out=$(ask "$home" add --kind signoff --subject design --title "Pick a layout" \
+    --item "Layout A" --item-url https://example.com/a --item "Layout B" --item-path "$home/data/mockups/b.png") || fail "a valid design sign-off is accepted: $out"
+  assert_equals "go hold changes drop" "$(field "$home" "$out" '[.options[].verb] | join(" ")')" "the default actions are kept"
+  ask "$home" update "$out" --context "more words" >/dev/null || fail "an unrelated update does not re-run the design check"
+  pass "design sign-offs are validated when filed"
+}
+
 fm_test_run \
+  test_design_signoffs_are_validated_when_filed \
   test_a_held_task_takes_one_open_ask_at_a_time \
   test_command_asks_must_read_as_runnable_shell_commands \
   test_action_asks_carry_place_steps_and_a_link \
