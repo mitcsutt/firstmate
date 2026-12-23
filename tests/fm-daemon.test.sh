@@ -398,7 +398,7 @@ test_busy_inbox_escalation_reaches_supervision() {
     stale_window_is_busy "$win" "$state" || fail "inbox consumer fixture is not busy"
   case "$variant" in
     stuck)
-      detail="unread firstmate instruction: stuck-busy after 2 consecutive busy-deferred due doorbells; $state/$task.inbox/001.msg stays unhandled and no doorbell was typed; inspect the worker"
+      detail="steer not yet acknowledged: stuck-busy after 2 consecutive busy-deferred due doorbells; $state/$task.inbox/001.msg is still in the inbox and the worker is busy and its turn start is unknown; inspect the worker"
       ;;
     write)
       detail="steering-inbox busy bookkeeping unwritable: $state/$task.inbox/.busy-state cannot be written while $state/$task.inbox/001.msg stays unhandled; inspect the inbox directory"

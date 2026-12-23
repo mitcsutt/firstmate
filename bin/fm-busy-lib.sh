@@ -430,6 +430,17 @@ fm_busy_record_read() {  # <state-dir> <id>
   printf '%s %s %s %s' "$r_state" "$r_source" "$r_event" "$r_seq"
 }
 
+# Prints the epoch of the record's latest lifecycle event when the record is a
+# valid busy one: the moment the current turn began. Anything else returns 1.
+fm_busy_record_busy_ts() {  # <state-dir> <id>
+  local read_out ts
+  read_out=$(fm_busy_record_read "$1" "$2") || return 1
+  case "$read_out" in busy\ *) : ;; *) return 1 ;; esac
+  ts=$(sed -n 's/.* ts=\([0-9][0-9]*\)$/\1/p' "$(fm_busy_record_path "$1" "$2")" 2>/dev/null) || return 1
+  [ -n "$ts" ] || return 1
+  printf '%s' "$ts"
+}
+
 # ---------------------------------------------------------------------------
 # muse session-log busy source
 #

@@ -33,3 +33,31 @@ FM_HOME="$TMP_ROOT" FM_STATE_OVERRIDE="$TMP_ROOT/state" \
 ' _ "$ROOT"
 
 pass "non-T3 inbox guard preserves no-target uncertainty and recorded busy/idle verdicts"
+
+# A stuck-busy reason names when the worker's turn began against when the steer
+# arrived and never calls the steer unread.
+mkdir -p "$TMP_ROOT/state/turn.inbox"
+FM_HOME="$TMP_ROOT" FM_STATE_OVERRIDE="$TMP_ROOT/state" bash -eu -c '
+  . "$1/bin/fm-watch.sh"
+  rec="$STATE/turn.inbox/001.msg"
+  printf "steer\n" > "$rec"
+  base=$(( $(date +%s) - 600 ))
+  fmt=$(date -r "$base" +%Y%m%d%H%M.%S 2>/dev/null || date -d "@$base" +%Y%m%d%H%M.%S)
+  touch -t "$fmt" "$rec"
+  clause=$(inbox_busy_turn_clause turn "$rec")
+  case "$clause" in *"turn start is unknown"*) ;; *) echo "no busy record should read unknown: $clause" >&2; exit 1 ;; esac
+
+  gen=$("$1/bin/fm-busy-event.sh" arm "$STATE" turn)
+  write_busy() { printf "v1 gen=%s seq=2 state=busy source=claude-hook event=UserPromptSubmit ts=%s\n" "$gen" "$1" > "$STATE/turn.busy-state"; }
+
+  write_busy $((base + 3))
+  clause=$(inbox_busy_turn_clause turn "$rec")
+  case "$clause" in *"mid-turn since"*"3s after the steer arrived"*"probably working on it"*) ;; *) echo "turn after message not reported: $clause" >&2; exit 1 ;; esac
+  case "$clause" in *unread*) echo "clause claims unread: $clause" >&2; exit 1 ;; esac
+
+  write_busy $((base - 30))
+  clause=$(inbox_busy_turn_clause turn "$rec")
+  case "$clause" in *"30s before the steer arrived"*) ;; *) echo "turn before message not reported: $clause" >&2; exit 1 ;; esac
+' _ "$ROOT"
+
+pass "stuck-busy reason compares the worker's turn start with the steer's arrival and never says unread"

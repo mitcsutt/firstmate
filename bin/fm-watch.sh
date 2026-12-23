@@ -130,6 +130,10 @@
 #                          prompt, as a captain decision, and kept off the stale
 #                          and wedge paths while it waits; never answered here
 #   stale: <window> (unread firstmate instruction: ...)
+#   stale: <window> (steer not yet acknowledged: stuck-busy ...)
+#                          the worker stayed busy through the deferred doorbells; the
+#                          reason names when its current turn began against when the
+#                          steer arrived, and never claims the steer is unread
 #   stale: <window> (steering-inbox ladder bookkeeping unwritable: ...)
 #   stale: <window> (steering-inbox busy bookkeeping unwritable: ...)
 #                          steering-inbox recovery; bin/fm-task-inbox-lib.sh owns
@@ -703,6 +707,25 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
   fi
 }
 
+# One clause naming when the worker's current turn began against when the steer
+# arrived, so a stuck-busy reason never claims a worker has not read what it may
+# already be acting on.
+inbox_busy_turn_clause() {  # <task> <record-path>
+  local turn msg delta at
+  if ! turn=$(fm_busy_record_busy_ts "$STATE" "$1") || ! msg=$(stat_mtime "$2") || [ -z "$msg" ]; then
+    printf 'the worker is busy and its turn start is unknown'
+    return 0
+  fi
+  at=$(date -u -r "$turn" +%H:%M:%SZ 2>/dev/null || date -u -d "@$turn" +%H:%M:%SZ 2>/dev/null || printf '%s' "$turn")
+  if [ "$turn" -ge "$msg" ]; then
+    delta=$((turn - msg))
+    printf 'the worker has been mid-turn since %s, %ss after the steer arrived, so it is probably working on it' "$at" "$delta"
+  else
+    delta=$((msg - turn))
+    printf 'the worker has been mid-turn since %s, %ss before the steer arrived, so it may not have reached it yet' "$at" "$delta"
+  fi
+}
+
 # Steering-inbox loss detection, one cheap check per recorded window per poll.
 # bin/fm-task-inbox-lib.sh owns delivery, busy-deferral, retry, and escalation policy.
 # Endpoint and busy checks precede delivery so recovery never types into a busy,
@@ -712,7 +735,7 @@ inbox_steer_busy() {  # <window> <backend> <task> <tail40>
 # being healthy, while an unacknowledged instruction can still be a stuck steer.
 inbox_steer_check() {  # <window> <task>
   local w=$1 task=$2 action verb rec count tail40 reason='' ring_rc backend agent_state
-  local busy_record busy_since busy_age
+  local busy_record busy_since busy_age turn_clause
   action=$(fm_task_inbox_due_action "$STATE" "$task") || return 0
   verb=${action%% *}
   [ "$verb" != quiet ] || return 0
@@ -749,12 +772,13 @@ inbox_steer_check() {  # <window> <task>
     else
       read -r count busy_since <<< "$busy_record"
       [ "$count" -gt 0 ] || return 0
+      turn_clause=$(inbox_busy_turn_clause "$task" "$rec")
       if [ -f "$CONFIG/task-inbox-busy-bound" ]; then
         busy_age=$(( $(date +%s) - busy_since ))
         if [ "$busy_age" -lt "$BUSY_TURN_MAX_SECS" ]; then return 0; fi
-        reason="stale: $w (unread firstmate instruction: stuck-busy after ${busy_age}s and $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
+        reason="stale: $w (steer not yet acknowledged: stuck-busy after ${busy_age}s and $count consecutive busy-deferred due doorbells; $rec is still in the inbox and $turn_clause; inspect the worker)"
       elif [ "$count" -ge "$(fm_task_inbox_busy_max)" ]; then
-        reason="stale: $w (unread firstmate instruction: stuck-busy after $count consecutive busy-deferred due doorbells; $rec stays unhandled and no doorbell was typed; inspect the worker)"
+        reason="stale: $w (steer not yet acknowledged: stuck-busy after $count consecutive busy-deferred due doorbells; $rec is still in the inbox and $turn_clause; inspect the worker)"
       else
         return 0
       fi
