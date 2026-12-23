@@ -178,6 +178,15 @@
     return t;
   }
 
+  // Whether tree, once fitted, gives every shown widget at least its minimum size in box.
+  function fits(tree, box, { hidden = [], gap = GAP } = {}) {
+    let t = clone(tree);
+    for (const id of hidden) t = t && remove(t, id);
+    if (!t) return true;
+    const out = rects(fitMins(tidy(t), box, gap), box, { gap }).rects;
+    return Object.entries(out).every(([id, r]) => r.w >= MIN[id].w - 0.5 && r.h >= MIN[id].h - 0.5);
+  }
+
   // Rectangles for every shown widget in box, and the gutters between neighbours. Hidden widgets give
   // up their room to their neighbours.
   function rects(tree, box, { hidden = [], gap = GAP } = {}) {
@@ -304,7 +313,7 @@
     return out.filter((p) => p.t !== 'text' || p.v);
   }
 
-  const api = { V, WIDGETS, NAMES, MIN, GAP, DEFAULT, load, save, same, swap, moveTo, remove, rects, resize, even, grow, neighbour, minOf, fitMins, leaves, tidy, parseLine, linkLabel };
+  const api = { V, WIDGETS, NAMES, MIN, GAP, DEFAULT, load, save, same, swap, moveTo, remove, rects, resize, even, grow, neighbour, minOf, fitMins, leaves, tidy, parseLine, linkLabel, fits };
 
   /* ---------------- the page ---------------- */
   if (typeof document === 'undefined') return api;
@@ -325,6 +334,12 @@
     return { x: pl, y: pt, w: v.clientWidth - pl - (parseFloat(cs.paddingRight) || 0), h: v.clientHeight - pt - (parseFloat(cs.paddingBottom) || 0) };
   }
   function layout() { return rects(L.tree, box(), { hidden: hiddenIds() }); }
+  // A move may not leave a widget below its minimum; a layout already short of room (after the window
+  // narrowed) still takes moves, so it is never stuck.
+  function roomFor(tree) {
+    const b = box(), hidden = hiddenIds();
+    return fits(tree, b, { hidden }) || !fits(L.tree, b, { hidden });
+  }
 
   function place() {
     if (!L.on) return;
@@ -437,7 +452,9 @@
     } else {
       const other = neighbour(layout().rects, id, dir);
       if (!other) { say(`Nothing ${dir === 'up' ? 'above' : dir === 'down' ? 'below' : 'to the ' + dir + ' of'} ${NAMES[id]}`); return; }
-      commit(swap(L.tree, id, other), `${NAMES[id]} swapped with ${NAMES[other]}`);
+      const t = swap(L.tree, id, other);
+      if (!roomFor(t)) { say(`No room to swap ${NAMES[id]} with ${NAMES[other]}`); return; }
+      commit(t, `${NAMES[id]} swapped with ${NAMES[other]}`);
       sec(id).querySelector('.w-grip')?.focus({ preventScroll: true });
     }
     settle(WIDGETS);
@@ -501,6 +518,7 @@
     const d = L.drag;
     const drop = dropAt(x, y);
     d.drop = drop && drop.side !== 'self' ? drop : null;
+    if (d.drop) d.drop.blocked = !roomFor(moveTo(L.tree, d.id, d.drop.id, d.drop.side));
     const g = d.ghost;
     if (!d.drop) { g.hidden = true; if (d.label) { d.label = ''; } return; }
     const r = d.drop.r, s = d.drop.side;
@@ -509,7 +527,9 @@
     g.hidden = false;
     g.style.setProperty('--wx', `${Math.round(q.x)}px`); g.style.setProperty('--wy', `${Math.round(q.y)}px`);
     g.style.setProperty('--ww', `${Math.round(q.w)}px`); g.style.setProperty('--wh', `${Math.round(q.h)}px`);
-    const label = s === 'center' ? `Swap with ${NAMES[d.drop.id]}` : `Put ${NAMES[d.id]} ${SIDEWORD[s]} ${NAMES[d.drop.id]}`;
+    g.classList.toggle('is-no', d.drop.blocked);
+    const label = d.drop.blocked ? `No room for ${NAMES[d.id]} there`
+      : s === 'center' ? `Swap with ${NAMES[d.drop.id]}` : `Put ${NAMES[d.id]} ${SIDEWORD[s]} ${NAMES[d.drop.id]}`;
     if (label !== d.label) { d.label = label; g.firstChild.textContent = label; say(label); }
   }
   function finishDrag(apply) {
@@ -518,7 +538,7 @@
     d.ghost.remove();
     sec(d.id).classList.remove('is-dragging');
     document.documentElement.classList.remove('is-wdrag');
-    if (!apply || !d.drop) { say('Move cancelled'); return; }
+    if (!apply || !d.drop || d.drop.blocked) { say('Move cancelled'); return; }
     const s = d.drop.side;
     commit(moveTo(L.tree, d.id, d.drop.id, s), s === 'center' ? `${NAMES[d.id]} swapped with ${NAMES[d.drop.id]}` : `${NAMES[d.id]} moved ${SIDEWORD[s]} ${NAMES[d.drop.id]}`);
     settle(WIDGETS);

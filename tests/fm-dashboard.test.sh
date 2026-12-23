@@ -1959,6 +1959,14 @@ test_page_widgets_move_resize_reset_and_stack_below_1280() {
   sleep 0.4
   out=$(page_js "return [FmLayout.state.isDefault, localStorage.getItem('fm-dash-layout'), localStorage.getItem('fm-dash-fleet-zoom'), document.querySelector('#layoutReset').hidden, [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent).join()].join('|')")
   assert_contains "$out" "true|||true|Layout resetUndo" "Reset layout puts every widget back, clears the saved layout and zoom, hides itself and offers Undo"
+  out=$(page_js "const h = document.querySelector('#flBand .w-head'); const t = document.querySelector('#flTitle').getBoundingClientRect(); const m = document.querySelector('#paneMove').getBoundingClientRect(); const said = []; const sr = document.querySelector('#sr'); const mo = new MutationObserver(() => said.push(sr.textContent)); mo.observe(sr, { childList: true, characterData: true, subtree: true }); const P = (el, ty, x, y, buttons) => el.dispatchEvent(new PointerEvent(ty, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons, pointerType: 'mouse' })); const before = JSON.stringify(FmLayout.state.rects); const saved = localStorage.getItem('fm-dash-layout'); P(h, 'pointerdown', t.left + 4, t.top + 4, 1); P(document.body, 'pointermove', m.right - 8, m.top + m.height / 2, 1); const g = document.querySelector('.w-drop'); const shown = [g.textContent, g.classList.contains('is-no')].join(); P(document.body, 'pointerup', m.right - 8, m.top + m.height / 2, 0); return new Promise((res) => setTimeout(() => { mo.disconnect(); res([innerWidth, shown, JSON.stringify(FmLayout.state.rects) === before, localStorage.getItem('fm-dash-layout') === saved, said.includes('Move cancelled')].join('|')); }, 300))")
+  assert_contains "$out" "1440|No room for Fleet there,true|true|true|true" "at 1440 a drop that would squeeze widgets below their minimums is marked as having no room and changes nothing"
+  chrome-devtools-axi resize 1280 800 >/dev/null 2>&1
+  sleep 0.6
+  out=$(page_js "const h = document.querySelector('#flBand .w-head'); const t = document.querySelector('#flTitle').getBoundingClientRect(); const m = document.querySelector('#paneMove').getBoundingClientRect(); const said = []; const sr = document.querySelector('#sr'); const mo = new MutationObserver(() => said.push(sr.textContent)); mo.observe(sr, { childList: true, characterData: true, subtree: true }); const P = (el, ty, x, y, buttons) => el.dispatchEvent(new PointerEvent(ty, { bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0, buttons, pointerType: 'mouse' })); const before = JSON.stringify(FmLayout.state.rects); const saved = localStorage.getItem('fm-dash-layout'); P(h, 'pointerdown', t.left + 4, t.top + 4, 1); P(document.body, 'pointermove', m.right - 8, m.top + m.height / 2, 1); const g = document.querySelector('.w-drop'); const shown = [g.textContent, g.classList.contains('is-no')].join(); P(document.body, 'pointerup', m.right - 8, m.top + m.height / 2, 0); return new Promise((res) => setTimeout(() => { mo.disconnect(); res([innerWidth, shown, JSON.stringify(FmLayout.state.rects) === before, localStorage.getItem('fm-dash-layout') === saved, said.includes('Move cancelled')].join('|')); }, 300))")
+  assert_contains "$out" "1280|No room for Fleet there,true|true|true|true" "at 1280 a drop that would squeeze widgets below their minimums is marked as having no room and changes nothing"
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1
+  sleep 0.6
   page_js "document.querySelector('#paneCrew .w-grip').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); return 1" >/dev/null
   chrome-devtools-axi resize 1200 900 >/dev/null 2>&1
   sleep 0.6
@@ -2017,9 +2025,12 @@ test_saved_layouts_load_safely() {
       show(tree({ d: "row", k: [{ f: 1, n: "move" }, { f: 1, n: "chat" }, { f: 1, n: "crew" }, { f: 1, n: "prs" }] })),
       L.same(L.load(tree({ d: "row", k: [{ f: 0.4, n: "move" }, { f: 0.6, n: { d: "row", k: [{ f: 0.5, n: "prs" }, { f: 0.5, n: "crew" }] } }] })).tree, L.DEFAULT),
     ].join(" "));
+    const small = { x: 0, y: 0, w: 1256, h: 711 }, big = { x: 0, y: 0, w: 1408, h: 812 }, four = L.moveTo(L.DEFAULT, "fleet", "move", "right");
+    console.log(["fits", L.fits(L.DEFAULT, small), L.fits(L.DEFAULT, big), L.fits(four, small), L.fits(four, big), L.fits(four, small, { hidden: ["prs", "crew"] })].join(" "));
   ' "$ROOT/bin/fm-dashboard-ui/layout.js") || fail "layout.js loads under node"
-  assert_equals "default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs saved:crew,fleet,move,prs false" "$out" \
-    "null, junk, a newer or untyped version, a bad share, five levels deep and a repeated widget all load the default; an unknown widget is dropped and a missing one is added back"
+  assert_equals "default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs default:crew,fleet,move,prs saved:crew,fleet,move,prs false" \
+    "$(head -1 <<<"$out")" "null, junk, a newer or untyped version, a bad share, five levels deep and a repeated widget all load the default; an unknown widget is dropped and a missing one is added back"
+  assert_equals "fits true true false false true" "$(tail -1 <<<"$out")" "the default layout holds every minimum at 1280 and 1440, four widgets in one row holds them at neither, and hidden widgets give up their room"
   pass "saved layouts load safely"
 }
 

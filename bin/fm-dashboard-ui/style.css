@@ -1542,6 +1542,7 @@ body > .sr-only { top: 0; left: 0; }
 .w-drop { position: absolute; left: var(--wx); top: var(--wy); width: var(--ww); height: var(--wh); z-index: 6; pointer-events: none; border: 2px solid var(--accent); border-radius: var(--r-3); background: color-mix(in oklab, var(--accent) 14%, transparent); display: grid; place-items: center; }
 .w-drop span { padding: 4px 10px; border-radius: 6px; background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 650; box-shadow: var(--shadow-1, 0 2px 8px #0003); }
 .w-drop[hidden] { display: none; }
+.w-drop.is-no { border-style: dashed; border-color: var(--text-3); background: color-mix(in oklab, var(--text-3) 10%, transparent); }
 
 /* Rows paint as one layer, so a sticky header above them is never drawn over by a row's text. */
 .wk, .pr { isolation: isolate; }
