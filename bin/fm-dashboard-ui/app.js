@@ -3047,7 +3047,7 @@ function prRow(p, asked) {
     asked ? [h('span', null, `by ${p.author || 'someone'}`), p.why ? h('span', { class: 'why' + (p.review === 'changes' ? ' warn' : '') }, p.why) : null]
       : need ? h('span', { class: 'why ' + need.level }, need.text) : [revPill(p), p.sync === 'conflict' ? h('span', { class: 'pill bad' }, 'conflict') : p.sync === 'behind' ? h('span', { class: 'pill ghost' }, 'behind') : null],
     w ? h('button', { type: 'button', class: 'pr__w', title: 'A worker owns this PR: show it in Crew', onclick: () => goWorker(w.id) }, ico('anchor', 'ico--sm'), w.label) : null),
-  h('div', { class: 'pr__r' }, asked ? null : stagePill(p), h('span', { class: 'pr__ck' }, cks(p), h('span', { class: 'age ' + ageCls(days * DAY) }, days ? days + 'd' : 'today'))));
+  h('div', { class: 'pr__r' }, asked ? null : stagePill(p), h('span', { class: 'pr__ck' }, cks(p), h('span', { class: 'age' }, days ? days + 'd' : 'today'))));
 }
 function mergedRow(m) {
   return h('div', { class: 'pr', 'data-key': m.url },
@@ -3063,7 +3063,7 @@ function renderPrs() {
   const off = p.status === 'off';
   const mine = p.mine || [], asked = p.asked || [], merged = p.merged_today || [];
   pane.dataset.status = p.status;
-  $('#prsSub').textContent = off ? 'not read from GitHub' : !p.checked_at ? 'checking GitHub…' : `${mine.length} open`;
+  $('#prsSub').textContent = off ? 'not read from GitHub' : !p.checked_at ? 'checking GitHub…' : '';
   const tab = (id, label, n) => h('button', { type: 'button', 'data-prtab': id, 'aria-pressed': String(BR.prTab === id), onclick: () => { BR.prTab = id; BR.stage = null; store.set('pr-tab', id); renderPrs(); } }, `${label} ${n}`);
   $('#prTabs').hidden = off;
   $('#prTabs').replaceChildren(tab('mine', 'Yours', mine.length), tab('asked', 'Asked of you', asked.length), tab('merged', 'Merged', merged.length));
@@ -3110,10 +3110,9 @@ function renderPrs() {
   const foot = [];
   if (off) foot.push(h('span', null, 'GitHub read off'));
   else {
-    foot.push(h('span', null, p.checked_at ? `Checked on GitHub ${short(NOW() - Date.parse(p.checked_at))} ago` : 'Checking GitHub'));
+    foot.push(h('span', { title: 'Refreshes every 2 minutes, and when a worker reports a PR' }, p.checked_at ? `Checked on GitHub ${short(NOW() - Date.parse(p.checked_at))} ago` : 'Checking GitHub'));
     if (p.status === 'error') foot.push(h('span', { class: 'warn' }, ' · last read failed'));
     if ((p.capped || []).length) foot.push(h('span', { class: 'warn' }, ` · showing the first 200 of ${p.capped.map((c) => (c === 'mine' ? 'yours' : 'asked of you')).join(' and ')}`));
-    foot.push(h('span', { class: 'grow' }), h('span', null, 'refreshes every 2m and when a worker reports a PR'));
   }
   $('#prFoot').replaceChildren(...foot);
 }

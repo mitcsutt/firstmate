@@ -1922,6 +1922,68 @@ test_a_crate_on_the_band_ship_names_its_crew_in_place() {
   pass "a crate on the band ship names its crew in place"
 }
 
+# The page's type scale: five size tokens and two weights. The static check stops new literals; the
+# page check catches sizes an element inherits.
+test_the_stylesheet_uses_only_the_type_tokens() {
+  local out
+  out=$(node -e '
+    const css = require("fs").readFileSync(process.argv[1], "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    // Text that sizes itself against its surroundings, on purpose.
+    const allow = { "code": "0.88em", ".linkbtn": "inherit", ".inline-file": "0.86em" };
+    const bad = [];
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const sel = m[1].trim();
+      if (sel.includes(":root")) continue;
+      for (const d of m[2].matchAll(/font-size\s*:\s*([^;]+)/g)) {
+        const v = d[1].trim();
+        if (!/^var\(--t-(xs|sm|md|lg|xl)\)$/.test(v) && allow[sel] !== v) bad.push(`${sel} font-size: ${v}`);
+      }
+      for (const d of m[2].matchAll(/font-weight\s*:\s*([^;]+)/g)) {
+        const v = d[1].trim();
+        if (!/^(500|600|var\(--[\w-]+\))$/.test(v)) bad.push(`${sel} font-weight: ${v}`);
+      }
+    }
+    console.log(bad.length ? bad.join("\n") : "ok");
+  ' "$ROOT/bin/fm-dashboard-ui/style.css")
+  assert_equals "ok" "$out" "every font size outside :root is one of the five type tokens and every weight is 500 or 600"
+  pass "the stylesheet uses only the type tokens"
+}
+
+test_page_text_uses_only_the_type_tokens() {
+  local home url out size check
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home type)
+  ask "$home" add --kind question --title "Merge acme/web 2231?" --option "Merge it" --option "Needs changes" --context "The change adds a retry to the webhook sender." >/dev/null || fail "add question"
+  ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
+  ask "$home" add --kind wait --title "alice reviews" --waiting-on alice >/dev/null || fail "add wait"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-type-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  check="(() => { const sizes = new Set(['11px', '12.5px', '13.5px', '15px', '20px']); const bad = new Set(); let seen = 0;
+    for (const sel of ['#ctrs', '#moveBody', '#prBody', '#crewBody']) {
+      const root = document.querySelector(sel);
+      if (!root) { bad.add(sel + ' missing'); continue; }
+      for (const el of root.querySelectorAll('*')) {
+        if (!(el instanceof HTMLElement) || !el.offsetParent) continue;
+        if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())) continue;
+        const cs = getComputedStyle(el); seen++;
+        if (!sizes.has(cs.fontSize) || !['500', '600'].includes(cs.fontWeight)) bad.add(sel + ' ' + el.tagName.toLowerCase() + [...el.classList].map((c) => '.' + c).join('') + ' ' + cs.fontSize + '/' + cs.fontWeight);
+      }
+    }
+    return (seen > 20 ? 'seen' : 'only ' + seen) + '|' + (bad.size ? [...bad].slice(0, 12).join(' ; ') : 'ok'); })()"
+  for size in "1440 900" "1280 800"; do
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "$url" >/dev/null 2>&1
+    sleep 1.5
+    out=$(page_js "return $check")
+    assert_contains "$out" "seen|ok" "at ${size/ /x} every visible text in the header, Your move, PRs and Crew uses a type token at weight 500 or 600"
+  done
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "page text uses only the type tokens"
+}
+
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
 # labels and header counters are cut off.
 SIGNOFFS_IN_VIEW="((b, so) => so.filter((a) => { const r = a.getBoundingClientRect(); return r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5; }).length + '/' + so.length)(document.querySelector('#moveBody').getBoundingClientRect(), [...document.querySelectorAll('#grp-signoff article.so')])"
@@ -2849,11 +2911,16 @@ test_page_ship_and_muster_put_the_fleet_on_one_ship() {
   out=$(page_js "return [!!document.querySelector('#flDeckBand .dk-pop'), document.activeElement.dataset.home, FmFleet.state.open, FmFleet.state.homes.length].join('|')")
   assert_contains "$out" "false|mate-0||0" "Escape closes only the pop-up and returns focus to the mate"
   page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); document.querySelector('#flDeckBand .dk-pop__w[data-id=mate-0-a]').click(); return 1" >/dev/null
-  assert_contains "$(page_js "return [FmFleet.state.open, !!document.querySelector('#flDeckBand .dk-pop')].join('|')")" "mate-0-a|false" "a crew member in the pop-up opens their details"
+  assert_contains "$(page_js "const r = document.querySelector('#crewBody [data-w=mate-0-a]'); return [FmFleet.state.open || 'none', !!document.querySelector('#flDeckBand .dk-pop'), r && r.classList.contains('is-open'), document.querySelector('#flModal').hidden].join('|')")" "none|false|true|true" "a crew member in the band's pop-up opens their Crew row, not the full fleet"
+  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return String([...document.querySelectorAll('#flDeckBand .dk-pop button')].some((b) => b.textContent === 'Show only this mate'))")" "false" "the band's pop-up does not filter the fleet"
   chrome-devtools-axi press Escape >/dev/null 2>&1
-  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); [...document.querySelectorAll('#flDeckBand .dk-pop button')].find((b) => b.textContent === 'Show only this mate').click(); return 1" >/dev/null
-  assert_contains "$(page_js "return FmFleet.state.homes.join()")" "mate-0" "the pop-up can still show only that mate"
-  page_js "document.querySelector('#flDeckBand .dk-hit[data-home=mate-0]').click(); [...document.querySelectorAll('#flDeckBand .dk-pop button')].find((b) => b.textContent === 'Show only this mate').click(); return 1" >/dev/null
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  page_js "document.querySelector('#flDeckModal .dk-hit[data-home=mate-0]').click(); [...document.querySelectorAll('#flDeckModal .dk-pop button')].find((b) => b.textContent === 'Show only this mate').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return FmFleet.state.homes.join()")" "mate-0" "the full fleet's pop-up can still show only that mate"
+  page_js "document.querySelector('#flDeckModal .dk-hit[data-home=mate-0]').click(); [...document.querySelectorAll('#flDeckModal .dk-pop button')].find((b) => b.textContent === 'Show only this mate').click(); return 1" >/dev/null
+  chrome-devtools-axi press Escape >/dev/null 2>&1
 
   out=$(page_js "const a = Deck.placeLooks(['mate-b', 'mate-a', 'mate-c']); const b = Deck.placeLooks(['mate-c', 'mate-a', 'mate-b']); return ['mate-a', 'mate-b', 'mate-c'].every((n) => a.get(n).coat === b.get(n).coat) && Deck.baseLook('alice').hue === Deck.baseLook('alice').hue")
   assert_contains "$out" "true" "a mate's colour comes from the set of names alone"
@@ -3204,6 +3271,8 @@ fm_test_run \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
   test_crew_counts_only_crew_that_need_the_captain \
   test_a_crate_on_the_band_ship_names_its_crew_in_place \
+  test_the_stylesheet_uses_only_the_type_tokens \
+  test_page_text_uses_only_the_type_tokens \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \
