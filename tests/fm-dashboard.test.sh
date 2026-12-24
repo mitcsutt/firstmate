@@ -2208,6 +2208,27 @@ test_page_your_move_footer_opens_a_drawer_over_the_pane() {
   pass "Your move's footer opens a drawer over the pane"
 }
 
+test_page_the_question_title_has_its_own_line() {
+  local home url out size
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home titleline)
+  ask "$home" add --kind question --title "Discard all 10 superseded task branches now that the widgets stack has landed?" --context "Ten branches were re-applied onto main." \
+    --option "Discard all 10" --option "Keep them" >/dev/null || fail "add question"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-titleline-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  for size in "1440 900" "1280 800"; do
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "$url" >/dev/null 2>&1
+    sleep 1.5
+    out=$(page_js "const q = document.querySelector('#stage .q'), b = (s) => q.querySelector(s).getBoundingClientRect(), t = q.querySelector('.q__title'), r = document.createRange(); r.selectNodeContents(t); const lines = new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; const pane = document.querySelector('#paneMove'); const wide = b('.q__title').width > q.clientWidth - 30, under = b('.q__title').top >= b('.q__head .kind').bottom; const order = ['2', '3'].map((f) => { pane.dataset.fit = f; return b('.q__title').bottom <= b('.answer').top; }); pane.removeAttribute('data-fit'); return [wide, under, lines <= 2, ...order].join('|') + ' in ' + lines + ' lines'")
+    assert_contains "$out" "true|true|true|true|true" "at ${size/ /x} the title takes the card's full width under its chip, in at most two lines, and stays above the answer when the stage tightens (got: $out)"
+  done
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the question title has its own full-width line"
+}
+
 # Each closed Your move row's shape: height, borders, chip word shown, title size, button height, age shown, all on one line.
 ROW_SHAPES="[...document.querySelectorAll('#moveBody article.so, #moveBody .onhold li')].map((r) => { const q = (s) => r.querySelector(s), g = getComputedStyle, b = (e) => e.getBoundingClientRect(), mid = (e) => (b(e).top + b(e).bottom) / 2, seen = (e) => Boolean(e && e.offsetParent); return [Math.round(b(r).height), g(r).borderTopWidth, g(r).borderLeftWidth, seen(q('.kind__w')) ? 'word' : 'icon', g(q('.so__t')).fontSize, b(q('.so__go')).height, seen(q('.so__ago')) ? 'age' : 'no age', Math.abs(mid(q('.so__t')) - mid(q('.so__go'))) < 2 ? 'one line' : 'two lines'].join(' '); })"
 
@@ -3758,6 +3779,7 @@ fm_test_run \
   test_page_text_uses_only_the_type_tokens \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_page_every_closed_row_in_your_move_has_one_shape \
+  test_page_the_question_title_has_its_own_line \
   test_page_answering_never_moves_what_is_under_the_pointer \
   test_page_undo_takes_back_the_last_answer_by_mouse_and_keys \
   test_page_the_first_click_below_an_answered_card_lands \

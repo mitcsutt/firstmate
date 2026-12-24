@@ -1646,13 +1646,15 @@ body > .sr-only { top: 0; left: 0; }
 .qgroup__h .onhold summary { padding: 0 2px; font-size: var(--t-sm); }
 .qgroup--empty .qgroup__h { margin-bottom: 2px; }
 .so__head > .grow { flex: 1; }
-/* One card shape on the one-screen view: kind chip, title and age on one line; the body runs full width under them. */
+/* One card shape on the one-screen view: kind chip and age on one line; the title and body run full width under them. */
 @container app (min-width: 1280px) {
   #view-now .q:not(.clear) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 10px; align-items: start; }
   #view-now .q:not(.clear) > * { grid-column: 1 / -1; }
   #view-now .q:not(.clear) > .q__head { display: contents; }
   #view-now .q__head > .kind { grid-column: 1; grid-row: 1; }
-  #view-now .q:not(.clear) > .q__title { grid-column: 2; grid-row: 1; align-self: center; }
+  #view-now .q:not(.clear) > .q__title { grid-row: 2; margin-top: 6px; }
+  /* With the chip line hidden, row 1 must not stay empty, or the grid places the answer above the title. */
+  #view-now #paneMove:is([data-fit="2"], [data-fit="3"]) .q:not(.clear) > .q__title { grid-row: 1; margin-top: 0; }
   #view-now .q__head > .tag { grid-column: 3; grid-row: 1; align-self: center; }
   #view-now .q__head > .q__meta { grid-column: 4; grid-row: 1; align-self: center; white-space: nowrap; }
 }
