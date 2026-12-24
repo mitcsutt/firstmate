@@ -3,7 +3,8 @@
 # throwaway Herdr app home: a fresh layout gets the firstmate block, and an
 # existing block has only its root set to the --root given. The mod's dashboard
 # client (kit/fmdash.js, which imports nothing) runs under node with stubs for
-# the sign-off list. Herdr is never run.
+# the sign-off list, and the fleet list (crew.js) with stubs for Herdr's
+# modules. Herdr is never run.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -15,6 +16,9 @@ KIT="$ROOT/herdr-mod/firstmate-sidebar/kit/fmdash.js"
 
 SIDEBAR="$ROOT/bin/fm-herdr-sidebar.sh"
 APP_HOME=/tmp/fm-fm-dash-internal-host-config
+TMP_ROOT=$(fm_test_tmproot fm-herdr-sidebar)
+# Never the real app home, whatever a test forgets to set.
+export HERDR_APP_HOME="$APP_HOME"
 
 fresh_home() {
   rm -rf /tmp/fm-fm-dash-internal-host-config
@@ -140,7 +144,65 @@ test_an_older_dashboard_without_a_fleet_lists_no_fleet() {
   pass "an older dashboard without a fleet lists no fleet"
 }
 
+# Prints what the fleet list shows, one line per text, then `height <px>`.
+render_fleet() {  # <snapshot json> [live crew terminals json]
+  local dir="$TMP_ROOT/render" m
+  if [ ! -d "$dir" ]; then
+    mkdir -p "$dir/node_modules"
+    cp -R "$ROOT/herdr-mod/firstmate-sidebar" "$dir/mod"
+    echo '{"type":"module"}' > "$dir/package.json"
+    for m in gpui-kit gpui-base herdr; do
+      mkdir -p "$dir/node_modules/$m"
+      echo '{"type":"module","exports":"./index.js"}' > "$dir/node_modules/$m/package.json"
+      cp "$ROOT/tests/fixtures/fm-herdr-sidebar-stubs.mjs" "$dir/node_modules/$m/index.js"
+    done
+  fi
+  SNAP=$1 TERMINALS=${2:-[]} "$NODE" --input-type=module -e "
+    const { Crew } = await import('$dir/mod/crew.js');
+    const { slim } = await import('$dir/mod/kit/fmdash.js');
+    const { lines } = await import('$dir/node_modules/herdr/index.js');
+    const crew = new Crew({ status: 'live', snap: slim(JSON.parse(process.env.SNAP)) });
+    console.log(lines(crew.list({})).join('\n'));
+    console.log('height ' + crew.height());"
+}
+
+fleet_of() {  # <own workers json> <second mates json>
+  jq -nc --argjson own "$1" --argjson mates "$2" \
+    '{asks:[],now:[],fleet:{counts:null,homes:([{id:"main",label:"Firstmate",kind:"main",reachable:true,open:null,workers:$own}] + $mates)}}'
+}
+
+BUSY_MATE='[{"id":"mate-a","label":"mate-a","kind":"secondmate","reachable":true,"open":null,"workers":[{"id":"fm-b","title":"Fix the cart","state":"working","detail":"","since":null}]}]'
+
+test_an_empty_own_block_is_left_out_beside_second_mates() {
+  [ -n "$NODE" ] || { pass "an empty own block is left out # SKIP node not found"; return; }
+  local out
+  out=$(render_fleet "$(fleet_of '[]' "$BUSY_MATE")") || fail "node"
+  assert_equals $'SECONDMATES\n1\nmate-a\n1 running\n└\nFix the cart\nrunning\nheight 118' "$out" "only the second mate and its worker are listed, and no room is kept for the block"
+  pass "the main home's empty block is left out beside second mates"
+}
+
+test_own_workers_keep_their_block() {
+  [ -n "$NODE" ] || { pass "own workers keep their block # SKIP node not found"; return; }
+  local out
+  out=$(render_fleet "$(fleet_of '[{"id":"fm-a","title":"Pick a window","state":"working","detail":"","since":null}]' "$BUSY_MATE")") || fail "node"
+  assert_contains "$out" $'FLEET\n1\nPick a window\nrunning' "the main home's worker is listed under its own heading"
+  out=$(render_fleet "$(fleet_of '[]' "$BUSY_MATE")" '[{"address":"t1","state":"live","status":"working","title":"","labels":{"firstmate.task":"fm-new"}}]') || fail "node"
+  assert_contains "$out" $'FLEET\n1\nnew\nworking' "a crew terminal the dashboard does not list yet keeps the block"
+  pass "own workers keep their block"
+}
+
+test_nothing_anywhere_says_so_once() {
+  [ -n "$NODE" ] || { pass "nothing anywhere says so # SKIP node not found"; return; }
+  local out
+  out=$(render_fleet "$(fleet_of '[]' '[]')") || fail "node"
+  assert_equals 1 "$(grep -c 'No workers running' <<<"$out")" "one line says nothing is running"
+  pass "with no second mates and no workers one line says nothing is running"
+}
+
 fm_test_run \
+  test_an_empty_own_block_is_left_out_beside_second_mates \
+  test_own_workers_keep_their_block \
+  test_nothing_anywhere_says_so_once \
   test_the_fleet_list_comes_from_the_streams_fleet \
   test_an_older_dashboard_without_a_fleet_lists_no_fleet \
   test_install_adds_the_block_to_a_layout_without_one \

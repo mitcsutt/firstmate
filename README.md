@@ -58,7 +58,7 @@ The full reference is the "Captain surface" section of `docs/configuration.md`.
 `herdr-mod/firstmate-sidebar/` is a mod for the [Herdr](https://herdr.dev) desktop app: one accordion at the bottom of the sidebar, one line when closed, `cmd-u` toggles it.
 
 - **Needs you:** the dashboard's open asks, in its order. Click a row for the card: options, context, a note box, **Send**, **Snooze**, **Not doing this**, and **Copy** for a command ask. **Dashboard ↗** opens the page, and a toast appears for each new ask while Herdr is in front.
-- **Secondmates and Crew:** each secondmate with its crew nested under it, then the main crew. Click a row to peek at its terminal, **Here**/**Hide** to keep or park it. A crew terminal that goes blocked gets a red "needs you" badge and an alert.
+- **Secondmates and Crew:** each secondmate with its crew nested under it, then the main crew when it has any. Click a row to peek at its terminal, **Here**/**Hide** to keep or park it. A crew terminal that goes blocked gets a red "needs you" badge and an alert.
 
 Requirements: Herdr, `jq`, and a running firstmate dashboard (`bin/fm-dashboard.sh ensure`, see above) that has the summary stream and Herdr client header; without one the block shows "Dashboard not running". The mod reads the dashboard port from `state/dashboard/server.json` and the crew from `state/`, so there is no port to configure.
 

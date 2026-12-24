@@ -216,11 +216,21 @@ export class Crew {
     return this.topCrew().filter((c) => !ids.has(taskOf(c)));
   }
 
-  rowCount() {
-    const f = this.fleet;
-    if (!f) return this.crew().length;
+  // Rows of the main home's own block. An empty one is left out beside second mates, where "No
+  // workers running" would read as if none of theirs were running either.
+  ownRows(f) {
     const ids = new Set([...f.crew, ...f.mates.flatMap((m) => m.workers)].map((w) => w.id));
-    return f.mates.length + f.mates.reduce((n, m) => n + m.workers.length, 0) + f.crew.length + this.unlisted(ids).length;
+    const unlisted = this.unlisted(ids);
+    const count = f.crew.length + unlisted.length;
+    return { unlisted, count, hidden: f.mates.length > 0 && !count };
+  }
+
+  height() {
+    const f = this.fleet;
+    const own = f && this.ownRows(f);
+    const rows = f ? f.mates.length + f.mates.reduce((n, m) => n + m.workers.length, 0) + own.count : this.crew().length;
+    const empties = (this.mates.length ? 0 : 1) + (own?.hidden || this.topCrew().length ? 0 : 1);
+    return rows * 44 + (own?.hidden ? 1 : 2) * 30 + empties * 22;
   }
 
   list(t) {
@@ -233,7 +243,6 @@ export class Crew {
         .child(heading("crew", "CREW", top.length, t))
         .children(top.length ? top : [empty("No crew running")]);
     }
-    const ids = new Set([...f.crew, ...f.mates.flatMap((m) => m.workers)].map((w) => w.id));
     const mates = f.mates.flatMap((m) => {
       const prompt = this.mateCrew(m).filter(blocked).length;
       const need = Math.max(m.need, prompt);
@@ -249,12 +258,14 @@ export class Crew {
         onOpen: (cx) => this.openMate(m, cx),
       }, t), ...m.workers.map((w) => this.workerRow(w, t, 12))];
     });
-    const top = [...f.crew.map((w) => this.workerRow(w, t, 0)), ...this.unlisted(ids).map((c) => this.crewRow(c, t, 0))];
+    const own = this.ownRows(f);
+    const top = [...f.crew.map((w) => this.workerRow(w, t, 0)), ...own.unlisted.map((c) => this.crewRow(c, t, 0))];
     return v_flex()
       .gap(1)
       .child(heading("mates", "SECONDMATES", f.mates.length, t))
       .children(mates.length ? mates : [empty("No secondmates")])
-      .child(heading("crew", "FLEET", top.length, t))
-      .children(top.length ? top : [empty("No workers running")]);
+      .when(!own.hidden, (el) => el
+        .child(heading("crew", "FLEET", top.length, t))
+        .children(top.length ? top : [empty("No workers running")]));
   }
 }

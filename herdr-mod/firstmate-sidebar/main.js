@@ -83,11 +83,7 @@ export default class Firstmate extends View {
     if (!props()?.auto) return;
     let block;
     if (!this.open) block = { px: HEADER_PX };
-    else {
-      const crew = this.crew;
-      const empties = (crew.mates.length ? 0 : 1) + (crew.topCrew().length ? 0 : 1);
-      block = { px: Math.min(OVERVIEW_MAX_PX, HEADER_PX + this.asks.height(!this.folds.asks.open) + (this.folds.signoff.open ? this.signoffs.height() : this.signoffs.view().length ? 30 : 0) + crew.rowCount() * 44 + 2 * 30 + empties * 22 + 16) };
-    }
+    else block = { px: Math.min(OVERVIEW_MAX_PX, HEADER_PX + this.asks.height(!this.folds.asks.open) + (this.folds.signoff.open ? this.signoffs.height() : this.signoffs.view().length ? 30 : 0) + this.crew.height() + 16) };
     const key = JSON.stringify(block);
     if (key === this.size) return;
     this.size = key;

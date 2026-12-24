@@ -27,7 +27,8 @@ paths, `ui.js` view helpers), `attach.sh` (opens a secondmate's tmux window in a
   in `kit/fmdash.js` (false: full stream and Origin header). Needs a dashboard that has the summary
   view and the Herdr client header.
 - **Secondmates**, each with its own workers nested under it, then **Fleet**: the main home's
-  workers, both from the stream's `fleet`. A mate the dashboard cannot reach shows "not answering"
+  workers, both from the stream's `fleet`. **Fleet** is left out when it is empty and there are
+  secondmates. A mate the dashboard cannot reach shows "not answering"
   and why; clicking a mate opens its window from its published open handle. A worker row shows its
   state and age; when Herdr has its terminal (label `firstmate.task`) a click peeks and Here/Hide keeps
   or parks it, and a crew terminal live in Herdr that the fleet does not list still shows. A crew
