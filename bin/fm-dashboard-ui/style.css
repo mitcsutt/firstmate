@@ -911,8 +911,6 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 .fact--sm { height: 20px; font-size: var(--t-xs); }
 .onhold { margin-top: 12px; }
 .onhold summary { cursor: pointer; color: var(--text-3); font-size: var(--t-md); padding: 4px 2px; }
-.onhold li { display: flex; gap: 8px; align-items: center; padding: 6px 4px; font-size: var(--t-md); color: var(--text-2); border-top: 1px solid var(--line); }
-.onhold li .grow { flex: 1; }
 .onhold ul { list-style: none; margin: 4px 0 0; padding: 0; }
 .points { margin: 10px 0 0 26px; padding-left: 18px; color: var(--text-2); font-size: var(--t-md); display: grid; gap: 3px; }
 @container app (max-width: 640px) { .it { grid-template-columns: 26px minmax(0, 1fr); } .it__side { grid-column: 2; justify-content: flex-start; padding-top: 6px; } .it__menu, .it__alert { grid-column: 1 / 3; } .so__sum, .thing { margin-left: 0; } }
@@ -1457,8 +1455,7 @@ body > .sr-only { top: 0; left: 0; }
   #view-now .so[data-open="false"] { padding: 4px 6px 4px 4px; box-shadow: none; }
   #view-now .so[data-open="false"] + .so { margin-top: 4px; }
   #view-now .so[data-open="false"] .so__head { flex-wrap: nowrap; gap: 6px; }
-  #view-now .so[data-open="false"] .kind { flex: none; height: 22px; padding: 0 5px; }
-  #view-now .so[data-open="false"] .kind__w,
+  #view-now .so[data-open="false"] .kind { flex: none; height: 22px; }
   #view-now .so[data-open="false"] .so__head > .grow,
   #view-now .so[data-open="false"] .so__meta,
   #view-now .so[data-open="false"] > .so__who,
@@ -1648,10 +1645,7 @@ body > .sr-only { top: 0; left: 0; }
 .qgroup__h .onhold[open] { flex-basis: 100%; margin-left: 0; }
 .qgroup__h .onhold summary { padding: 0 2px; font-size: var(--t-sm); }
 .qgroup--empty .qgroup__h { margin-bottom: 2px; }
-.so__head--held { display: flex; gap: 8px; align-items: center; }
-.so__head--held .so__t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); color: var(--text); }
-.so__head--held .grow { display: none; }
-.so--later .so__head .grow { flex: 1; }
+.so__head > .grow { flex: 1; }
 /* One card shape on the one-screen view: kind chip, title and age on one line; the body runs full width under them. */
 @container app (min-width: 1280px) {
   #view-now .q:not(.clear) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 10px; align-items: start; }
@@ -1670,7 +1664,7 @@ body > .sr-only { top: 0; left: 0; }
 .receipt--fail .receipt__t { white-space: normal; }
 .receipt--fail > .ico { color: var(--warn); }
 /* Narrow panes: the title keeps its room, and the PR tabs stay inside their pane. */
-@container w-move (max-width: 480px) { #view-now .q__asked { display: none; } #view-now .q__title { text-wrap: wrap; } }
+@container w-move (max-width: 480px) { #view-now .q__asked, #view-now .so[data-open="false"] .kind__w { display: none; } #view-now .so[data-open="false"] .kind { padding: 0 5px; } #view-now .q__title { text-wrap: wrap; } }
 @container w-prs (max-width: 420px) { #view-now .pseg button { padding: 0 5px; } }
 /* Live changes that wait while the captain works in Your move. */
 .pane__new { height: 22px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font: inherit; font-size: var(--t-xs); font-weight: 600; cursor: pointer; white-space: nowrap; }

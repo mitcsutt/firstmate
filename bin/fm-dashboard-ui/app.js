@@ -379,7 +379,7 @@ function itemFrom(i, prev) {
     id: i.id, state, kind: i.kind, owner: i.owner, project: i.project || i.repo || (i.owner ? i.owner + ' home' : null),
     title: voice(i.headline || i.title), full: i.title, summary: i.summary ? voice(i.summary) : null, lines, fields: fl, updated, gate, dated, person: !!(w && w.kind === 'person'),
     blockers: w && w.kind === 'work' ? w.items : null, question: i.question || null, qAsk: qAsk ? qAsk.id : null,
-    refs: (i.links || []).map(refFrom), age: state === 'flight' ? 'being worked on' : created ? 'added ' + ageOf(created) : '',
+    refs: (i.links || []).map(refFrom), created, age: state === 'flight' ? 'being worked on' : created ? 'added ' + ageOf(created) : '',
     old: (updated || created) ? NOW() - (updated || created) > 14 * DAY : false, work: state === 'flight' ? null : work, wasWork: prev && (prev.work || prev.wasWork) || null,
     startNote: prev ? prev.startNote : '',
   };
@@ -769,14 +769,15 @@ function clearEl(fresh) {
 function renderLater() {
   const more = $('#clearMore');
   const soft = S.mode === 'focus' && !cur()?.soft ? softAsks() : [];
-  const calls = S.backlog.filter((it) => groupOf(it) === 'call').length;
+  const callItems = S.backlog.filter((it) => groupOf(it) === 'call'), calls = callItems.length;
+  const oldest = (list) => Math.min(...list.map((x) => x.created).filter(Number.isFinite));
   const cards = [];
-  const laterCard = (id, title, label, fn) => h('article', { class: 'so so--later', id }, h('div', { class: 'so__head' },
+  const laterCard = (id, title, at, label, fn) => h('article', { class: 'so so--later', id, 'data-open': 'false' }, h('div', { class: 'so__head' },
     h('span', { class: 'kind kind--soft' }, ico('layers', 'ico--sm'), h('span', { class: 'kind__w' }, 'Backlog')),
-    h('h3', { class: 'so__t' }, title), h('span', { class: 'grow' }), h('span', { class: 'so__meta' }, 'no rush'),
+    h('h3', { class: 'so__t', title }, title), h('span', { class: 'grow' }), h('span', { class: 'so__meta' }, 'no rush'), soAgo(at, 'oldest added'),
     h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', onclick: fn }, label)));
-  if (soft.length) cards.push(laterCard('later-soft', `${plural(soft.length, 'backlog call')} when you have time`, 'Go through them', startSoft));
-  if (calls) cards.push(laterCard('later-calls', `${plural(calls, 'backlog item')} ${calls === 1 ? 'waits' : 'wait'} on your call`, 'See them', () => { setView('backlog'); later(() => $('#g-call')?.focus({ preventScroll: true }), 60); }));
+  if (soft.length) cards.push(laterCard('later-soft', `${plural(soft.length, 'backlog call')} when you have time`, oldest(soft), 'Go through them', startSoft));
+  if (calls) cards.push(laterCard('later-calls', `${plural(calls, 'backlog item')} ${calls === 1 ? 'waits' : 'wait'} on your call`, oldest(callItems), 'See them', () => { setView('backlog'); later(() => $('#g-call')?.focus({ preventScroll: true }), 60); }));
   more.replaceChildren(...(cards.length ? [h('div', { class: 'qgroup', id: 'grp-later' }, h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t' }, 'When you have time'), h('span', { class: 'count' }, cards.length)), cards)] : []));
   more.hidden = !cards.length;
 }
@@ -2935,6 +2936,8 @@ function soActions(r) {
   } else kids.push(h('button', { type: 'button', class: 'btn btn--sm btn--quiet', style: 'margin-top:6px', onclick: () => { SO.notes.add(key); SO.focus = 'note'; renderSignoff(); } }, '+ Add a note to your answer'));
   return kids;
 }
+// The age at the end of a closed row whose wait is not on the captain's clock, so it never turns amber.
+const soAgo = (at, what) => (Number.isFinite(at) ? h('span', { class: 'so__ago age', title: `${what} ${ago(at)}` }, short(NOW() - at)) : null);
 function soCard(r) {
   const st = subj(r);
   const open = soOpen(r.id);
@@ -3023,10 +3026,10 @@ function queueGroup(g) {
   const oldest = waiting.reduce((m, r) => Math.min(m, Date.parse(r.created_at) || Infinity), Infinity);
   // A group's folded count sits on its own header line; an empty group is that one quiet line.
   const fold = held.length ? h('details', { class: 'onhold', open: foldOf('onhold:' + g, false) || null, ontoggle: (e) => setFold('onhold:' + g, e.target.open) }, h('summary', null, t.heldTitle(held.length)),
-    h('ul', null, held.map((r) => { const at = Date.parse(r.created_at); return h('li', { 'data-key': r.id, class: 'so__head so__head--held' },
-      h('span', { class: 'kind ' + subj(r).cls }, ico(subj(r).icon, 'ico--sm'), h('span', { class: 'kind__w' }, subj(r).tag)), h('span', { class: 'so__t' }, voice(r.title)), h('span', { class: 'grow' }),
-      Number.isFinite(at) ? h('span', { class: 'so__meta' }, short(NOW() - at)) : null,
-      h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', onclick: () => soResume(r) }, t.back(r))); }))) : null;
+    h('ul', null, held.map((r) => { const at = Date.parse(r.created_at); return h('li', { 'data-key': r.id, class: 'so', 'data-open': 'false' }, h('div', { class: 'so__head' },
+      h('span', { class: 'kind ' + subj(r).cls, title: subj(r).tag }, ico(subj(r).icon, 'ico--sm'), h('span', { class: 'kind__w' }, subj(r).tag)), h('span', { class: 'so__t', title: voice(r.title) }, voice(r.title)), h('span', { class: 'grow' }),
+      Number.isFinite(at) ? h('span', { class: 'so__meta' }, ago(at)) : null, soAgo(at, 'filed'),
+      h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', onclick: () => soResume(r) }, t.back(r)))); }))) : null;
   return h('div', { class: 'qgroup' + (shown.length ? '' : ' qgroup--empty'), id: 'grp-' + g },
     h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t', id: 'h-' + g, title: t.tip() }, t.title), h('span', { class: 'count' }, waiting.length),
       Number.isFinite(oldest) && g === 'signoff' ? h('span', { class: 'age ' + ageCls(NOW() - oldest) }, `oldest ${short(NOW() - oldest)}`) : null,
