@@ -2026,6 +2026,25 @@ noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a decl
   printf '%s\n' "$home"
 }
 
+test_an_exited_worker_an_open_question_names_waits_on_the_captain() {
+  local home url body now
+  home=$(dash_home exitasked)
+  now=$(date +%s)
+  jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '
+    def wk($id): {id:$id, kind:"ship", project:"acme/web", title:("Task " + $id), state:"unknown", detail:("backend target gone: fm:" + $id), since:($now-7200),
+      last_event_at:($now-600), open:{backend:"tmux", target:("fm:" + $id)}, notes:[]};
+    {generated:$gen, valid:true, workers:[wk("fm-gone-asked"), wk("fm-gone")],
+     endpoints:[["fm-gone-asked","fm-gone"][] | {id:., endpoint:{target:("fm:" + .), exists:false, status:"absent"}}]}' > "$home/state/home-summary.json"
+  ask "$home" add --kind question --title "Retry the exited task?" --task fm-gone-asked --option "Retry it" --option "Drop it" >/dev/null || fail "add question"
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals 'fm-gone|waiting|true|none fm-gone-asked|blocked|false|Q1' \
+    "$(jq -r '[.fleet.homes[0].workers[] | [.id, .state, .ended, .ask // "none"] | map(tostring) | join("|")] | sort | join(" ")' <<<"$body")" \
+    "an exited worker that an open question names waits on the captain, and any other exited one is ended"
+  assert_equals '1|1' "$(jq -r '.fleet.counts | [.blocked, .ended] | map(tostring) | join("|")' <<<"$body")" "the counts say the same"
+  pass "an exited worker an open question names waits on the captain"
+}
+
 test_crew_counts_only_crew_that_need_the_captain() {
   local home url body sum out
   home=$(noisy_crew_home noisy-crew)
@@ -3701,6 +3720,7 @@ fm_test_run \
   test_page_pr_rows_dismiss_and_send_in_place \
   test_page_an_open_pr_composer_stays_put_through_a_refresh \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
+  test_an_exited_worker_an_open_question_names_waits_on_the_captain \
   test_crew_counts_only_crew_that_need_the_captain \
   test_a_crate_on_the_band_ship_names_its_crew_in_place \
   test_the_stylesheet_uses_only_the_type_tokens \

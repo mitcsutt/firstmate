@@ -576,13 +576,13 @@ export function fleetWorkers(sum, skip = new Set()) {
 export const TANGLED = 'Tangled in the rigging: Firstmate is untangling it.';
 const tangledBy = (who) => (who && who !== 'Firstmate' ? `Tangled in the rigging: ${who} is untangling it.` : TANGLED);
 
-// A stuck worker needs the captain only when an open dashboard question names its task, and
-// then carries that question's id; any other stuck worker is its home's own work (Firstmate's
+// A stuck or exited worker needs the captain only when an open dashboard question names its task,
+// and then carries that question's id; any other stuck worker is its home's own work (Firstmate's
 // here, or the second mate's that runs it). One whose session has closed is ended, not stuck.
 export function captainsOrOurs(w, asked, who = 'Firstmate') {
-  if (w.state !== 'blocked') return w;
   const ask = asked.get(w.id);
-  if (ask) return { ...w, ended: false, ask };
+  if (ask && (w.ended || w.state === 'blocked')) return { ...w, state: 'blocked', ended: false, ask };
+  if (w.state !== 'blocked') return w;
   if (w.ended) return { ...w, state: 'waiting', stuck: w.detail || null };
   return { ...w, state: 'working', tangled: true, stuck: w.detail || null, detail: tangledBy(who) };
 }
