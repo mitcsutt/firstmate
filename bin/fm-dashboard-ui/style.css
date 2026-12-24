@@ -1499,8 +1499,8 @@ body > .sr-only { top: 0; left: 0; }
   #view-now #paneMove[data-fit="3"] .so[data-open="false"] .kind { height: 20px; }
   #view-now #paneMove[data-fit="3"] .so[data-open="false"] .so__fold { height: 22px; width: 22px; }
 }
-/* In a narrow Your move a row's go-ahead takes its short label, so the title keeps its room. */
-@container w-move (max-width: 480px) {
+/* A row's go-ahead says in full what it does; only a Your move dragged narrower than its default takes the short label. */
+@container w-move (max-width: 400px) {
   #view-now .so .go__l { display: none; }
   #view-now .so .go__s { display: inline; }
   #view-now .so[data-open="false"] .so__go { padding: 0 8px; }

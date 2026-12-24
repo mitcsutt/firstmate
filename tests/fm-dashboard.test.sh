@@ -2306,6 +2306,23 @@ test_page_send_can_be_reached_with_the_drawer_open() {
   pass "Send can be reached with the drawer open"
 }
 
+test_page_a_sign_off_button_says_what_it_does_at_1280() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home golabel)
+  ask "$home" add --kind signoff --subject plan --title "Gate A, preview deploy to the shared cluster" --item "Gate A plan" >/dev/null || fail "add sign-off"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-golabel-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1280 800 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  out=$(page_js "return [document.querySelector('#Q1 .so__go').innerText.trim(), $GO_LABELS_CUT, document.querySelector('#Q1 .so__t').getBoundingClientRect().width > 120].join('|')")
+  assert_contains "$out" "Approve: build it|0/1|true" "at 1280 a sign-off button shows its whole label and the title keeps its room"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a sign-off button says what it does at 1280"
+}
+
 # Each closed Your move row's shape: height, borders, chip word shown, title size, button height, age shown, all on one line.
 ROW_SHAPES="[...document.querySelectorAll('#moveBody article.so, #moveBody .onhold li')].map((r) => { const q = (s) => r.querySelector(s), g = getComputedStyle, b = (e) => e.getBoundingClientRect(), mid = (e) => (b(e).top + b(e).bottom) / 2, seen = (e) => Boolean(e && e.offsetParent); return [Math.round(b(r).height), g(r).borderTopWidth, g(r).borderLeftWidth, seen(q('.kind__w')) ? 'word' : 'icon', g(q('.so__t')).fontSize, b(q('.so__go')).height, seen(q('.so__ago')) ? 'age' : 'no age', Math.abs(mid(q('.so__t')) - mid(q('.so__go'))) < 2 ? 'one line' : 'two lines'].join(' '); })"
 
@@ -3885,6 +3902,7 @@ fm_test_run \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_page_a_pr_just_sent_leads_the_drawer \
   test_page_send_can_be_reached_with_the_drawer_open \
+  test_page_a_sign_off_button_says_what_it_does_at_1280 \
   test_page_every_closed_row_in_your_move_has_one_shape \
   test_page_the_question_title_has_its_own_line \
   test_page_answering_never_moves_what_is_under_the_pointer \
