@@ -25,6 +25,8 @@
   let deckModal = null;
 
   const word = (s, reachable = true) => (reachable ? WORD[s] : `Last seen ${WORD[s].toLowerCase()}`);
+  // A worker's word as Crew shows it (Snagged, Idle, Quiet), for the ship's pop-up and tooltips.
+  const crewWord = (w, reachable = true) => (reachable ? FmOrder.CREW_WORD[FmOrder.crewState(w)] || WORD[w.state] : word(w.state, false));
   const ago = (iso) => {
     const t = Date.parse(iso);
     if (!Number.isFinite(t)) return 'a while';
@@ -37,7 +39,15 @@
   const homeName = (hm) => (hm.kind === 'main' ? 'Firstmate' : hm.label);
   const sortW = (ws) => [...ws].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || String(a.since || '').localeCompare(String(b.since || '')));
   const busy = (hm) => hm.workers.some((w) => w.state === 'working' || w.state === 'blocked' || w.state === 'waiting');
-  const matches = (w) => (!F.states.size || F.states.has(w.state)) && (!F.project || w.project === F.project);
+  // The Running chip means order.cjs isRunning, as every other surface does; the rest are raw states.
+  const inState = (w, s) => (s === 'working' ? FmOrder.isRunning(w) : w.state === s);
+  const matches = (w) => (!F.states.size || [...F.states].some((s) => inState(w, s))) && (!F.project || w.project === F.project);
+  // Every fleet view draws and counts live workers only; an ended one is listed only in Crew.
+  function liveFleet(fleet) {
+    if (!fleet || !Array.isArray(fleet.homes)) return fleet;
+    const c = fleet.counts || {};
+    return { ...fleet, counts: { ...c, workers: (c.workers || 0) - (c.ended || 0) }, homes: fleet.homes.map((hm) => ({ ...hm, workers: hm.workers.filter(FmOrder.isLive) })) };
+  }
   const filterCount = () => F.homes.size + F.states.size + (F.project ? 1 : 0) + (F.hideIdle ? 1 : 0);
   // In the widget layout the fleet has no fold: its gutters and Expand do that job.
   const widgets = () => Boolean(D && D.widgets && D.widgets());
@@ -50,7 +60,7 @@
     if (!c.workers) return [['', 'All quiet. Nothing running.']];
     const parts = [];
     if (c.blocked) parts.push(['need', `${c.blocked} need${c.blocked === 1 ? 's' : ''} you`]);
-    if (c.working) parts.push(['', `${c.working} running`]);
+    if (c.running) parts.push(['', `${c.running} running`]);
     if (c.waiting) parts.push(['', `${c.waiting} waiting`]);
     if (c.done) parts.push(['', `${c.done} ready`]);
     if (c.failed) parts.push(['', `${c.failed} stopped`]);
@@ -94,12 +104,13 @@
     onMore: () => setModal(true),
   });
   const deckOpts = (mode) => ({
-    mode, ago, word, reduced: () => D.reduced(),
+    mode, ago, word, crewWord, reduced: () => D.reduced(),
     active: () => decky() && (mode === 'modal' ? F.modal : !F.modal && bandOpen()),
     onWorker: (id) => openWorker(id),
     onHome: (id) => { if (F.homes.size === 1 && F.homes.has(id)) F.homes.clear(); else { F.homes.clear(); F.homes.add(id); } update(); },
     onMore: () => setModal(true),
     onCaptain: () => nextNeed(),
+    onCrewRow: mode === 'band' ? (id) => D.goWorker(id) : null,
     onView: mode === 'band' ? (v) => saveZoom(v) : null,
     // The full view's key floats over the top of the scene; the Ship frames itself below it.
     inset: () => { const k = $('#flModalKey'); return mode === 'modal' && !k.hidden ? k.offsetTop + k.offsetHeight + 8 : 0; },
@@ -113,9 +124,9 @@
     const tot = Math.max(1, c.workers);
     const bar = D.h('span', { class: 'fl-strip__bar fl-long', 'aria-hidden': 'true' });
     for (const s of ORDER) if (c[s]) { const i = D.h('i', { class: `s-${s}` }); i.style.width = `${(c[s] / tot) * 100}%`; bar.append(i); }
-    put(st, bar, D.h('span', { class: 'fl-long' }, `${c.working} running`),
+    put(st, bar, D.h('span', { class: 'fl-long' }, `${c.running || 0} running`),
       c.blocked ? D.h('span', { class: 'fl-bad' }, `${c.blocked} need${c.blocked === 1 ? 's' : ''} you`) : null,
-      D.h('span', { class: 'fl-short' }, D.h('span', { class: 'fl-dot s-working' }), ` ${c.working}`),
+      D.h('span', { class: 'fl-short' }, D.h('span', { class: 'fl-dot s-working' }), ` ${c.running || 0}`),
       c.unreachable ? D.ico('alert', 'ico--sm') : null);
     st.setAttribute('aria-label', `Fleet: ${sentence(c)}. Open the fleet summary.`);
     st.setAttribute('aria-expanded', String(F.pop));
@@ -159,7 +170,7 @@
     box.append(D.h('span', { class: 'fl-filters__l' }, 'Mate'));
     for (const hm of f.homes) box.append(chip(homeName(hm), F.homes.has(hm.id), () => toggle(F.homes, hm.id), hm.workers.length));
     box.append(D.h('span', { class: 'fl-filters__sep' }), D.h('span', { class: 'fl-filters__l' }, 'State'));
-    for (const s of ORDER) box.append(chip(WORD[s], F.states.has(s), () => toggle(F.states, s), f.counts[s] || 0));
+    for (const s of ORDER) box.append(chip(WORD[s], F.states.has(s), () => toggle(F.states, s), f.counts[s === 'working' ? 'running' : s] || 0));
     box.append(D.h('span', { class: 'fl-filters__sep' }));
     const projects = [...new Set(f.homes.flatMap((hm) => hm.workers.map((w) => w.project).filter(Boolean)))].sort();
     box.append(D.h('select', { 'aria-label': 'Project', onchange: (e) => { F.project = e.target.value; update(); } },
@@ -222,7 +233,7 @@
 
   /* ---------- details panel ---------- */
   function findWorker(id) {
-    for (const hm of F.fleet.homes) for (const w of hm.workers) if (w.id === id) return [hm, w];
+    for (const hm of (F.raw || F.fleet).homes) for (const w of hm.workers) if (w.id === id) return [hm, w];
     return null;
   }
   // Steps through what needs the captain, so the band answers "which one?" without a search.
@@ -409,7 +420,7 @@
     F.prev = now;
   }
   function update(fleet) {
-    if (fleet !== undefined) F.fleet = fleet;
+    if (fleet !== undefined) { F.raw = fleet; F.fleet = liveFleet(fleet); }
     if (!F.fleet || !Array.isArray(F.fleet.homes)) return;
     renderStrip();
     renderPop();

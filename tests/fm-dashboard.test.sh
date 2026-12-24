@@ -1796,7 +1796,7 @@ test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1
   out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); return [document.querySelector('#crewBody .hm--check') ? 'check' : 'none', r('fm-quiet').classList.contains('look-silent'), r('fm-quiet').querySelector('.state').textContent, r('fm-export').querySelectorAll('.step i.d').length, r('fm-export').querySelector('.step').getAttribute('aria-label'), r('fm-export').querySelector('.wk__line').textContent].join('|')")
-  assert_contains "$out" "check|true|Quiet|2|Step 3 of 6: Checking|Checking: tests 4 of 6" "the crew pane pins a quiet worker under being checked and shows each one's step and what it is doing"
+  assert_contains "$out" "none|true|Quiet|2|Step 3 of 6: Checking|Checking: tests 4 of 6" "the crew pane keeps a quiet worker in its own home, marked Quiet, and shows each one's step and what it is doing"
   page_js "document.querySelector('#crewBody [data-w=fm-export] .wk__hit').click(); return 1" >/dev/null
   out=$(page_js "return document.querySelector('#crewBody [data-w=fm-export] .tl')?.textContent || 'none'")
   assert_contains "$out" "working: pipeline running" "a click shows its last status lines"
@@ -1808,7 +1808,7 @@ test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
   pass "the crew pane shows each worker's stage, last sign of life and status lines"
 }
 
-noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a declared pause, are snagged, are quiet or wait on the captain, a merge question's record, and a mate whose workers have all ended
+noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a declared pause, are snagged, are quiet or wait on the captain (one of them exited), a merge question's record, and a mate whose workers have all ended
   local home mate now
   home=$(dash_home "$1")
   mate="$TMP_ROOT/$1-mate-a"
@@ -1823,7 +1823,7 @@ noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a decl
      endpoints:[ep("fm-live";"alive";"fm:fm-live"), ep("fm-exited";"absent";"fm:fm-exited"), {id:"fm-torn",endpoint:{target:null,exists:null,status:"unknown"}},
        {id:"merge-acme-web-7",endpoint:{target:null,exists:null,status:"unknown"}}, ep("fm-idle";"alive";"fm:fm-idle"), ep("fm-parked";"alive";"fm:fm-parked"),
        ep("fm-snag-done";"dead";"fm:fm-snag-done"), ep("fm-snag-live";"alive";"fm:fm-snag-live"), ep("fm-quiet";"alive";"fm:fm-quiet"),
-       ep("fm-asks";"alive";"fm:fm-asks"), {id:"mate-a",endpoint:{target:"fm:mate-a",status:"alive"}}],
+       ep("fm-asks";"alive";"fm:fm-asks"), ep("fm-exit-asked";"absent";"fm:fm-exit-asked"), {id:"mate-a",endpoint:{target:"fm:mate-a",status:"alive"}}],
      workers:[
        wk("fm-live"; "working"; {detail:"harness busy", activity:{state:"busy",at:($now-30)}, active_at:($now-30)}),
        wk("fm-exited"; "unknown"; {detail:"backend target gone: fm:fm-exited"}),
@@ -1834,7 +1834,8 @@ noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a decl
        wk("fm-snag-done"; "blocked"; {detail:"local-only done head could not be recorded"}),
        wk("fm-snag-live"; "blocked"; {detail:"named head is unreachable outside the worker copy", activity:{state:"busy",at:($now-60)}, active_at:($now-60)}),
        wk("fm-quiet"; "working"; {detail:"reading config", activity:{state:"busy",at:($now-2700)}, active_at:($now-2700), last_event_at:($now-2700)}),
-       wk("fm-asks"; "working"; {question:"Which rounding rule?"})]}' > "$home/state/home-summary.json"
+       wk("fm-asks"; "working"; {question:"Which rounding rule?"}),
+       wk("fm-exit-asked"; "blocked"; {detail:"named head cannot be verified"})]}' > "$home/state/home-summary.json"
   jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '{generated:$gen, valid:true,
      endpoints:[{id:"mate-one",endpoint:{target:"fm:mate-one",exists:false,status:"absent"}},{id:"mate-two",endpoint:{target:"fm:mate-two",exists:false,status:"absent"}},
        {id:"mate-snag",endpoint:{target:"fm:mate-snag",exists:true,status:"alive"}}],
@@ -1843,6 +1844,7 @@ noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a decl
        {id:"mate-snag",kind:"ship",title:"Mate snag",state:"blocked",detail:"daemon socket down",open:{backend:"tmux",target:"fm:mate-snag"},activity:{state:"busy",at:($now-60)},active_at:($now-60)}]}' \
     > "$mate/state/home-summary.json"
   ask "$home" add --kind question --title "Which rounding rule for acme/web?" --task fm-asks --option "Round half up" --option "Bankers rounding" >/dev/null || fail "crew ask"
+  ask "$home" add --kind question --title "Retry the exited task?" --task fm-exit-asked --option "Retry it" --option "Drop it" >/dev/null || fail "crew ask for an exited worker"
   printf '%s\n' "$home"
 }
 
@@ -1855,31 +1857,69 @@ test_crew_counts_only_crew_that_need_the_captain() {
   assert_equals 'fm-exited fm-snag-done fm-torn mate-one mate-two' "$(jq -r '[.fleet.homes[].workers[] | select(.ended) | .id] | sort | join(" ")' <<<"$body")" "a worker whose session has closed is ended, a closed one with a refused done claim included"
   assert_equals 'fm-idle' "$(jq -r '[.fleet.homes[].workers[] | select(.idle) | .id] | join(" ")' <<<"$body")" "a worker idle at its prompt says so"
   assert_equals 'Tangled in the rigging: mate-a is untangling it.' "$(jq -r '.fleet.homes[1].workers[] | select(.id == "mate-snag") | .detail' <<<"$body")" "a mate's snagged worker is the mate's to untangle"
-  assert_equals '{"workers":12,"working":5,"waiting":1,"blocked":1,"ended":5}' "$(jq -c '.fleet.counts | {workers, working, waiting, blocked, ended}' <<<"$body")" "ended workers are counted apart, not as waiting"
+  assert_equals '{"workers":13,"working":5,"running":1,"waiting":1,"blocked":2,"ended":5}' "$(jq -c '.fleet.counts | {workers, working, running, waiting, blocked, ended}' <<<"$body")" "ended workers are counted apart, not as waiting, and running is the one meaning"
+  assert_equals 'blocked|false' "$(jq -r '.fleet.homes[0].workers[] | select(.id == "fm-exit-asked") | [.state, .ended] | join("|")' <<<"$body")" "an exited worker that an open question names still waits on the captain"
   sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
-  assert_equals '{"running":1,"stuck":3,"workers_blocked":1}' "$(jq -c '.counts | {running, stuck, workers_blocked}' <<<"$sum")" "only the snagged and the quiet are being checked, and one worker waits on the captain"
+  assert_equals '{"running":1,"stuck":3,"workers_blocked":2}' "$(jq -c '.counts | {running, stuck, workers_blocked}' <<<"$sum")" "only the snagged and the quiet are being checked, and two workers wait on the captain"
+  assert_equals "$(jq -r '.fleet.counts.running' <<<"$body")" "$(jq -r '.counts.running' <<<"$sum")" "the fleet's running count is the header's"
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "noisy crew: skip page check, chrome-devtools-axi not found"; return 0; }
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-noisy-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1
   out=$(page_js "return [...document.querySelectorAll('#ctrs .ctr')].map((b) => b.dataset.go + ':' + (b.querySelector('b')?.textContent || '')).join(' ')")
-  assert_contains "$out" "running:1 crew:1" "the header counts the one worker waiting on the captain, and no stuck-or-silent counter"
+  assert_contains "$out" "running:1 crew:2" "the header counts the workers waiting on the captain, and no stuck-or-silent counter"
+  out=$(page_js "return document.querySelector('#flSub').textContent + '|' + document.querySelector('#crewSub').textContent")
+  assert_contains "$out" "1 running" "the Fleet line's running is the header's"
+  assert_contains "$out" "|8 workers" "the crew subtitle counts live workers only"
   assert_not_contains "$out" "stuck" "no stuck counter"
   out=$(page_js "const g = (sel) => [...document.querySelectorAll(sel)].map((e) => e.textContent.trim().replace(/\\s+/g, ' ')).join(' / '); return g('#crewBody .hm')")
-  assert_contains "$out" "Needs you 1" "one worker needs the captain"
-  assert_contains "$out" "Being checked 3" "three are being checked by their homes"
-  assert_contains "$out" "Firstmate and mate-a are on it" "and it says who is on them"
+  assert_contains "$out" "Needs you 2" "two workers need the captain, an exited one included"
+  assert_not_contains "$out" "Being checked" "a snagged or quiet worker is not pinned"
   assert_contains "$out" "Ended 5" "the ended ones are listed last, folded"
+  out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); const g = (e) => { let x = e.previousElementSibling; while (x && !x.classList.contains('hm')) x = x.previousElementSibling; return x ? x.querySelector('.hm__l').textContent.trim() : ''; }; return [g(r('fm-snag-live')), getComputedStyle(r('fm-snag-live')).boxShadow, g(r('mate-snag')), g(r('fm-exit-asked'))].join('|')")
+  assert_contains "$out" 'Firstmate|none|mate-a|Needs you 2' "a snagged worker sits in its own home with no accent bar; only Needs you is pinned"
   out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); return [r('fm-exited') ? 'shown' : 'folded', r('fm-idle').querySelector('.state').textContent, r('fm-idle').querySelector('.state').title, r('fm-idle').querySelector('.wk__line').textContent, r('fm-snag-live').querySelector('.state').textContent, r('fm-snag-live').querySelector('.wk__line').textContent, r('fm-quiet').querySelector('.state').textContent].join('|')")
   assert_contains "$out" "folded|Idle|Sitting at its prompt between turns: nothing is running, nothing needed from you|Idle at its prompt|Snagged|named head is unreachable outside the worker copy · Firstmate is untangling it|Quiet" "each state word says what it means"
   page_js "document.querySelector('#crewBody .hm--ended').click(); return 1" >/dev/null
   out=$(page_js "const r = document.querySelector('#crewBody [data-w=fm-exited]'); return r ? [r.querySelector('.state').textContent, r.querySelector('.wk__line').textContent].join('|') : 'none'")
   assert_contains "$out" "Ended|Its session has closed" "unfolded, an ended worker says its session has closed"
+  out=$(page_js "const r = document.querySelector('#crewBody [data-w=fm-snag-done]'); return r ? r.querySelector('.wk__line').textContent : 'none'")
+  assert_contains "$out" 'Closed with a snag: local-only done head could not be recorded' "an ended worker keeps the snag it ended with"
   page_js "document.querySelector('#crewSeg [data-crew=look]').click(); return 1" >/dev/null
   out=$(page_js "return '[' + [...document.querySelectorAll('#crewBody .wk')].map((e) => e.dataset.w).sort().join() + ']'")
-  assert_contains "$out" "[fm-asks,fm-quiet,fm-snag-live,mate-snag]" "Needs a look lists only the worker waiting on the captain and the ones being checked"
+  assert_contains "$out" "[fm-asks,fm-exit-asked]" "Needs you lists only the workers waiting on the captain"
+  out=$(page_js "return document.querySelector('#crewSeg [data-crew=look]').textContent")
+  assert_contains "$out" 'Needs you' "the filter is named for what it shows"
+  page_js "document.querySelector('#crewSeg [data-crew=running]').click(); return 1" >/dev/null
+  out=$(page_js "return '[' + [...document.querySelectorAll('#crewBody .wk')].map((e) => e.dataset.w).sort().join() + ']'")
+  assert_contains "$out" "[fm-live]" "Running shows exactly the running workers"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "the crew counts only what needs the captain, and every state says what it means"
+}
+
+test_a_crate_on_the_band_ship_names_its_crew_in_place() {
+  local home url out n
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(noisy_crew_home band-crate)
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-crate-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_js "const ids = [...document.querySelectorAll('#flDeckBand .dk-hit.dk-crew')].map((b) => b.dataset.id); return '[' + ['fm-exited', 'fm-torn', 'fm-snag-done', 'mate-one', 'mate-two'].filter((id) => ids.includes(id)).join() + ']'")
+  assert_contains "$out" "[]" "the ship draws no ended worker"
+  out=$(page_js "const b = [...document.querySelectorAll('#flDeckBand .dk-hit.dk-crate')].find((x) => /more crew/.test(x.getAttribute('aria-label'))); if (!b) return 'none'; b.click(); return 'n=' + b.querySelector('.dk-chip').textContent.slice(1)")
+  assert_contains "$out" "n=" "the band ship folds some crew into a crate"
+  n=$(sed -n 's/.*n=\([0-9]*\).*/\1/p' <<<"$out")
+  out=$(page_js "const p = document.querySelector('#flDeckBand .dk-pop'); if (!p) return 'no-pop'; const s = document.querySelector('#flDeckBand').getBoundingClientRect(), r = p.getBoundingClientRect(); return ['rows=' + p.querySelectorAll('.dk-pop__w').length, document.querySelector('#flModal').hidden ? 'band' : 'full', r.left >= s.left - 0.5 && r.right <= s.right + 0.5 && r.top >= s.top - 0.5 && r.bottom <= s.bottom + 0.5 ? 'inside' : 'outside', p.textContent.includes('Show only this mate') ? 'only' : 'no-only', [...p.querySelectorAll('.dk-pop__w span:last-child')].map((e) => e.textContent).join(',')].join('|')")
+  assert_contains "$out" "rows=$n|band|inside|no-only" "the crate opens a pop-up in the band listing each folded worker, inside the scene, with no full screen"
+  assert_not_contains "$out" "Running,Running,Running" "the pop-up uses Crew's words, not the raw state"
+  chrome-devtools-axi press Escape >/dev/null 2>&1
+  out=$(page_js "return (document.querySelector('#flDeckBand .dk-pop') ? 'open' : 'closed') + '|' + (document.activeElement.classList.contains('dk-crate') ? 'crate' : document.activeElement.className)")
+  assert_contains "$out" "closed|crate" "Esc closes it and puts focus back on the crate"
+  out=$(page_js "const b = [...document.querySelectorAll('#flDeckBand .dk-hit.dk-crate')].find((x) => /more crew/.test(x.getAttribute('aria-label'))); b.click(); const w = document.querySelector('#flDeckBand .dk-pop .dk-pop__w'); const id = w.dataset.id; w.click(); const row = document.querySelector('#crewBody [data-w=\"' + id + '\"]'); return [row ? 'row' : 'no-row', row && row.classList.contains('is-open') ? 'open' : 'shut', document.querySelector('#flModal').hidden ? 'band' : 'full'].join('|')")
+  assert_contains "$out" "row|open|band" "a worker in the pop-up opens its Crew row"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a crate on the band ship names its crew in place"
 }
 
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
@@ -3163,6 +3203,7 @@ fm_test_run \
   test_a_failed_first_read_still_hides_the_pr_counters \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
   test_crew_counts_only_crew_that_need_the_captain \
+  test_a_crate_on_the_band_ship_names_its_crew_in_place \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \

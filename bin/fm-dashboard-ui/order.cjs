@@ -115,6 +115,25 @@
     return null;
   }
 
+  // A worker whose session is still open. Every fleet view draws and counts only these.
+  const isLive = (w) => !w.ended;
+  // The one meaning of "running" on every surface: working, its session open, not idle at its
+  // prompt, and nothing for anyone to look at.
+  const isRunning = (w, nowMs = Date.now()) => w.state === 'working' && isLive(w) && !w.idle && !workerLook(w, nowMs);
+  // What a crew row, a ship pop-up or a fleet tooltip calls a worker: its look, else ended or idle,
+  // else its plain state.
+  const CREW_WORD = Object.freeze({
+    blocked: 'Needs you', stuck: 'Snagged', unknown: 'Unclear', silent: 'Quiet', ended: 'Ended', idle: 'Idle',
+    working: 'Running', waiting: 'Waiting', done: 'Ready', failed: 'Stopped',
+  });
+  function crewState(w, nowMs = Date.now()) {
+    const look = workerLook(w, nowMs);
+    if (look) return look;
+    if (w.ended) return 'ended';
+    if (w.idle && w.state === 'working') return 'idle';
+    return w.state;
+  }
+
   // The header counters. `prs` is the server's prs block and `fleet` its fleet block; either may be
   // absent. PR counters are null while the GitHub read is off or has never answered, so a reader
   // hides them rather than showing a zero it does not know; once a read has answered, a later
@@ -140,11 +159,11 @@
       prs_need_bad: known ? mine.filter((p) => p.need && p.need.level === 'bad').length : null,
       prs_asked: known ? (prs.asked || []).length : null,
       prs_merged_today: prs && Array.isArray(prs.merged_today) ? prs.merged_today.length : null,
-      running: workers.filter((w, i) => w.state === 'working' && !w.ended && !w.idle && !looks[i]).length,
+      running: workers.filter((w) => isRunning(w, now)).length,
       stuck: looks.filter((l) => l === 'stuck' || l === 'unknown' || l === 'silent').length,
       workers_blocked: looks.filter((l) => l === 'blocked').length,
     };
   }
 
-  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook, workerLook, SILENT_MS };
+  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook, workerLook, SILENT_MS, isLive, isRunning, CREW_WORD, crewState };
 }));

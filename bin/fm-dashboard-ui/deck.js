@@ -279,12 +279,12 @@
 
   const el = (tag, cls, kids) => { const e = document.createElement(tag); if (cls) e.className = cls; if (kids) e.append(...kids.filter(Boolean)); return e; };
   const txt = (tag, cls, t) => { const e = el(tag, cls); e.textContent = t; return e; };
-  const counts = (ws) => { const c = { blocked: 0, working: 0, waiting: 0, done: 0, failed: 0 }; for (const w of ws) c[w.state] = (c[w.state] || 0) + 1; return c; };
+  const counts = (ws) => { const c = { blocked: 0, working: 0, waiting: 0, done: 0, failed: 0, running: 0 }; for (const w of ws) { c[w.state] = (c[w.state] || 0) + 1; if (FmOrder.isRunning(w)) c.running += 1; } return c; };
   function sentence(ws) {
     if (!ws.length) return '';
     const c = counts(ws); const p = [];
     if (c.blocked) p.push(`${c.blocked} need${c.blocked === 1 ? 's' : ''} you`);
-    if (c.working) p.push(`${c.working} running`);
+    if (c.running) p.push(`${c.running} running`);
     if (c.waiting) p.push(`${c.waiting} waiting`);
     if (c.done) p.push(`${c.done} ready`);
     if (c.failed) p.push(`${c.failed} stopped`);
@@ -341,7 +341,20 @@
     const outside = (e) => { if (!pop.contains(e.target)) close(!e.target.closest('button, a, input, select, textarea')); };
     const x = el('button', 'dk-pop__x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.textContent = '×'; x.onclick = () => close();
     pop.append(x);
-    if (more) {
+    const wordOf = (w, reachable) => (opts.crewWord ? opts.crewWord(w, reachable) : opts.word(w.state, reachable));
+    const pickWorker = (id) => (opts.mode === 'band' && opts.onCrewRow ? opts.onCrewRow(id) : opts.onWorker(id));
+    if (more && more.workers) {
+      pop.append(el('h3', null, [txt('span', null, more.title), txt('small', null, mateName(hm))]));
+      pop.lastChild.id = id;
+      const ul = el('ul', 'dk-pop__l');
+      for (const w of more.workers) {
+        const b = el('button', `dk-pop__w s-${w.state}`); b.type = 'button'; b.dataset.id = w.id;
+        b.append(el('span', `fl-dot s-${w.state}`), txt('b', null, w.title), txt('span', null, wordOf(w, hm.reachable)));
+        b.onclick = () => { close(false); pickWorker(w.id); };
+        ul.append(el('li', null, [b]));
+      }
+      pop.append(ul);
+    } else if (more) {
       pop.append(el('h3', null, [txt('span', null, more.title)]));
       pop.lastChild.id = id;
       const ul = el('ul', 'dk-pop__l');
@@ -365,20 +378,24 @@
         const ul = el('ul', 'dk-pop__l');
         for (const w of ws) {
           const b = el('button', `dk-pop__w s-${w.state}`); b.type = 'button'; b.dataset.id = w.id;
-          b.append(el('span', `fl-dot s-${w.state}`), txt('b', null, w.title), txt('span', null, opts.word(w.state, hm.reachable)));
-          b.onclick = () => { close(false); opts.onWorker(w.id); };
+          b.append(el('span', `fl-dot s-${w.state}`), txt('b', null, w.title), txt('span', null, wordOf(w, hm.reachable)));
+          b.onclick = () => { close(false); pickWorker(w.id); };
           ul.append(el('li', null, [b]));
         }
         pop.append(ul);
       }
-      const acts = el('div', 'dk-pop__a');
-      const only = el('button', 'btn btn--sm'); only.type = 'button'; only.textContent = 'Show only this mate';
-      only.onclick = () => { close(false); opts.onHome(hm.id); };
-      acts.append(only); pop.append(acts);
+      if (opts.mode !== 'band') {
+        const acts = el('div', 'dk-pop__a');
+        const only = el('button', 'btn btn--sm'); only.type = 'button'; only.textContent = 'Show only this mate';
+        only.onclick = () => { close(false); opts.onHome(hm.id); };
+        acts.append(only); pop.append(acts);
+      }
     }
     pop.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } });
     pop.closePop = close;
     root.append(pop);
+    // The band is short and a mate can have many crew: the list scrolls inside a pop-up that fits.
+    pop.style.maxHeight = `${Math.max(80, root.getBoundingClientRect().height - 12)}px`;
     // Beside the character it is about, inside the scene, above it when there is room.
     const a = root.querySelector(`[data-k="${CSS.escape(anchorKey)}"]`);
     const R = root.getBoundingClientRect(); const A = a ? a.getBoundingClientRect() : { left: R.left + R.width / 2, top: R.top + R.height / 2, width: 0, height: 0, bottom: R.top + R.height / 2 };
@@ -1498,9 +1515,9 @@
     // ---- the buttons over the canvas: focus, clicks, names on hover ----
     function sayOf(c) {
       if (c.kind === 'captain') { const need = st.homes.reduce((n, hm) => n + live(hm.workers).filter((w) => w.state === 'blocked').length, 0); return { say: need ? `Captain (you): ${need} waiting on you. Show the next one.` : 'Captain (you): nothing is waiting on you.', name: 'Captain', word: need ? `${need} waiting on you` : 'All clear', need }; }
-      if (c.kind === 'crew') { const where = [mateName(c.hm), c.worker.project].filter(Boolean).join(', '); const word = opts.word(c.worker.state, c.hm.reachable); return { say: `${c.worker.title}: ${word} (${where})`, name: c.worker.title, word }; }
+      if (c.kind === 'crew') { const where = [mateName(c.hm), c.worker.project].filter(Boolean).join(', '); const word = opts.crewWord ? opts.crewWord(c.worker, c.hm.reachable) : opts.word(c.worker.state, c.hm.reachable); return { say: `${c.worker.title}: ${word} (${where})`, name: c.worker.title, word }; }
       if (c.kind === 'crate') {
-        if (c.more === 'mates') return { say: `${c.homes.length} more mates at work: ${c.homes.map(mateName).join(', ')}.${band ? ' Open the full fleet.' : ''}`, name: `${c.homes.length} more mates`, word: c.homes.map(mateName).join(', ') };
+        if (c.more === 'mates') return { say: `${c.homes.length} more mates at work: ${c.homes.map(mateName).join(', ')}.`, name: `${c.homes.length} more mates`, word: c.homes.map(mateName).join(', ') };
         if (c.more === 'wardroom') return { say: `${c.homes.length} more mates resting: ${c.homes.map(mateName).join(', ')}.`, name: `${c.homes.length} more resting`, word: c.homes.map(mateName).join(', ') };
         return { say: `${c.hidden.length} more crew with ${mateName(c.hm)}: ${sentence(c.hidden)}.`, name: `${c.hidden.length} more crew`, word: sentence(c.hidden) };
       }
@@ -1514,9 +1531,9 @@
     function clickOf(c) {
       if (c.kind === 'captain') return () => opts.onCaptain();
       if (c.kind === 'crew') return () => opts.onWorker(c.id);
-      if (c.kind === 'crate' && c.more === 'mates') return () => (band ? opts.onMore() : popup(root, opts, c.key, null, { title: `${c.homes.length} more mates at work`, homes: c.homes }));
+      if (c.kind === 'crate' && c.more === 'mates') return () => popup(root, opts, c.key, null, { title: `${c.homes.length} more mates at work`, homes: c.homes });
       if (c.kind === 'crate' && c.more === 'wardroom') return () => popup(root, opts, c.key, null, { title: 'Resting in the wardroom', homes: c.homes });
-      if (c.kind === 'crate') return () => (band ? opts.onMore(c.home) : popup(root, opts, c.key, c.hm));
+      if (c.kind === 'crate') return () => (c.hidden ? popup(root, opts, c.key, c.hm, { title: `${c.hidden.length} more crew`, workers: c.hidden }) : popup(root, opts, c.key, c.hm));
       return () => popup(root, opts, c.key, c.hm);
     }
     function showTip(b, c) {
@@ -1847,7 +1864,7 @@
     }
     function crewBtn(w, hm, look) {
       const where = [mateName(hm), w.project].filter(Boolean).join(', ');
-      const word = opts.word(w.state, hm.reachable);
+      const word = opts.crewWord ? opts.crewWord(w, hm.reachable) : opts.word(w.state, hm.reachable);
       return charBtn('crew', crewLook(w.id, look), w.state, {
         say: `${w.title}: ${word} (${where})`, name: band ? '' : w.title, word, bubble: GLYPH[w.state] ? [w.state, GLYPH[w.state]] : null, id: w.id, dim: w.dim, sel: st.sel === w.id, down: !hm.reachable,
         animate: !w.dim && hm.reachable && w.state !== 'done' && w.state !== 'failed', prio: w.state === 'blocked' ? 2 : 1, fx: w.dim ? null : fxOf(w.id),
@@ -1861,10 +1878,10 @@
       if (sorted.length > shown.length) {
         const hidden = sorted.slice(shown.length);
         const t = el('button', 'dk-tok'); t.type = 'button';
-        const say = `${hidden.length} more crew with ${mateName(hm)}: ${sentence(hidden)}.${band ? ' Open the full fleet.' : ''}`;
+        const say = `${hidden.length} more crew with ${mateName(hm)}: ${sentence(hidden)}.`;
         t.title = say; t.setAttribute('aria-label', say); t.dataset.k = `more:${hm.id}:muster`;
         t.append(txt('span', 'dk-crates', `+${hidden.length}`));
-        t.onclick = () => (band ? opts.onMore(hm.id) : popup(root, opts, `more:${hm.id}:muster`, hm));
+        t.onclick = () => popup(root, opts, `more:${hm.id}:muster`, hm, { title: `${hidden.length} more crew`, workers: hidden });
         out.push(t);
       }
       return out;

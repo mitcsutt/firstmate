@@ -103,7 +103,7 @@
 // a local secondmate's <home>/state/home-summary.json, and a remote one's cached copy under
 // state/secondmate-summary-cache/ (FM_SNAPSHOT_CACHE_DIR), for each route in data/secondmates.md.
 // It never runs a command in another home. Shape:
-//   { counts: {homes, workers, working, waiting, blocked, done, failed, ended, idle_homes, unreachable},
+//   { counts: {homes, workers, working, running, waiting, blocked, done, failed, ended, idle_homes, unreachable},
 //     homes: [{ id ("main" for this home), label, kind: main|secondmate, parent, scope,
 //               source: live|local-ledger|remote-ledger-cache, reachable, observed_at, reason,
 //               open: {backend, target} | null,
@@ -115,7 +115,8 @@
 // has closed (its summary endpoint is absent or dead, or it never had one) is ended: true, so it is
 // not read as stuck; one whose harness last reported idle at its prompt is idle: true, so it is
 // not read as silent. A kind=pr-merge record is a merge question's bookkeeping, never a worker,
-// and is left out. stage, active_at and notes
+// and is left out. counts.working tallies the raw state; counts.running is order.cjs isRunning, the
+// one meaning of running every surface shows. stage, active_at and notes
 // come from the summary (bin/fm-fleet-snapshot.sh owns them); with the GitHub read on, a worker
 // whose PR is under review moves to stage review, and one whose PR merged to landed. Workers come sorted: blocked, working,
 // waiting, done, failed, then oldest first. A summary without workers[] falls back to its
@@ -513,7 +514,7 @@ export function fleetWorkers(sum, skip = new Set()) {
   // all. A summary that says nothing about the endpoint proves nothing, so the worker is not ended.
   const closed = (id, open) => {
     const ep = ends.get(id);
-    if (ep) return ep.status === 'absent' || ep.status === 'dead' || ep.exists === false || !ep.target;
+    if (ep) return ep.status !== 'alive' && (ep.status === 'absent' || ep.status === 'dead' || ep.exists === false || !ep.target);
     return ends.has(id) || open === undefined ? false : !(open && open.target);
   };
   const rows = Array.isArray(sum.workers)
@@ -570,8 +571,8 @@ export function captainsOrOurs(w, asked, who = 'Firstmate') {
   return { ...w, state: 'working', tangled: true, stuck: w.detail || null, detail: tangledBy(who) };
 }
 
-export function fleetCounts(homes) {
-  const c = { homes: homes.length, workers: 0, working: 0, waiting: 0, blocked: 0, done: 0, failed: 0, ended: 0, idle_homes: 0, unreachable: 0 };
+export function fleetCounts(homes, nowMs = Date.now()) {
+  const c = { homes: homes.length, workers: 0, working: 0, running: 0, waiting: 0, blocked: 0, done: 0, failed: 0, ended: 0, idle_homes: 0, unreachable: 0 };
   for (const h of homes) {
     if (!h.reachable) c.unreachable += 1;
     if (!h.workers.some((w) => !w.ended && (w.state === 'working' || w.state === 'blocked' || w.state === 'waiting'))) c.idle_homes += 1;
@@ -579,6 +580,7 @@ export function fleetCounts(homes) {
       c.workers += 1;
       if (w.ended) c.ended += 1;
       else c[w.state] += 1;
+      if (FmOrder.isRunning(w, nowMs)) c.running += 1;
     }
   }
   return c;
@@ -757,7 +759,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     fleetFiles = files;
     const asked = new Map(listAsks(dirs.asks).filter((r) => r.status === 'open' && r.task && r.kind !== 'wait').map((r) => [r.task, r.id]));
     for (const hm of homes) hm.workers = hm.workers.map((w) => captainsOrOurs(w, asked, hm.label));
-    return { counts: fleetCounts(homes), homes };
+    return { counts: fleetCounts(homes, now().getTime()), homes };
   }
 
   function viewCards() {

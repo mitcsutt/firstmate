@@ -2957,7 +2957,7 @@ const STEPS = {
   ship: { names: ['Started', 'Building', 'Checking', 'PR open', 'In review', 'Landed'], at: { started: 0, building: 1, checking: 2, pr: 3, review: 4, landed: 5 } },
   scout: { names: ['Started', 'Researching', 'Writing up', 'Report ready'], at: { started: 0, researching: 1, writing: 2, report: 3 } },
 };
-const LOOK_WORD = { blocked: 'Needs you', stuck: 'Snagged', unknown: 'No reading', silent: 'Quiet', ended: 'Ended', idle: 'Idle' };
+const LOOK_WORD = FmOrder.CREW_WORD;
 // What each crew state word means, on hover, so no label needs guessing.
 const LOOK_TIP = {
   blocked: 'Its work waits on your answer to an open question',
@@ -2967,7 +2967,6 @@ const LOOK_TIP = {
   ended: 'Its session has closed: nothing is running, nothing needed from you',
   idle: 'Sitting at its prompt between turns: nothing is running, nothing needed from you',
 };
-const STATE_WORD = { working: 'Running', waiting: 'Waiting', blocked: 'Needs you', done: 'Ready', failed: 'Stopped' };
 const short = (ms) => { const m = Math.max(0, Math.round(ms / MIN)); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 const ageCls = (ms) => (ms >= DAY ? 'a3' : ms >= 4 * HOUR ? 'a2' : 'a1');
 const bridgeCounts = () => FmOrder.counts(S.snap.asks, S.snap.waiting_holds || [], { prs: S.snap.prs, fleet: S.snap.fleet, now: NOW() });
@@ -3120,7 +3119,7 @@ function renderPrs() {
 }
 
 /* ---------- Crew ---------- */
-const crewRank = (look, w) => (look === 'blocked' ? 0 : look ? 1 : w.state === 'working' ? 2 : w.state === 'waiting' ? 3 : 4);
+const crewRank = (look, w) => (look === 'blocked' ? 0 : look ? 1 : FmOrder.isRunning(w, NOW()) ? 2 : w.state === 'waiting' ? 3 : 4);
 function stepper(w, look) {
   const k = STEPS[w.kind === 'scout' ? 'scout' : 'ship'];
   const fallback = w.state === 'done' ? (w.kind === 'scout' ? 'report' : 'pr') : 'started';
@@ -3199,19 +3198,19 @@ function lookReason(w, look, note, hm) {
   if (look === 'stuck') return `${w.stuck || 'It reported a snag'} · ${who} is untangling it`;
   if (look === 'unknown') return `${who} could not read its state${w.detail && w.detail !== 'State unknown' ? ': ' + w.detail : ''}`;
   if (look === 'silent') return `No sign of life lately${note || w.detail ? ': last said ' + (note ? note.note : w.detail) : ''}`;
-  if (look === 'ended') return `Its session has closed${note ? ': last said ' + note.note : ''}`;
+  if (look === 'ended') return w.stuck ? `Closed with a snag: ${w.stuck}` : `Its session has closed${note ? ': last said ' + note.note : ''}`;
   if (look === 'idle') return `Idle at its prompt${note ? ': last said ' + note.note : ''}`;
   return w.detail;
 }
-// The word a row shows: a look, else ended or idle, else its plain state.
-const rowLook = (w, look) => look || (w.ended ? 'ended' : w.idle && w.state === 'working' ? 'idle' : null);
+// The word a row shows: a look, else ended or idle (order.cjs crewState), else its plain state.
+const rowLook = (w) => { const k = FmOrder.crewState(w, NOW()); return LOOK_TIP[k] ? k : null; };
 function workerRow(w, hm, look, withHome) {
   const t = NOW();
   const seen = Date.parse(w.active_at || w.last_event_at || '');
   const pr = w.pr ? prRefOf(w.pr) || 'PR' : null;
   const open = BR.open.has(w.id);
   const note = (w.notes || [])[0];
-  const shownLook = rowLook(w, look);
+  const shownLook = rowLook(w);
   const line = shownLook ? lookReason(w, shownLook, note, hm) : w.detail || (note ? note.note : '');
   let life = null;
   if (Number.isFinite(seen)) {
@@ -3224,7 +3223,7 @@ function workerRow(w, hm, look, withHome) {
   },
   h('button', { type: 'button', class: 'wk__hit', 'aria-expanded': String(open), 'aria-label': `${w.title}: ${open ? 'hide' : 'show'} its timeline`, onclick: () => { if (open) BR.open.delete(w.id); else BR.open.add(w.id); renderCrew(); } }),
   h('div', { class: 'wk__t' }, withHome ? h('span', { class: 'homechip' }, hm.kind === 'main' ? 'Firstmate' : hm.label) : null, cut(w.title), w.kind === 'scout' ? h('span', { class: 'pill ghost' }, 'scout') : null),
-  h('div', { class: 'wk__r' }, h('span', { class: 'state s-' + (shownLook || w.state), title: LOOK_TIP[shownLook] || null }, LOOK_WORD[shownLook] || STATE_WORD[w.state] || 'Waiting')),
+  h('div', { class: 'wk__r' }, h('span', { class: 'state s-' + (shownLook || w.state), title: LOOK_TIP[shownLook] || null }, LOOK_WORD[shownLook || w.state] || 'Waiting')),
   h('div', { class: 'wk__st' }, stepper(w, look), cut(lineParts(line, [w.pr]), 'wk__line' + (shownLook ? ' wk__why' : '')),
     pr ? h('a', { class: 'ref', href: w.pr, target: '_blank', rel: 'noopener', title: 'Open the PR' }, pr) : null, life));
   if (open) {
@@ -3242,36 +3241,29 @@ function renderCrew() {
   pane.hidden = false;
   const t = NOW();
   const all = f.homes.flatMap((hm) => hm.workers.map((w) => ({ w, hm, look: FmOrder.workerLook(w, t) })));
-  $('#crewSub').textContent = f.homes.length > 1 ? `${plural(all.length, 'worker')} in ${f.homes.length} homes` : plural(all.length, 'worker');
+  $('#crewSub').textContent = plural(all.filter((x) => FmOrder.isLive(x.w)).length, 'worker');
   const seg = (id, label) => h('button', { type: 'button', 'data-crew': id, 'aria-pressed': String(BR.crew === id), onclick: () => { BR.crew = id; store.set('crew-show', id); renderCrew(); } }, label);
-  $('#crewSeg').replaceChildren(seg('all', 'All'), seg('running', 'Running'), seg('look', 'Needs a look'));
+  $('#crewSeg').replaceChildren(seg('all', 'All'), seg('running', 'Running'), seg('look', 'Needs you'));
   const sort = (xs) => xs.sort((a, b) => crewRank(a.look, a.w) - crewRank(b.look, b.w) || String(a.w.since || '').localeCompare(String(b.w.since || '')));
-  const shown = (x) => (BR.crew === 'running' ? x.w.state === 'working' && !x.look && !x.w.idle : BR.crew === 'look' ? Boolean(x.look) : true);
+  const shown = (x) => (BR.crew === 'running' ? FmOrder.isRunning(x.w, t) : BR.crew === 'look' ? x.look === 'blocked' : true);
   const kids = [];
   const many = f.homes.length > 1;
-  // Only a worker waiting on the captain's answer needs them; a snag, an unreadable state or a quiet
-  // worker is its home's to check, and says so; an ended session is listed last, folded.
+  // Only a worker waiting on the captain's answer is pinned; a snag, an unclear state or a quiet
+  // worker sorts first in its own home, whose to check it is; an ended session is listed last, folded.
   const mine = sort(all.filter((x) => x.look === 'blocked'));
-  const checking = sort(all.filter((x) => x.look && x.look !== 'blocked'));
-  const ended = sort(all.filter((x) => !x.look && x.w.ended));
+  const ended = sort(all.filter((x) => !x.look && !FmOrder.isLive(x.w)));
   if (mine.length && BR.crew !== 'running') {
     kids.push(h('div', { class: 'hm hm--look' }, h('span', { class: 'hm__l' }, 'Needs you ', h('span', { class: 's' }, String(mine.length))), h('span', { class: 'grow' }),
       h('span', { class: 's hm__r' }, 'its work waits on your answer')));
     kids.push(...mine.map((x) => workerRow(x.w, x.hm, x.look, many)));
   }
-  if (checking.length && BR.crew !== 'running') {
-    const owners = f.homes.filter((hm) => checking.some((x) => x.hm === hm)).map(homeName);
-    kids.push(h('div', { class: 'hm hm--check', title: 'Nothing needed from you: each home checks its own workers' }, h('span', { class: 'hm__l' }, 'Being checked ', h('span', { class: 's' }, String(checking.length))), h('span', { class: 'grow' }),
-      h('span', { class: 's hm__r' }, `${owners.length > 2 ? `${owners.length} homes are` : owners.join(' and ') + (owners.length > 1 ? ' are' : ' is')} on it`)));
-    kids.push(...checking.map((x) => workerRow(x.w, x.hm, x.look, many)));
-  }
   const idle = [];
   if (BR.crew !== 'look') {
     for (const hm of f.homes) {
-      const ws = sort(all.filter((x) => x.hm === hm && !x.look && !x.w.ended && shown(x)));
-      const run = ws.filter((x) => x.w.state === 'working' && !x.w.idle).length;
+      const ws = sort(all.filter((x) => x.hm === hm && x.look !== 'blocked' && FmOrder.isLive(x.w) && shown(x)));
+      const run = ws.filter((x) => FmOrder.isRunning(x.w, t)).length;
       if (!ws.length && hm.reachable) {
-        if (!hm.workers.some((w) => !w.ended) && BR.crew === 'all') idle.push(hm);
+        if (!hm.workers.some(FmOrder.isLive) && BR.crew === 'all') idle.push(hm);
         continue;
       }
       const sub = !hm.reachable ? hm.reason || 'not answering' : `${run} running${ws.length - run ? ` · ${ws.length - run} other` : ''}`;
@@ -3282,7 +3274,7 @@ function renderCrew() {
     }
   }
   if (idle.length) {
-    kids.push(h('div', { class: 'hm hm--idle' }, h('span', { class: 'hm__l' }, 'Idle'),
+    kids.push(h('div', { class: 'hm hm--idle' }, h('span', { class: 'hm__l' }, 'Resting'),
       h('span', { class: 's hm__r' }, idle.map((hm, i) => [i ? ', ' : '', h('span', { title: hm.scope || null, 'aria-label': hm.scope ? `${homeName(hm)}: ${hm.scope}` : null }, homeName(hm))]))));
   }
   if (ended.length && BR.crew === 'all') {
@@ -3291,7 +3283,7 @@ function renderCrew() {
       h('span', { class: 'hm__l' }, `${open ? '▾' : '▸'} Ended `, h('span', { class: 's' }, String(ended.length))), h('span', { class: 'grow' }), h('span', { class: 's hm__r' }, 'sessions that have closed')));
     if (open) kids.push(...ended.map((x) => workerRow(x.w, x.hm, x.look, many)));
   }
-  if (!kids.length) kids.push(h('div', { class: 'empty' }, BR.crew === 'look' ? 'Nothing needs a look.' : 'Nothing running.'));
+  if (!kids.length) kids.push(h('div', { class: 'empty' }, BR.crew === 'look' ? 'No crew wait on you.' : 'Nothing running.'));
   const body = $('#crewBody');
   keepFocus(body, () => body.replaceChildren(...kids));
   cutSoon(body);
@@ -3337,6 +3329,7 @@ async function init() {
   initFolds();
   window.FmFleet.init({
     h, ico, store, foldOf, setFold, reduced, setView, time,
+    goWorker: (id) => goWorker(id),
     showBacklog: (title) => { setView('backlog'); $('#blSearch').value = title; S.blQuery = title; renderBacklog(); },
     widgets: () => $('#view-now').classList.contains('is-widgets'),
   });
