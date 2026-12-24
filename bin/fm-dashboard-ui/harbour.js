@@ -198,7 +198,7 @@
       const frag = document.createDocumentFragment();
       for (const c of L.cols) {
         const h = c.h; const n = h.workers.length;
-        const busy = h.workers.filter((w) => w.state === 'working').length; const need = h.workers.filter((w) => w.state === 'blocked').length;
+        const busy = h.workers.filter((w) => FmOrder.isRunning(w)).length; const need = h.workers.filter((w) => w.state === 'blocked').length;
         const tag = document.createElement('button');
         tag.className = `hb-ship${h.reachable ? '' : ' is-down'}${h.kind === 'main' ? ' is-flag' : ''}${c.w * px < 112 ? ' is-tight' : ''}`;
         tag.style.maxWidth = `${Math.max(56, c.w * px - 6)}px`;
