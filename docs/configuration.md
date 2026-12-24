@@ -9,7 +9,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | --- | --- |
 | Firstmate's code, private files, or project location | [FM_HOME](#fm_home) and [operational home layout](#operational-home-layout-and-state) |
 | Task windows and worker tools | [Runtime backend](#runtime-backend-configbackend--fm_backend) and [harness support](#harness-support) |
-| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
+| Worker permissions, accounts, or environment | [Codex approval review](#codex-automatic-approval-review), [Claude permission mode](#claude-permission-mode-configclaude-permission-mode), [Claude worker settings overlay](#claude-worker-settings-overlay-configclaude-worker-settingsjson), [Codex permission mode](#codex-permission-mode-configcodex-permission-mode), [persistent managed-policy failover](#persistent-managed-policy-failover), [worker account pin](#worker-account-pin-configclaude-account-configpi-account), [several Claude accounts](#several-claude-accounts-configclaude-accounts), [several Codex accounts](#several-codex-accounts-configcodex-accounts), [worker tool exclusions](#worker-tool-exclusions-configcrew-exclude-tools), [worker launch environment](#worker-launch-environment-configlaunch-env-allowlist), and its [Orca environment source](#orca-environment-source-configlaunch-env-tmux-session) |
 | Launching a primary session or using a built-in skill | [Requirements](#requirements) and [built-in skills](#built-in-skills) |
 | Backlog, preferences, and memory | [Backlog backend](#backlog-backend-taskstoml--configbacklog-backend), [captain preferences](#captain-preferences-datacaptainmd--datacaptain-sharedmd), [external memory tiers](#external-memory-tiers-memory-layering-section), [record export](#record-export-configrecord-export-root), [startup memory budget](#startup-memory-budget-configstartup-memory-budget), and [stow guard](#stow-guard-configstow-guard) |
 | Supervision and presentation | [Pi supervision branch](#pi-supervision-branch), [supervision host](#supervision-host-configsupervision-host), [Codex native Stop park](#codex-native-stop-park-configcodex-stop-park), [away standing-order dispatch](#away-standing-order-dispatch-configaway-standing-dispatch), [warm-cache compaction](#warm-cache-compaction-configwarm-compact), [freshness gate](#freshness-gate-configfm-ask-freshness), [Calm preference](#calm-preference-configcalm), and the [captain surface](#captain-surface-configcaptain-surface) for asks |
@@ -2107,6 +2107,46 @@ Both approval-mode files follow the primary-authoritative [`secondmate-provision
 T3 Code owns its provider command and always uses `full-access`, so `backend=t3code` accepts the default `bypass` posture and refuses `auto` before mutation; [`t3code-backend.md`](t3code-backend.md#active-limits) owns that backend limit.
 
 The [Claude adapter reference](../.agents/skills/harness-adapters/references/harness/claude.md) records the permission-mode observations and the distinct startup dialogs.
+
+## Claude worker settings overlay (config/claude-worker-settings.json)
+
+The optional local, gitignored `config/claude-worker-settings.json` adds Claude Code settings to every Claude ship and scout this home spawns or relaunches.
+It holds one JSON object in Claude Code's settings format, for example:
+
+```json
+{
+  "permissions": {
+    "additionalDirectories": ["/home/alice/plans"],
+    "deny": ["Read(**/.env)", "Read(**/secrets/**)"]
+  }
+}
+```
+
+### Merge rules
+
+`bin/fm-spawn.sh` merges the object into the inline `--settings` value Firstmate already passes, which carries `feedbackDrafts` and, unless `config/keep-ai-trailers` is present, `attribution`.
+
+- `permissions.allow`, `permissions.deny`, `permissions.ask`, and `permissions.additionalDirectories` concatenate, Firstmate's entries first, with exact duplicates dropped.
+- Firstmate's own keys, `feedbackDrafts`, `attribution`, and `hooks`, keep Firstmate's whole value wherever Firstmate sets them.
+- Every other key deep-merges, and the overlay's value wins a conflict.
+- A top-level `autoContinueAtUsageLimit` never reaches the worker: a lower-scope value would override the captain's user-level setting, so the spawn drops it and prints a one-line warning naming the file instead of refusing.
+
+Claude Code applies a `permissions.deny` rule under every permission mode, including bypass, and the worker's busy hooks and standing deny rules in the local copy's `.claude/settings.local.json` stay in force beside the overlay.
+An absent file leaves the launch byte-for-byte unchanged.
+
+### Refusals and when changes apply
+
+A file that is not readable, is not valid JSON, holds anything other than one JSON object, or gives a non-object `permissions` or a non-array permission list refuses every spawn from that home, whichever harness it would launch.
+The refusal names the file and the parse error, and happens before any endpoint, local copy, or task record exists.
+A control-plane relaunch checks the file before it stops the running agent.
+The file is read on every spawn and relaunch, so a change reaches the next launch without a restart.
+
+### Not applied to secondmates and not inherited
+
+A Claude secondmate's own launch does not receive the overlay, because the file describes what this home's task workers may reach.
+The file is deliberately not in the [inherited local material](../.agents/skills/secondmate-provisioning/SKILL.md) list, unlike `config/claude-permission-mode`.
+Its directories and rules are paths in one home, and inheritance is primary-authoritative: it would replace a secondmate's own overlay with the primary's, or delete it when the primary has none.
+Each home that wants an overlay keeps its own file.
 
 ## Codex permission mode (config/codex-permission-mode)
 

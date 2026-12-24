@@ -1482,6 +1482,30 @@ test_claude_exclude_tools_follow_the_relaunch() {
   pass "fm-control relaunch: a Claude replacement keeps the home's tool exclusions"
 }
 
+test_claude_worker_settings_overlay_follows_the_relaunch() {
+  local dir out rc id=rl-claude-overlay
+  dir=$(new_case claude-overlay "$id")
+  add_ship_task "$dir" "$id" claude
+  printf claude > "$dir/fake/command"
+  printf claude > "$dir/fake/becomes"
+  mkdir -p "$dir/home/config"
+  printf '%s\n' '{"permissions":{"deny":["Read(**/.env)"]}}' > "$dir/home/config/claude-worker-settings.json"
+  out=$(run_control "$dir" "$id" relaunch --note "keep overlay"); rc=$?
+  expect_code 0 "$rc" "a Claude relaunch with a settings overlay should succeed"$'\n'"$out"
+  assert_contains "$(cat "$dir/fake/literal")" \
+    "--settings '{\"feedbackDrafts\":\"off\",\"attribution\":{\"commit\":\"\",\"pr\":\"\",\"sessionUrl\":false},\"permissions\":{\"deny\":[\"Read(**/.env)\"]}}' " \
+    "the relaunched Claude worker must carry the merged settings overlay"
+  printf '%s\n' '{"permissions":' > "$dir/home/config/claude-worker-settings.json"
+  : > "$dir/fake/literal"
+  printf claude > "$dir/fake/command"
+  out=$(run_control "$dir" "$id" relaunch --note "bad overlay"); rc=$?
+  expect_code 1 "$rc" "a malformed settings overlay must refuse the relaunch"
+  assert_contains "$out" "config/claude-worker-settings.json" "refusal must name the overlay file"
+  [ "$(cat "$dir/fake/command")" = claude ] || fail "a malformed overlay stopped the running agent"
+  [ ! -s "$dir/fake/literal" ] || fail "a refused relaunch sent lifecycle input"
+  pass "fm-control relaunch: a Claude replacement keeps the settings overlay, and a malformed one refuses before stop"
+}
+
 test_exclude_tools_refusals_happen_before_the_agent_stops() {
   local dir out rc id=rl-excl-refuse
   dir=$(new_case excl-refuse "$id")
@@ -3675,6 +3699,7 @@ test_codex_account_list_relaunch_keeps_or_moves_the_recorded_account
 test_secondmate_account_pin_follows_relaunch_and_refuses_before_stop
 test_pi_exclude_tools_follow_the_relaunch
 test_claude_exclude_tools_follow_the_relaunch
+test_claude_worker_settings_overlay_follows_the_relaunch
 test_exclude_tools_refusals_happen_before_the_agent_stops
 test_explicit_model_wins_over_the_recorded_one
 test_relaunch_onto_an_unverified_harness_is_refused

@@ -520,6 +520,12 @@
 #   worktree, or record exists and names the accepted values. The file is read
 #   on every spawn and relaunch, so a change reaches the next launch without a
 #   restart, and it is inherited into secondmate homes (bin/fm-config-inherit-lib.sh).
+# Claude worker settings overlay (config/claude-worker-settings.json):
+#   docs/configuration.md "Claude worker settings overlay" owns the contract;
+#   bin/fm-claude-worker-settings-lib.sh owns parsing and the merge. Read on
+#   every spawn and relaunch before any mutation; a present overlay is merged
+#   into the inline __CLAUDESETTINGS__ value of a Claude ship or scout, and an
+#   absent one leaves that value unchanged. Secondmate launches never get it.
 # Codex approval mode (config/codex-approval-mode):
 #   One whitespace-trimmed token: absent or `bypass` selects
 #   --dangerously-bypass-approvals-and-sandbox; `approve-for-me` selects
@@ -866,6 +872,8 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 . "$SCRIPT_DIR/fm-config-inherit-lib.sh"
 # shellcheck source=bin/fm-exclude-tools-lib.sh
 . "$SCRIPT_DIR/fm-exclude-tools-lib.sh"
+# shellcheck source=bin/fm-claude-worker-settings-lib.sh
+. "$SCRIPT_DIR/fm-claude-worker-settings-lib.sh"
 if ! LAUNCH_ENV_ENABLED=$(fm_config_source_present "$CONFIG/launch-env-allowlist"); then
   exit 1
 fi
@@ -909,6 +917,9 @@ case "$CLAUDE_PERMISSION_MODE" in
 auto) CLAUDE_PERM_FLAG='--permission-mode auto' ;;
 *) CLAUDE_PERM_FLAG='--dangerously-skip-permissions' ;;
 esac
+# config/claude-worker-settings.json (header above): parsed before any mutation,
+# like the permission mode, so a malformed overlay refuses every spawn.
+CLAUDE_WORKER_OVERLAY=$(fm_claude_worker_settings_load "$CONFIG") || exit 1
 if ! CODEX_APPROVAL_PRESENT=$(fm_config_source_present "$CONFIG/codex-approval-mode"); then
   exit 1
 fi
@@ -7922,6 +7933,15 @@ case "$LAUNCH" in
 *__CLAUDESETTINGS__*)
   if [ "$KIND" = secondmate ]; then
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$STATE_REAL/$ID.claude-settings.json")}
+  elif [ -n "$CLAUDE_WORKER_OVERLAY" ]; then
+    claude_settings='{"feedbackDrafts":"off"}'
+    [ "$KEEP_AI_TRAILERS" = 1 ] \
+      || claude_settings='{"feedbackDrafts":"off","attribution":{"commit":"","pr":"","sessionUrl":false}}'
+    claude_settings=$(fm_claude_worker_settings_merge "$claude_settings" "$CLAUDE_WORKER_OVERLAY") || {
+      echo "error: could not merge config/claude-worker-settings.json into the Claude launch settings" >&2
+      exit 1
+    }
+    LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$(shell_quote "$claude_settings")}
   else
     claude_settings="'{\"feedbackDrafts\":\"off\"__CLAUDEATTRIBUTION__}'"
     LAUNCH=${LAUNCH//__CLAUDESETTINGS__/$claude_settings}
