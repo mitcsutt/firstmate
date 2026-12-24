@@ -2727,7 +2727,7 @@ test_fleet_is_built_from_each_homes_published_summary() {
   url=$(start "$home") || fail "start: $url"
   body=$(curl -sf "${url}api/state") || fail "state"
   assert_equals 'main mate-a mate-b mate-c' "$(jq -r '[.fleet.homes[].id] | join(" ")' <<<"$body")" "this home first, then each registered mate"
-  assert_equals '{"homes":4,"workers":6,"working":1,"waiting":2,"blocked":1,"done":1,"failed":1,"ended":0,"idle_homes":2,"unreachable":2}' "$(jq -c .fleet.counts <<<"$body")" "counts"
+  assert_equals '{"homes":4,"workers":6,"working":1,"running":1,"waiting":2,"blocked":1,"done":1,"failed":1,"ended":0,"idle_homes":2,"unreachable":2}' "$(jq -c .fleet.counts <<<"$body")" "counts"
   assert_equals 'fm-cart:blocked fm-login-fix:working fm-docs:waiting' "$(jq -r '[.fleet.homes[0].workers[] | "\(.id):\(.state)"] | join(" ")' <<<"$body")" "a worker with an open dashboard question is blocked, paused is waiting, sorted by urgency, mates left out"
   assert_equals Q1 "$(jq -r '.fleet.homes[0].workers[0].ask' <<<"$body")" "and it names that question"
   assert_equals 'Which rounding rule?|scout|Fix the login redirect loop|acme/web|opus|fm:login' \
