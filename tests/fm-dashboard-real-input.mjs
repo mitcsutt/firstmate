@@ -4,7 +4,7 @@
 //   node fm-dashboard-real-input.mjs <debugging-port> <page-url> <script>
 //
 // <script> is the body of an async function; its return value is printed. It can use:
-//   move(target)               move the pointer onto a target
+//   move(target)               move the pointer onto a target, scrolling to it when it is out of view
 //   down() / up()              press / release the left button where the pointer is
 //   click(target, holdMs = 60) move, press, hold, release
 //   type(text)                 one key press per character, wherever the focus is
@@ -53,8 +53,9 @@ async function move(target) {
     at = await js(`(() => {
       const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find((e) => e.offsetParent && (${JSON.stringify(text ?? null)} === null || e.textContent.trim() === ${JSON.stringify(text ?? '')}));
       if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return [r.left + r.width / 2, r.top + r.height / 2];
+      const mid = () => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+      if (!el.contains(document.elementFromPoint(...mid()))) el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      return mid();
     })()`);
     if (!at) throw new Error(`nothing to point at: ${target}`);
   }

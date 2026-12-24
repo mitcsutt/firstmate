@@ -3260,14 +3260,27 @@ function prComposer(p, pc) {
 }
 async function prSubmit(p, pc) {
   if (pc.busy) return;
-  pc.busy = true; pc.error = null; renderPrs();
-  const body = pc.kind === 'dismiss' ? { url: p.url, scope: pc.scope, reason: pc.reason, note: pc.reason === 'other' ? pc.note.trim() : '', request: pc.request }
-    : { url: p.url, note: pc.note.trim(), request: pc.request };
-  let res = null;
-  try { res = await post(pc.kind === 'dismiss' ? '/api/pr/dismiss' : '/api/pr/send', body); } catch { res = null; }
+  const dismiss = pc.kind === 'dismiss';
+  const body = dismiss ? { url: p.url, scope: pc.scope, reason: pc.reason, note: pc.reason === 'other' ? pc.note.trim() : '' } : { url: p.url, note: pc.note.trim() };
+  const now = { words: JSON.stringify(body), key: pc.scope === 'repo' ? `repo:${p.repo.toLowerCase()}` : p.url };
+  let res = null, clear = true;
+  // A failed try may still have reached Firstmate. The same words go again under the same request id, so
+  // it never gets them twice; changed words are a new request, and a dismissal they replace is taken back
+  // first, because the server keeps the first reason for a PR it already has as dismissed.
+  const before = pc.sent && pc.sent.words !== now.words ? pc.sent : null;
+  if (before) pc.request = newRequest();
+  pc.busy = true; pc.error = null;
+  pc.sent = pc.sent || now;
+  renderPrs();
+  try {
+    if (before && dismiss) { res = await post('/api/pr/restore', { key: before.key, request: newRequest() }); clear = res.ok || res.status === 404; }
+    if (clear) {
+      pc.sent = now;
+      res = await post(dismiss ? '/api/pr/dismiss' : '/api/pr/send', { ...body, request: pc.request });
+    }
+  } catch { res = null; }
   pc.busy = false;
   if (!res || !res.ok) {
-    // The same request id goes with a retry, so Firstmate never gets the note twice.
     pc.error = `Didn’t go through: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`;
     renderPrs(); return;
   }
@@ -3325,7 +3338,9 @@ function renderPrs({ live = false } = {}) {
   if (!p) { pane.hidden = true; return; }
   pane.hidden = false;
   const off = p.status === 'off';
-  const mine = (p.mine || []).filter(FmOrder.prShown), asked = (p.asked || []).filter(FmOrder.prShown), merged = p.merged_today || [];
+  // A row whose dismissal is still being sent keeps its composer, even once the server has the first try.
+  const shown = (x) => FmOrder.prShown(x) || Boolean(BR.pc && BR.pc.sent && BR.pc.url === x.url);
+  const mine = (p.mine || []).filter(shown), asked = (p.asked || []).filter(shown), merged = p.merged_today || [];
   pane.dataset.status = p.status;
   $('#prsSub').textContent = off ? 'not read from GitHub' : !p.checked_at ? 'checking GitHub…' : '';
   const tab = (id, label, n) => h('button', { type: 'button', 'data-prtab': id, 'aria-pressed': String(BR.prTab === id), onclick: () => { BR.prTab = id; BR.stage = null; store.set('pr-tab', id); renderPrs(); } }, `${label} ${n}`);

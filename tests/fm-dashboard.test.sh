@@ -2311,6 +2311,36 @@ test_page_the_first_click_below_an_answered_card_lands() {
   pass "the first click below an answered card lands"
 }
 
+# Cuts off the reply to the next <n> PR requests after the server has handled them.
+LOSE_REPLIES='((n) => { window.__lose = n; if (window.__cut) return; window.__cut = true; const f = window.fetch; window.fetch = async (u, o) => { const r = await f(u, o); if (window.__lose > 0 && String(u).includes("/api/pr/")) { window.__lose--; throw new TypeError("cut off"); } return r; }; })'
+
+test_page_changed_words_after_a_lost_reply_reach_firstmate() {
+  local home url out file row REAL_PORT REAL_URL
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS=""
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home prlost)
+  file="$home/data/dashboard/pr-dismissals.json"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  real_page fm-dash-prlost "$url" 1440 900
+  row="const row = '#prBody [data-pr=\"https://github.com/acme/web/pull/"
+  out=$(real_input "await js('$LOSE_REPLIES(2)'); $row""4\"]'; const failed = () => until(\"document.querySelector('#prBody .pr__err')\");
+    await move(row); await click(row + ' [data-f=pr-send]'); await type('Fix the conflicts'); await key('Enter'); await failed();
+    await key('Enter'); await until('window.__lose === 0'); await failed(); return 'ok'")
+  [ "$out $(inbox_notes "$home")" = "ok 1" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "an unchanged retry after a lost reply gives firstmate one note (got: $out $(inbox_notes "$home"))"; }
+  out=$(real_input "await type(' today'); await key('Enter'); await until(\"!document.querySelector('#prBody .pr__comp')\"); return 'sent'")
+  [ "$out $(inbox_notes "$home") $(cat "$home"/state/inbox/*.note | grep -c 'Fix the conflicts today')" = "sent 2 1" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "a note changed after a lost reply reaches firstmate (got: $out $(inbox_notes "$home"))"; }
+
+  out=$(real_input "await js('$LOSE_REPLIES(1)'); $row""3\"]'; await move(row); await click(row + ' [data-f=pr-dismiss]');
+    await click('#prBody .pr__comp .chip :: Not mine to act on'); await click('#prBody .pr__comp [data-f=pr-go]'); await until(\"document.querySelector('#prBody .pr__err')\"); return 'failed'")
+  [ "$out $(jq -r '.items | keys | join(" ")' "$file")" = "failed https://github.com/acme/web/pull/3" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the first dismissal lands though its reply is lost (got: $out)"; }
+  sleep 1.5
+  out=$(real_input "await click('#prBody .pr__comp .chip :: Personal repo'); await click('#prBody .pr__comp [data-f=pr-go]'); await until(\"!document.querySelector('#prBody .pr__comp')\"); return 'sent'")
+  [ "$out $(jq -r '.items | to_entries | map(.key + " " + .value.reason) | join(" ")' "$file")" = "sent repo:acme/web personal" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "a reason and scope changed after a lost reply replace the first dismissal (got: $out $(cat "$file"))"; }
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "words changed after a lost reply reach firstmate, and an unchanged retry is one note"
+}
+
 waits_shown() {  # <count>; true once the page's Your move footer counts that many waits
   page_js "return 'waits ' + document.querySelector('#mf-wait b').textContent" | grep -qF "waits $1"
 }
@@ -3680,6 +3710,7 @@ fm_test_run \
   test_page_undo_takes_back_the_last_answer_by_mouse_and_keys \
   test_page_the_first_click_below_an_answered_card_lands \
   test_page_typing_a_pr_note_survives_a_live_update \
+  test_page_changed_words_after_a_lost_reply_reach_firstmate \
   test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
