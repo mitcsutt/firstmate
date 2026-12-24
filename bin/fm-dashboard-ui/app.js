@@ -3644,6 +3644,11 @@ async function init() {
     cutSoon($('#prBody')); cutSoon($('#crewBody')); cutSoon($('#moveBody'));
   }).observe($('#app'));
   $('#moveBody').addEventListener('scroll', () => updateSoJump({ refit: false }), { passive: true });
+  // The drawer lies over the end of the pane, so the pane gets that much more to scroll and Send can clear it.
+  new ResizeObserver(() => {
+    const over = S.drawer ? $('#moveRail').offsetHeight + 12 + 'px' : '';
+    Object.assign($('#moveBody').style, { paddingBottom: over, scrollPaddingBottom: over });
+  }).observe($('#moveRail'));
   if (p.get('v')) setView(p.get('v'), { silent: true });
   try {
     const res = await fetch('/api/state');

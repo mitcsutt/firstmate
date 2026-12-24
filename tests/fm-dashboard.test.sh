@@ -2282,6 +2282,30 @@ test_page_a_pr_just_sent_leads_the_drawer() {
   pass "a PR just sent to Firstmate leads the drawer"
 }
 
+test_page_send_can_be_reached_with_the_drawer_open() {
+  local home url out size
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(drawer_home drawersend)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-drawersend-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  for size in "1440 700" "1280 700"; do
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "$url" >/dev/null 2>&1
+    sleep 1.5
+    page_js "document.querySelector('#stage .opt').click(); document.querySelector('#mf-fm').click(); return 1" >/dev/null
+    sleep 0.3
+    out=$(page_js "const body = document.querySelector('#moveBody'), rail = document.querySelector('#moveRail'), send = document.querySelector('#stage .send'); const hit = () => { const r = send.getBoundingClientRect(); return send.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); }; body.scrollTop = 0; const covered = !hit(); body.scrollTop = body.scrollHeight; const clear = hit(); body.scrollTop = 0; send.focus(); const focused = hit(); const page = document.documentElement.scrollHeight <= innerHeight; return ['covered ' + covered, 'scrolls clear ' + clear, 'focus shows it ' + focused, 'page still ' + page].join('|')")
+    assert_contains "$out" "covered true|scrolls clear true|focus shows it true|page still true" "at ${size/ /x} Send scrolls clear of the open drawer, and focusing it brings it into view (got: $out)"
+    out=$(page_js "document.querySelector('#mf-fm').click(); return new Promise((res) => setTimeout(() => res('padding ' + (document.querySelector('#moveBody').style.paddingBottom || 'none')), 200))")
+    assert_contains "$out" "padding none" "closing the drawer takes the extra room away"
+  done
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "Send can be reached with the drawer open"
+}
+
 # Each closed Your move row's shape: height, borders, chip word shown, title size, button height, age shown, all on one line.
 ROW_SHAPES="[...document.querySelectorAll('#moveBody article.so, #moveBody .onhold li')].map((r) => { const q = (s) => r.querySelector(s), g = getComputedStyle, b = (e) => e.getBoundingClientRect(), mid = (e) => (b(e).top + b(e).bottom) / 2, seen = (e) => Boolean(e && e.offsetParent); return [Math.round(b(r).height), g(r).borderTopWidth, g(r).borderLeftWidth, seen(q('.kind__w')) ? 'word' : 'icon', g(q('.so__t')).fontSize, b(q('.so__go')).height, seen(q('.so__ago')) ? 'age' : 'no age', Math.abs(mid(q('.so__t')) - mid(q('.so__go'))) < 2 ? 'one line' : 'two lines'].join(' '); })"
 
@@ -3833,6 +3857,7 @@ fm_test_run \
   test_page_text_uses_only_the_type_tokens \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_page_a_pr_just_sent_leads_the_drawer \
+  test_page_send_can_be_reached_with_the_drawer_open \
   test_page_every_closed_row_in_your_move_has_one_shape \
   test_page_the_question_title_has_its_own_line \
   test_page_answering_never_moves_what_is_under_the_pointer \
