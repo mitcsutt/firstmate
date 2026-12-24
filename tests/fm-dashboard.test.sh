@@ -1921,6 +1921,28 @@ test_page_pr_rows_dismiss_and_send_in_place() {
   pass "PR rows dismiss and send in place"
 }
 
+test_page_a_dismissed_pr_shows_its_reason() {
+  local home url out size
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home prwhy)
+  jq -c 'map(if .number == 1 then .title = "Deploy the search service through the shared deploy workflow in every region" else . end)' "$home/gh-mine.json" > "$home/gh-mine.next" && mv "$home/gh-mine.next" "$home/gh-mine.json"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  assert_equals 200 "$(post_pr "$url" dismiss '{"url":"https://github.com/acme/web/pull/1","scope":"pr","reason":"not-mine","note":"","request":"why-1"}')" "dismiss a PR with a long title"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-prwhy-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  for size in "1440 900" "1280 800"; do
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "$url" >/dev/null 2>&1
+    sleep 1.5
+    out=$(page_js "document.querySelector('#prBody .prd').open = true; const li = document.querySelector('#prBody .prd li'), w = document.createTreeWalker(li, NodeFilter.SHOW_TEXT); let n; while ((n = w.nextNode()) && !n.data.includes('Not mine to act on')); const r = document.createRange(), at = n.data.indexOf('Not mine'); r.setStart(n, at); r.setEnd(n, n.data.length); const why = r.getBoundingClientRect(), back = li.querySelector('button').getBoundingClientRect(), g = li.querySelector('.grow'); return [why.right <= back.left, back.right <= li.getBoundingClientRect().right + 0.5, g.scrollWidth > g.clientWidth].join('|')")
+    assert_contains "$out" "true|true|true" "at ${size/ /x} a long title is cut short and the reason beside it is not"
+  done
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a dismissed PR shows its reason beside a long title"
+}
+
 test_page_an_open_pr_composer_stays_put_through_a_refresh() {
   local home url out row
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
@@ -3770,6 +3792,7 @@ fm_test_run \
   test_a_failed_first_read_still_hides_the_pr_counters \
   test_pr_dismiss_restore_and_send_reach_firstmate_once \
   test_page_pr_rows_dismiss_and_send_in_place \
+  test_page_a_dismissed_pr_shows_its_reason \
   test_page_an_open_pr_composer_stays_put_through_a_refresh \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
   test_an_exited_worker_an_open_question_names_waits_on_the_captain \

@@ -1628,7 +1628,9 @@ body > .sr-only { top: 0; left: 0; }
 .prd summary { cursor: pointer; color: var(--text-3); font-size: var(--t-sm); padding: 4px 0; }
 .prd ul { list-style: none; margin: 2px 0 0; padding: 0; }
 .prd li { display: flex; gap: 8px; align-items: center; padding: 5px 0; font-size: var(--t-sm); color: var(--text-2); border-top: 1px solid var(--line); }
-.prd li .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prd li .grow { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prd li .linkbtn { flex: none; margin-left: auto; }
+.prd__why { flex: none; margin-left: -8px; white-space: pre; }
 
 /* Your move's footer: two toggles for the drawer, never a sentence about what not to do. */
 .mf-tab { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); font: inherit; font-size: var(--t-xs); cursor: pointer; white-space: nowrap; }

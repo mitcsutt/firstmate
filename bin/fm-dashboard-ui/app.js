@@ -3314,7 +3314,7 @@ function prDismissedFold(p) {
     h('ul', null,
       repos.map((d) => h('li', { 'data-key': d.key }, h('span', { class: 'grow' }, h('b', null, d.repo || d.key.slice(5)), ` · ${reason(d.reason)} · every PR`),
         h('button', { type: 'button', class: 'linkbtn', onclick: () => prRestore(d.key, d.repo || d.key.slice(5)) }, 'Restore'))),
-      rows.map((x) => h('li', { 'data-key': x.dismissed.key }, h('span', { class: 'grow' }, h('a', { href: x.url, target: '_blank', rel: 'noopener' }, x.ref), ` ${x.title} · ${reason(x.dismissed.reason)}`),
+      rows.map((x) => h('li', { 'data-key': x.dismissed.key }, h('span', { class: 'grow' }, h('a', { href: x.url, target: '_blank', rel: 'noopener' }, x.ref), ` ${x.title}`), h('span', { class: 'prd__why' }, ` · ${reason(x.dismissed.reason)}`),
         h('button', { type: 'button', class: 'linkbtn', onclick: () => prRestore(x.dismissed.key, x.ref) }, 'Restore')))));
 }
 // Rebuilding an open composer drops the caret, the focus and any key pressed meanwhile, so one that would
