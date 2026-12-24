@@ -74,8 +74,10 @@
 // is skipped when config/dashboard-github (or FM_DASHBOARD_GITHUB) says off.
 //
 // `prs` comes from one bin/fm-prs.sh mine review read on a PRS_TTL_MS (2 min) cache, read again at
-// once when a state/*.status line carries a pr= URL not seen before. Shape:
-//   { status: off|pending|ok|error, error, checked_at, refresh_s, capped: [mine|review cut at the
+// once when a state/*.status line carries a pr= URL not seen before; the last good read is kept in
+// state/dashboard/prs-cache.json and shown after a restart until a fresh one lands. Shape:
+//   { status: off|pending|ok|error, error, checked_at (last attempt), read_at (last good read),
+//     refresh_s, capped: [mine|review cut at the
 //     page cap], merged_today: [{url, at, repo, number, ref, title}] (from the done feed's GitHub read),
 //     mine: [row], asked: [row] }
 //   row: { url, repo, number, ref, title, author, draft, stage (fm-prs.sh), age_days, checks,
@@ -101,15 +103,19 @@
 // a local secondmate's <home>/state/home-summary.json, and a remote one's cached copy under
 // state/secondmate-summary-cache/ (FM_SNAPSHOT_CACHE_DIR), for each route in data/secondmates.md.
 // It never runs a command in another home. Shape:
-//   { counts: {homes, workers, working, waiting, blocked, done, failed, idle_homes, unreachable},
+//   { counts: {homes, workers, working, waiting, blocked, done, failed, ended, idle_homes, unreachable},
 //     homes: [{ id ("main" for this home), label, kind: main|secondmate, parent, scope,
 //               source: live|local-ledger|remote-ledger-cache, reachable, observed_at, reason,
 //               open: {backend, target} | null,
 //               workers: [{ id, kind: ship|scout, project, title, state, detail, harness, model,
 //                           effort, since, last_event_at, pr, report, waiting_on, question, open,
-//                           unknown, stage, active_at, notes: [{state, note, at}] }] }] }
+//                           unknown, ended, idle, stage, active_at, notes: [{state, note, at}] }] }] }
 // state is working, waiting (paused or parked), blocked (also any open question), done or failed;
-// unknown reads as waiting with detail "State unknown" and unknown: true. stage, active_at and notes
+// unknown reads as waiting with detail "State unknown" and unknown: true. A worker whose session
+// has closed (its summary endpoint is absent or dead, or it never had one) is ended: true, so it is
+// not read as stuck; one whose harness last reported idle at its prompt is idle: true, so it is
+// not read as silent. A kind=pr-merge record is a merge question's bookkeeping, never a worker,
+// and is left out. stage, active_at and notes
 // come from the summary (bin/fm-fleet-snapshot.sh owns them); with the GitHub read on, a worker
 // whose PR is under review moves to stage review, and one whose PR merged to landed. Workers come sorted: blocked, working,
 // waiting, done, failed, then oldest first. A summary without workers[] falls back to its
@@ -502,8 +508,16 @@ const epochIso = (s) => (Number.isFinite(s) && s > 0 ? new Date(s * 1000).toISOS
 // One home's workers from its published summary: workers[] when the summary has it, else the
 // bare endpoints[] of an older summary (no title or project, ids in `skip` left out).
 export function fleetWorkers(sum, skip = new Set()) {
+  const ends = new Map((Array.isArray(sum.endpoints) ? sum.endpoints : []).filter((e) => e && e.id).map((e) => [String(e.id), e.endpoint || null]));
+  // A session that has closed: the summary names its endpoint absent or dead, or records none at
+  // all. A summary that says nothing about the endpoint proves nothing, so the worker is not ended.
+  const closed = (id, open) => {
+    const ep = ends.get(id);
+    if (ep) return ep.status === 'absent' || ep.status === 'dead' || ep.exists === false || !ep.target;
+    return ends.has(id) || open === undefined ? false : !(open && open.target);
+  };
   const rows = Array.isArray(sum.workers)
-    ? sum.workers.map((w) => {
+    ? sum.workers.filter((w) => w && w.kind !== 'pr-merge').map((w) => {
       const raw = w.state || 'unknown';
       return {
         id: String(w.id),
@@ -523,41 +537,48 @@ export function fleetWorkers(sum, skip = new Set()) {
         question: w.question ?? null,
         open: w.open && w.open.target ? { backend: w.open.backend ?? null, target: w.open.target } : null,
         unknown: raw === 'unknown',
+        ended: !w.question && (raw === 'unknown' || raw === 'blocked') && closed(String(w.id), w.open),
+        idle: Boolean(w.activity && w.activity.state === 'idle'),
         stage: typeof w.stage === 'string' ? w.stage : null,
         active_at: epochIso(w.active_at),
         notes: Array.isArray(w.notes) ? w.notes.slice(0, 3).map((n) => ({ state: n.state || '', note: n.note || '', at: epochIso(n.at) })) : [],
       };
     })
-    : (Array.isArray(sum.endpoints) ? sum.endpoints : []).filter((e) => e && e.id && !skip.has(e.id)).map((e) => ({
+    : (Array.isArray(sum.endpoints) ? sum.endpoints : []).filter((e) => e && e.id && !skip.has(e.id) && e.kind !== 'pr-merge').map((e) => ({
       id: String(e.id), kind: 'ship', project: null, title: String(e.id), state: FLEET_STATES[e.state] || 'waiting',
       detail: e.state === 'unknown' || !e.state ? 'State unknown' : '', harness: null, model: null, effort: null, since: null,
       last_event_at: null, pr: null, report: false, waiting_on: null, question: null,
       open: e.endpoint && e.endpoint.target ? { backend: e.endpoint.backend ?? null, target: e.endpoint.target } : null,
-      unknown: e.state === 'unknown' || !e.state, stage: null, active_at: null, notes: [],
+      unknown: e.state === 'unknown' || !e.state, ended: (e.state === 'unknown' || !e.state || e.state === 'blocked') && closed(String(e.id), undefined),
+      idle: false, stage: null, active_at: null, notes: [],
     }));
   return rows.sort((a, b) => FLEET_ORDER.indexOf(a.state) - FLEET_ORDER.indexOf(b.state)
     || String(a.since || '').localeCompare(String(b.since || '')) || a.id.localeCompare(b.id));
 }
 
 export const TANGLED = 'Tangled in the rigging: Firstmate is untangling it.';
+const tangledBy = (who) => (who && who !== 'Firstmate' ? `Tangled in the rigging: ${who} is untangling it.` : TANGLED);
 
 // A stuck worker needs the captain only when an open dashboard question names its task, and
-// then carries that question's id; any other stuck worker is Firstmate's own work.
-export function captainsOrOurs(w, asked) {
+// then carries that question's id; any other stuck worker is its home's own work (Firstmate's
+// here, or the second mate's that runs it). One whose session has closed is ended, not stuck.
+export function captainsOrOurs(w, asked, who = 'Firstmate') {
   if (w.state !== 'blocked') return w;
   const ask = asked.get(w.id);
-  if (ask) return { ...w, ask };
-  return { ...w, state: 'working', tangled: true, stuck: w.detail || null, detail: TANGLED };
+  if (ask) return { ...w, ended: false, ask };
+  if (w.ended) return { ...w, state: 'waiting', stuck: w.detail || null };
+  return { ...w, state: 'working', tangled: true, stuck: w.detail || null, detail: tangledBy(who) };
 }
 
 export function fleetCounts(homes) {
-  const c = { homes: homes.length, workers: 0, working: 0, waiting: 0, blocked: 0, done: 0, failed: 0, idle_homes: 0, unreachable: 0 };
+  const c = { homes: homes.length, workers: 0, working: 0, waiting: 0, blocked: 0, done: 0, failed: 0, ended: 0, idle_homes: 0, unreachable: 0 };
   for (const h of homes) {
     if (!h.reachable) c.unreachable += 1;
-    if (!h.workers.some((w) => w.state === 'working' || w.state === 'blocked' || w.state === 'waiting')) c.idle_homes += 1;
+    if (!h.workers.some((w) => !w.ended && (w.state === 'working' || w.state === 'blocked' || w.state === 'waiting'))) c.idle_homes += 1;
     for (const w of h.workers) {
       c.workers += 1;
-      c[w.state] += 1;
+      if (w.ended) c.ended += 1;
+      else c[w.state] += 1;
     }
   }
   return c;
@@ -615,6 +636,7 @@ export function prsBlock(read, fl, merged) {
   const prs = read.prs || [];
   return {
     status: read.status, error: read.error || null, checked_at: read.at ? new Date(read.at).toISOString() : null,
+    read_at: read.ok_at ? new Date(read.ok_at).toISOString() : null,
     refresh_s: PRS_TTL_MS / 1000, capped: read.capped || [],
     mine: prs.filter((p) => (p.sources || []).includes('mine')).map(row),
     asked: prs.filter((p) => (p.sources || []).includes('review') && !(p.sources || []).includes('mine')).map(row),
@@ -639,7 +661,17 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   let backlogCache = { at: 0, sig: '', value: null };
   let github = { at: 0, status: 'pending', items: [], running: false, error: null };
   let drafts = { at: 0, status: 'off', prs: [], running: false, error: null };
+  // The last good PR read, kept in state/dashboard/prs-cache.json so a restart shows what was known,
+  // with its true checked-at time, until the next read lands, instead of blanking the PR pane and the
+  // header's PR counters and bringing them back a minute later.
+  const prsCacheFile = path.join(dirs.state, 'dashboard', 'prs-cache.json');
   let prRead = { at: 0, status: 'pending', prs: [], capped: [], running: false, error: null, force: false };
+  try {
+    const c = JSON.parse(fs.readFileSync(prsCacheFile, 'utf8'));
+    if (Number.isFinite(c.at) && c.at > 0 && Array.isArray(c.prs)) prRead = { ...prRead, at: c.at, ok_at: c.at, status: 'ok', prs: c.prs, capped: Array.isArray(c.capped) ? c.capped : [], force: true };
+  } catch {
+    // no earlier read
+  }
   const statusPrs = { files: new Map(), seen: new Set(), primed: false };
   const nudgeFile = path.join(dirs.state, 'dashboard', 'signoff-nudges.json');
   const uiDir = path.join(dirs.root, 'bin', 'fm-dashboard-ui');
@@ -724,7 +756,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     }
     fleetFiles = files;
     const asked = new Map(listAsks(dirs.asks).filter((r) => r.status === 'open' && r.task && r.kind !== 'wait').map((r) => [r.task, r.id]));
-    for (const hm of homes) hm.workers = hm.workers.map((w) => captainsOrOurs(w, asked));
+    for (const hm of homes) hm.workers = hm.workers.map((w) => captainsOrOurs(w, asked, hm.label));
     return { counts: fleetCounts(homes), homes };
   }
 
@@ -1117,7 +1149,17 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     let err = '';
     const finish = (status, doc, error) => {
       const at = Date.now();
-      prRead = { ...prRead, at, status, prs: status === 'ok' ? doc.prs : prRead.prs, capped: status === 'ok' ? doc.capped || [] : prRead.capped, running: false, error };
+      prRead = { ...prRead, at, ok_at: status === 'ok' ? at : prRead.ok_at, status, prs: status === 'ok' ? doc.prs : prRead.prs, capped: status === 'ok' ? doc.capped || [] : prRead.capped, running: false, error };
+      if (status === 'ok') {
+        try {
+          fs.mkdirSync(path.dirname(prsCacheFile), { recursive: true });
+          const tmp = `${prsCacheFile}.tmp.${process.pid}`;
+          fs.writeFileSync(tmp, `${JSON.stringify({ at, prs: doc.prs, capped: doc.capped || [] })}\n`, { mode: 0o600 });
+          fs.renameSync(tmp, prsCacheFile);
+        } catch (err) {
+          process.stderr.write(`fm-dashboard: PR read cache write failed: ${err.message}\n`);
+        }
+      }
       if (status === 'ok' && draftsSetting() === 'on') {
         const mine = doc.prs.filter((p) => (p.sources || []).includes('mine')).map((p) => ({
           repo: p.repo, number: p.number, title: p.title, url: p.url, draft: Boolean(p.draft), base: p.base, head_ref: p.head_ref, head: p.head || null,

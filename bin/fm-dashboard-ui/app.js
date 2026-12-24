@@ -2957,7 +2957,16 @@ const STEPS = {
   ship: { names: ['Started', 'Building', 'Checking', 'PR open', 'In review', 'Landed'], at: { started: 0, building: 1, checking: 2, pr: 3, review: 4, landed: 5 } },
   scout: { names: ['Started', 'Researching', 'Writing up', 'Report ready'], at: { started: 0, researching: 1, writing: 2, report: 3 } },
 };
-const LOOK_WORD = { blocked: 'Needs you', stuck: 'Stuck', unknown: 'Unknown', silent: 'Silent' };
+const LOOK_WORD = { blocked: 'Needs you', stuck: 'Snagged', unknown: 'No reading', silent: 'Quiet', ended: 'Ended', idle: 'Idle' };
+// What each crew state word means, on hover, so no label needs guessing.
+const LOOK_TIP = {
+  blocked: 'Its work waits on your answer to an open question',
+  stuck: 'It reported a snag; its home is untangling it, nothing needed from you',
+  unknown: 'Its current state could not be read; its home is checking, nothing needed from you',
+  silent: 'Running, with no sign of life for over half an hour; its home is checking',
+  ended: 'Its session has closed: nothing is running, nothing needed from you',
+  idle: 'Sitting at its prompt between turns: nothing is running, nothing needed from you',
+};
 const STATE_WORD = { working: 'Running', waiting: 'Waiting', blocked: 'Needs you', done: 'Ready', failed: 'Stopped' };
 const short = (ms) => { const m = Math.max(0, Math.round(ms / MIN)); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 const ageCls = (ms) => (ms >= DAY ? 'a3' : ms >= 4 * HOUR ? 'a2' : 'a1');
@@ -2996,7 +3005,7 @@ function renderCounters() {
     ctr('asked', c.prs_asked, [`review${c.prs_asked === 1 ? '' : 's'} asked of you`, 'asked of you'], '', 'PRs where someone asked for your review', () => goPrs('asked')));
   }
   kids.push(ctr('running', c.running, ['running', 'running'], '', 'Workers running across every home', () => goCrew('running')));
-  if (c.stuck) kids.push(ctr('stuck', c.stuck, ['stuck or silent', 'stuck'], 'warn', 'Workers with no recent sign of progress; Firstmate is checking them', () => goCrew('look')));
+  if (c.workers_blocked) kids.push(ctr('crew', c.workers_blocked, [`crew wait${c.workers_blocked === 1 ? 's' : ''} on you`, 'crew wait'], 'warn', 'Workers whose work waits on your answer', () => goCrew('look')));
   box.replaceChildren(...kids);
 }
 
@@ -3182,34 +3191,41 @@ function lineParts(text, skip) {
     : p.t === 'file' ? h('button', { type: 'button', class: 'inline-file', title: p.path, 'data-label': p.label, onclick: (e) => { e.stopPropagation(); openFile(p.path); } }, ico('file', 'ico--xs'), p.label)
       : p.dup ? p.label : h('a', { class: 'inline-ref', href: p.url, target: '_blank', rel: 'noopener', title: p.url, 'data-label': p.label }, p.label)));
 }
-// Why a row needs a look, in place of its progress line.
-function lookReason(w, look, note) {
+const homeName = (hm) => (hm.kind === 'main' ? 'Firstmate' : hm.label);
+// Why a row needs a look, or what an ended or idle row is doing, in place of its progress line.
+function lookReason(w, look, note, hm) {
+  const who = homeName(hm);
   if (look === 'blocked') return w.question || w.detail || 'Waiting on your answer';
-  if (look === 'stuck') return w.stuck || w.detail || 'Firstmate is untangling it';
-  if (look === 'unknown') return 'Its state cannot be read';
+  if (look === 'stuck') return `${w.stuck || 'It reported a snag'} · ${who} is untangling it`;
+  if (look === 'unknown') return `${who} could not read its state${w.detail && w.detail !== 'State unknown' ? ': ' + w.detail : ''}`;
   if (look === 'silent') return `No sign of life lately${note || w.detail ? ': last said ' + (note ? note.note : w.detail) : ''}`;
+  if (look === 'ended') return `Its session has closed${note ? ': last said ' + note.note : ''}`;
+  if (look === 'idle') return `Idle at its prompt${note ? ': last said ' + note.note : ''}`;
   return w.detail;
 }
+// The word a row shows: a look, else ended or idle, else its plain state.
+const rowLook = (w, look) => look || (w.ended ? 'ended' : w.idle && w.state === 'working' ? 'idle' : null);
 function workerRow(w, hm, look, withHome) {
   const t = NOW();
   const seen = Date.parse(w.active_at || w.last_event_at || '');
   const pr = w.pr ? prRefOf(w.pr) || 'PR' : null;
   const open = BR.open.has(w.id);
   const note = (w.notes || [])[0];
-  const line = look ? lookReason(w, look, note) : w.detail || (note ? note.note : '');
+  const shownLook = rowLook(w, look);
+  const line = shownLook ? lookReason(w, shownLook, note, hm) : w.detail || (note ? note.note : '');
   let life = null;
   if (Number.isFinite(seen)) {
-    life = look === 'silent' ? h('span', { class: 'age a2' }, `silent ${short(t - seen)}`)
-      : h('span', { class: 'age a1' }, w.state === 'working' ? `active ${short(t - seen) === 'now' ? 'now' : short(t - seen) + ' ago'}` : `${short(t - seen)} ago`);
+    life = look === 'silent' ? h('span', { class: 'age a2' }, `quiet ${short(t - seen)}`)
+      : h('span', { class: 'age a1' }, w.state === 'working' && !shownLook ? `active ${short(t - seen) === 'now' ? 'now' : short(t - seen) + ' ago'}` : `${short(t - seen)} ago`);
   }
   const el = h('div', {
-    class: `wk s-${w.state}${look ? ' look-' + look : ''}${open ? ' is-open' : ''}`, 'data-key': `${hm.id}/${w.id}`, 'data-w': w.id,
+    class: `wk s-${w.state}${shownLook ? ' look-' + shownLook : ''}${open ? ' is-open' : ''}`, 'data-key': `${hm.id}/${w.id}`, 'data-w': w.id,
     onmouseenter: () => linkRows(w.pr && `#prBody [data-pr="${CSS.escape(w.pr)}"]`, true), onmouseleave: () => linkRows(w.pr && `#prBody [data-pr="${CSS.escape(w.pr)}"]`, false),
   },
   h('button', { type: 'button', class: 'wk__hit', 'aria-expanded': String(open), 'aria-label': `${w.title}: ${open ? 'hide' : 'show'} its timeline`, onclick: () => { if (open) BR.open.delete(w.id); else BR.open.add(w.id); renderCrew(); } }),
   h('div', { class: 'wk__t' }, withHome ? h('span', { class: 'homechip' }, hm.kind === 'main' ? 'Firstmate' : hm.label) : null, cut(w.title), w.kind === 'scout' ? h('span', { class: 'pill ghost' }, 'scout') : null),
-  h('div', { class: 'wk__r' }, h('span', { class: 'state s-' + (look || w.state) }, LOOK_WORD[look] || STATE_WORD[w.state] || 'Waiting')),
-  h('div', { class: 'wk__st' }, stepper(w, look), cut(lineParts(line, [w.pr]), 'wk__line' + (look ? ' wk__why' : '')),
+  h('div', { class: 'wk__r' }, h('span', { class: 'state s-' + (shownLook || w.state), title: LOOK_TIP[shownLook] || null }, LOOK_WORD[shownLook] || STATE_WORD[w.state] || 'Waiting')),
+  h('div', { class: 'wk__st' }, stepper(w, look), cut(lineParts(line, [w.pr]), 'wk__line' + (shownLook ? ' wk__why' : '')),
     pr ? h('a', { class: 'ref', href: w.pr, target: '_blank', rel: 'noopener', title: 'Open the PR' }, pr) : null, life));
   if (open) {
     el.append(h('div', { class: 'tl' },
@@ -3230,23 +3246,32 @@ function renderCrew() {
   const seg = (id, label) => h('button', { type: 'button', 'data-crew': id, 'aria-pressed': String(BR.crew === id), onclick: () => { BR.crew = id; store.set('crew-show', id); renderCrew(); } }, label);
   $('#crewSeg').replaceChildren(seg('all', 'All'), seg('running', 'Running'), seg('look', 'Needs a look'));
   const sort = (xs) => xs.sort((a, b) => crewRank(a.look, a.w) - crewRank(b.look, b.w) || String(a.w.since || '').localeCompare(String(b.w.since || '')));
-  const shown = (x) => (BR.crew === 'running' ? x.w.state === 'working' && !x.look : BR.crew === 'look' ? Boolean(x.look) : true);
+  const shown = (x) => (BR.crew === 'running' ? x.w.state === 'working' && !x.look && !x.w.idle : BR.crew === 'look' ? Boolean(x.look) : true);
   const kids = [];
-  const pin = sort(all.filter((x) => x.look));
-  if (pin.length && BR.crew !== 'running') {
-    const mine = pin.filter((x) => x.look === 'blocked').length;
-    kids.push(h('div', { class: 'hm hm--look' }, h('span', { class: 'hm__l' }, 'Needs a look ', h('span', { class: 's' }, String(pin.length))), h('span', { class: 'grow' }),
-      h('span', { class: 's hm__r' }, [mine ? `${mine} need${mine === 1 ? 's' : ''} you` : '', pin.length - mine ? `${pin.length - mine} Firstmate is checking` : ''].filter(Boolean).join(' · '))));
-    kids.push(...pin.map((x) => workerRow(x.w, x.hm, x.look, f.homes.length > 1)));
+  const many = f.homes.length > 1;
+  // Only a worker waiting on the captain's answer needs them; a snag, an unreadable state or a quiet
+  // worker is its home's to check, and says so; an ended session is listed last, folded.
+  const mine = sort(all.filter((x) => x.look === 'blocked'));
+  const checking = sort(all.filter((x) => x.look && x.look !== 'blocked'));
+  const ended = sort(all.filter((x) => !x.look && x.w.ended));
+  if (mine.length && BR.crew !== 'running') {
+    kids.push(h('div', { class: 'hm hm--look' }, h('span', { class: 'hm__l' }, 'Needs you ', h('span', { class: 's' }, String(mine.length))), h('span', { class: 'grow' }),
+      h('span', { class: 's hm__r' }, 'its work waits on your answer')));
+    kids.push(...mine.map((x) => workerRow(x.w, x.hm, x.look, many)));
   }
-  const homeName = (hm) => (hm.kind === 'main' ? 'Firstmate' : hm.label);
+  if (checking.length && BR.crew !== 'running') {
+    const owners = f.homes.filter((hm) => checking.some((x) => x.hm === hm)).map(homeName);
+    kids.push(h('div', { class: 'hm hm--check', title: 'Nothing needed from you: each home checks its own workers' }, h('span', { class: 'hm__l' }, 'Being checked ', h('span', { class: 's' }, String(checking.length))), h('span', { class: 'grow' }),
+      h('span', { class: 's hm__r' }, `${owners.length > 2 ? `${owners.length} homes are` : owners.join(' and ') + (owners.length > 1 ? ' are' : ' is')} on it`)));
+    kids.push(...checking.map((x) => workerRow(x.w, x.hm, x.look, many)));
+  }
   const idle = [];
   if (BR.crew !== 'look') {
     for (const hm of f.homes) {
-      const ws = sort(all.filter((x) => x.hm === hm && !x.look && shown(x)));
-      const run = ws.filter((x) => x.w.state === 'working').length;
+      const ws = sort(all.filter((x) => x.hm === hm && !x.look && !x.w.ended && shown(x)));
+      const run = ws.filter((x) => x.w.state === 'working' && !x.w.idle).length;
       if (!ws.length && hm.reachable) {
-        if (!hm.workers.length && BR.crew === 'all') idle.push(hm);
+        if (!hm.workers.some((w) => !w.ended) && BR.crew === 'all') idle.push(hm);
         continue;
       }
       const sub = !hm.reachable ? hm.reason || 'not answering' : `${run} running${ws.length - run ? ` · ${ws.length - run} other` : ''}`;
@@ -3260,7 +3285,13 @@ function renderCrew() {
     kids.push(h('div', { class: 'hm hm--idle' }, h('span', { class: 'hm__l' }, 'Idle'),
       h('span', { class: 's hm__r' }, idle.map((hm, i) => [i ? ', ' : '', h('span', { title: hm.scope || null, 'aria-label': hm.scope ? `${homeName(hm)}: ${hm.scope}` : null }, homeName(hm))]))));
   }
-  if (!kids.length) kids.push(h('div', { class: 'empty' }, BR.crew === 'look' ? 'Nothing stuck or silent.' : 'Nothing running.'));
+  if (ended.length && BR.crew === 'all') {
+    const open = BR.endedOpen === true;
+    kids.push(h('button', { type: 'button', class: 'hm hm--ended', 'aria-expanded': String(open), title: LOOK_TIP.ended, onclick: () => { BR.endedOpen = !open; renderCrew(); } },
+      h('span', { class: 'hm__l' }, `${open ? '▾' : '▸'} Ended `, h('span', { class: 's' }, String(ended.length))), h('span', { class: 'grow' }), h('span', { class: 's hm__r' }, 'sessions that have closed')));
+    if (open) kids.push(...ended.map((x) => workerRow(x.w, x.hm, x.look, many)));
+  }
+  if (!kids.length) kids.push(h('div', { class: 'empty' }, BR.crew === 'look' ? 'Nothing needs a look.' : 'Nothing running.'));
   const body = $('#crewBody');
   keepFocus(body, () => body.replaceChildren(...kids));
   cutSoon(body);

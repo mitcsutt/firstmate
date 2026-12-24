@@ -1732,6 +1732,44 @@ test_github_off_says_so_and_hides_the_pr_counters() {
   pass "with the GitHub read off the PR pane says so and the PR counters hide"
 }
 
+prs_status_is() {  # <url> <status>
+  [ "$(curl -sf "${1}api/state" | jq -r '.prs.status')" = "$2" ]
+}
+
+test_a_restart_or_a_failed_read_keeps_the_last_known_prs() {
+  local home url sum
+  home=$(prs_home prs-steady)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the first PR read finishes"
+  dash "$home" stop >/dev/null 2>&1 || fail "stop"
+  mv "$home/fakebin/gh" "$home/fakebin/gh-real"
+  printf '#!/bin/sh\nsleep 6\nexec "%s" "$@"\n' "$home/fakebin/gh-real" > "$home/fakebin/gh"
+  chmod +x "$home/fakebin/gh"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "restart: $url"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals 'ok|3|1|true' "$(jq -r '[.prs.status, .counts.prs_need, .counts.prs_asked, (.prs.read_at != null)] | map(tostring) | join("|")' <<<"$sum")" \
+    "right after a restart, while GitHub is still being read, the last good read shows with its PR counters"
+  printf '#!/bin/sh\necho "gh: API rate limit exceeded" >&2\nexit 1\n' > "$home/fakebin/gh"
+  dash "$home" stop >/dev/null 2>&1 || fail "stop again"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start with a failing read: $url"
+  wait_for prs_status_is "$url" error || fail "the failing read reports an error"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals 'error|3|1' "$(jq -r '[.prs.status, .counts.prs_need, .counts.prs_asked] | map(tostring) | join("|")' <<<"$sum")" \
+    "a failed read keeps the last known PR counters rather than hiding them and bringing them back"
+  pass "a restart or a failed GitHub read keeps the last known PRs and their counters steady"
+}
+
+test_a_failed_first_read_still_hides_the_pr_counters() {
+  local home url sum
+  home=$(prs_home prs-firstfail)
+  printf '#!/bin/sh\necho "gh: not logged in" >&2\nexit 1\n' > "$home/fakebin/gh"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_status_is "$url" error || fail "the failing read reports an error"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals 'null|null' "$(jq -r '[.counts.prs_open, .counts.prs_need] | map(tostring) | join("|")' <<<"$sum")" "with no read ever answered there is no PR count to show"
+  pass "a failed first GitHub read still hides the PR counters"
+}
+
 crew_home() {  # <name>; this home's summary carries stage, last sign of life and status lines
   local home now
   home=$(dash_home "$1")
@@ -1757,8 +1795,8 @@ test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-crew-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   sleep 1
-  out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); return [document.querySelector('#crewBody .hm--look') ? 'look' : 'none', r('fm-quiet').classList.contains('look-silent'), r('fm-quiet').querySelector('.state').textContent, r('fm-export').querySelectorAll('.step i.d').length, r('fm-export').querySelector('.step').getAttribute('aria-label'), r('fm-export').querySelector('.wk__line').textContent].join('|')")
-  assert_contains "$out" "look|true|Silent|2|Step 3 of 6: Checking|Checking: tests 4 of 6" "the crew pane pins a silent worker and shows each one's step and what it is doing"
+  out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); return [document.querySelector('#crewBody .hm--check') ? 'check' : 'none', r('fm-quiet').classList.contains('look-silent'), r('fm-quiet').querySelector('.state').textContent, r('fm-export').querySelectorAll('.step i.d').length, r('fm-export').querySelector('.step').getAttribute('aria-label'), r('fm-export').querySelector('.wk__line').textContent].join('|')")
+  assert_contains "$out" "check|true|Quiet|2|Step 3 of 6: Checking|Checking: tests 4 of 6" "the crew pane pins a quiet worker under being checked and shows each one's step and what it is doing"
   page_js "document.querySelector('#crewBody [data-w=fm-export] .wk__hit').click(); return 1" >/dev/null
   out=$(page_js "return document.querySelector('#crewBody [data-w=fm-export] .tl')?.textContent || 'none'")
   assert_contains "$out" "working: pipeline running" "a click shows its last status lines"
@@ -1768,6 +1806,80 @@ test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines() {
   assert_contains "$out" "[fm-export]" "Running shows only the workers that are running"
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "the crew pane shows each worker's stage, last sign of life and status lines"
+}
+
+noisy_crew_home() {  # <name>; workers that have ended, sit idle, wait on a declared pause, are snagged, are quiet or wait on the captain, a merge question's record, and a mate whose workers have all ended
+  local home mate now
+  home=$(dash_home "$1")
+  mate="$TMP_ROOT/$1-mate-a"
+  mkdir -p "$mate/state"
+  now=$(date +%s)
+  printf -- '- mate-a - crew (home: %s; scope: acme/web front end; projects: acme/web; added 2026-01-02)\n' "$mate" > "$home/data/secondmates.md"
+  jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '
+    def ep($id; $st; $t): {id:$id, endpoint:{target:$t, exists:($st != "absent"), status:$st}};
+    def wk($id; $st; $o): {id:$id, kind:"ship", project:"acme/web", title:("Task " + $id), state:$st, detail:"", since:($now-7200),
+      last_event_at:($now-600), open:{backend:"tmux", target:("fm:" + $id)}, notes:[]} + $o;
+    {generated:$gen, valid:true,
+     endpoints:[ep("fm-live";"alive";"fm:fm-live"), ep("fm-exited";"absent";"fm:fm-exited"), {id:"fm-torn",endpoint:{target:null,exists:null,status:"unknown"}},
+       {id:"merge-acme-web-7",endpoint:{target:null,exists:null,status:"unknown"}}, ep("fm-idle";"alive";"fm:fm-idle"), ep("fm-parked";"alive";"fm:fm-parked"),
+       ep("fm-snag-done";"dead";"fm:fm-snag-done"), ep("fm-snag-live";"alive";"fm:fm-snag-live"), ep("fm-quiet";"alive";"fm:fm-quiet"),
+       ep("fm-asks";"alive";"fm:fm-asks"), {id:"mate-a",endpoint:{target:"fm:mate-a",status:"alive"}}],
+     workers:[
+       wk("fm-live"; "working"; {detail:"harness busy", activity:{state:"busy",at:($now-30)}, active_at:($now-30)}),
+       wk("fm-exited"; "unknown"; {detail:"backend target gone: fm:fm-exited"}),
+       wk("fm-torn"; "unknown"; {detail:"worktree gone (torn down?)", open:{backend:"tmux",target:null}}),
+       wk("merge-acme-web-7"; "unknown"; {kind:"pr-merge", detail:"worktree gone (torn down?)", open:{backend:null,target:null}}),
+       wk("fm-idle"; "working"; {detail:"opened the branch", activity:{state:"idle",at:($now-7000)}, active_at:($now-7000), last_event_at:($now-7000)}),
+       wk("fm-parked"; "paused"; {detail:"waiting on CI until it finishes"}),
+       wk("fm-snag-done"; "blocked"; {detail:"local-only done head could not be recorded"}),
+       wk("fm-snag-live"; "blocked"; {detail:"named head is unreachable outside the worker copy", activity:{state:"busy",at:($now-60)}, active_at:($now-60)}),
+       wk("fm-quiet"; "working"; {detail:"reading config", activity:{state:"busy",at:($now-2700)}, active_at:($now-2700), last_event_at:($now-2700)}),
+       wk("fm-asks"; "working"; {question:"Which rounding rule?"})]}' > "$home/state/home-summary.json"
+  jq -n --arg gen "$(iso_ago 20)" --argjson now "$now" '{generated:$gen, valid:true,
+     endpoints:[{id:"mate-one",endpoint:{target:"fm:mate-one",exists:false,status:"absent"}},{id:"mate-two",endpoint:{target:"fm:mate-two",exists:false,status:"absent"}},
+       {id:"mate-snag",endpoint:{target:"fm:mate-snag",exists:true,status:"alive"}}],
+     workers:[{id:"mate-one",kind:"ship",title:"Mate task one",state:"unknown",detail:"backend target gone: fm:mate-one",open:{backend:"tmux",target:"fm:mate-one"}},
+       {id:"mate-two",kind:"scout",title:"Mate task two",state:"blocked",detail:"named head cannot be verified: worktree missing",open:{backend:"tmux",target:"fm:mate-two"}},
+       {id:"mate-snag",kind:"ship",title:"Mate snag",state:"blocked",detail:"daemon socket down",open:{backend:"tmux",target:"fm:mate-snag"},activity:{state:"busy",at:($now-60)},active_at:($now-60)}]}' \
+    > "$mate/state/home-summary.json"
+  ask "$home" add --kind question --title "Which rounding rule for acme/web?" --task fm-asks --option "Round half up" --option "Bankers rounding" >/dev/null || fail "crew ask"
+  printf '%s\n' "$home"
+}
+
+test_crew_counts_only_crew_that_need_the_captain() {
+  local home url body sum out
+  home=$(noisy_crew_home noisy-crew)
+  url=$(start "$home") || fail "start: $url"
+  body=$(curl -sf "${url}api/state") || fail "state"
+  assert_equals '' "$(jq -r '[.fleet.homes[].workers[] | select(.id | startswith("merge-")) | .id] | join(" ")' <<<"$body")" "a merge question's record is not a worker"
+  assert_equals 'fm-exited fm-snag-done fm-torn mate-one mate-two' "$(jq -r '[.fleet.homes[].workers[] | select(.ended) | .id] | sort | join(" ")' <<<"$body")" "a worker whose session has closed is ended, a closed one with a refused done claim included"
+  assert_equals 'fm-idle' "$(jq -r '[.fleet.homes[].workers[] | select(.idle) | .id] | join(" ")' <<<"$body")" "a worker idle at its prompt says so"
+  assert_equals 'Tangled in the rigging: mate-a is untangling it.' "$(jq -r '.fleet.homes[1].workers[] | select(.id == "mate-snag") | .detail' <<<"$body")" "a mate's snagged worker is the mate's to untangle"
+  assert_equals '{"workers":12,"working":5,"waiting":1,"blocked":1,"ended":5}' "$(jq -c '.fleet.counts | {workers, working, waiting, blocked, ended}' <<<"$body")" "ended workers are counted apart, not as waiting"
+  sum=$(curl -sf "${url}api/state?view=summary") || fail "summary"
+  assert_equals '{"running":1,"stuck":3,"workers_blocked":1}' "$(jq -c '.counts | {running, stuck, workers_blocked}' <<<"$sum")" "only the snagged and the quiet are being checked, and one worker waits on the captain"
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "noisy crew: skip page check, chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-noisy-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  sleep 1
+  out=$(page_js "return [...document.querySelectorAll('#ctrs .ctr')].map((b) => b.dataset.go + ':' + (b.querySelector('b')?.textContent || '')).join(' ')")
+  assert_contains "$out" "running:1 crew:1" "the header counts the one worker waiting on the captain, and no stuck-or-silent counter"
+  assert_not_contains "$out" "stuck" "no stuck counter"
+  out=$(page_js "const g = (sel) => [...document.querySelectorAll(sel)].map((e) => e.textContent.trim().replace(/\\s+/g, ' ')).join(' / '); return g('#crewBody .hm')")
+  assert_contains "$out" "Needs you 1" "one worker needs the captain"
+  assert_contains "$out" "Being checked 3" "three are being checked by their homes"
+  assert_contains "$out" "Firstmate and mate-a are on it" "and it says who is on them"
+  assert_contains "$out" "Ended 5" "the ended ones are listed last, folded"
+  out=$(page_js "const r = (id) => document.querySelector('#crewBody [data-w=' + id + ']'); return [r('fm-exited') ? 'shown' : 'folded', r('fm-idle').querySelector('.state').textContent, r('fm-idle').querySelector('.state').title, r('fm-idle').querySelector('.wk__line').textContent, r('fm-snag-live').querySelector('.state').textContent, r('fm-snag-live').querySelector('.wk__line').textContent, r('fm-quiet').querySelector('.state').textContent].join('|')")
+  assert_contains "$out" "folded|Idle|Sitting at its prompt between turns: nothing is running, nothing needed from you|Idle at its prompt|Snagged|named head is unreachable outside the worker copy · Firstmate is untangling it|Quiet" "each state word says what it means"
+  page_js "document.querySelector('#crewBody .hm--ended').click(); return 1" >/dev/null
+  out=$(page_js "const r = document.querySelector('#crewBody [data-w=fm-exited]'); return r ? [r.querySelector('.state').textContent, r.querySelector('.wk__line').textContent].join('|') : 'none'")
+  assert_contains "$out" "Ended|Its session has closed" "unfolded, an ended worker says its session has closed"
+  page_js "document.querySelector('#crewSeg [data-crew=look]').click(); return 1" >/dev/null
+  out=$(page_js "return '[' + [...document.querySelectorAll('#crewBody .wk')].map((e) => e.dataset.w).sort().join() + ']'")
+  assert_contains "$out" "[fm-asks,fm-quiet,fm-snag-live,mate-snag]" "Needs a look lists only the worker waiting on the captain and the ones being checked"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the crew counts only what needs the captain, and every state says what it means"
 }
 
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
@@ -2513,7 +2625,7 @@ test_fleet_is_built_from_each_homes_published_summary() {
   url=$(start "$home") || fail "start: $url"
   body=$(curl -sf "${url}api/state") || fail "state"
   assert_equals 'main mate-a mate-b mate-c' "$(jq -r '[.fleet.homes[].id] | join(" ")' <<<"$body")" "this home first, then each registered mate"
-  assert_equals '{"homes":4,"workers":6,"working":1,"waiting":2,"blocked":1,"done":1,"failed":1,"idle_homes":2,"unreachable":2}' "$(jq -c .fleet.counts <<<"$body")" "counts"
+  assert_equals '{"homes":4,"workers":6,"working":1,"waiting":2,"blocked":1,"done":1,"failed":1,"ended":0,"idle_homes":2,"unreachable":2}' "$(jq -c .fleet.counts <<<"$body")" "counts"
   assert_equals 'fm-cart:blocked fm-login-fix:working fm-docs:waiting' "$(jq -r '[.fleet.homes[0].workers[] | "\(.id):\(.state)"] | join(" ")' <<<"$body")" "a worker with an open dashboard question is blocked, paused is waiting, sorted by urgency, mates left out"
   assert_equals Q1 "$(jq -r '.fleet.homes[0].workers[0].ask' <<<"$body")" "and it names that question"
   assert_equals 'Which rounding rule?|scout|Fix the login redirect loop|acme/web|opus|fm:login' \
@@ -2529,7 +2641,7 @@ test_fleet_is_built_from_each_homes_published_summary() {
   assert_equals "$(jq -c .fleet <<<"$body")" "$(jq -c .fleet <<<"$sum")" "the summary view carries the same fleet"
   jq --arg gen "$(iso_ago 1)" '.generated = $gen | .endpoints[0].state = "blocked"' "$TMP_ROOT/fleet-mate-a/state/home-summary.json" > "$TMP_ROOT/fleet-mate-a.json"
   mv "$TMP_ROOT/fleet-mate-a.json" "$TMP_ROOT/fleet-mate-a/state/home-summary.json"
-  wait_for mate_worker_is "$url" web-search "working|true|Tangled in the rigging: Firstmate is untangling it." || fail "a mate's new summary reaches the page on the change poll, and a stuck worker with no question is Firstmate's"
+  wait_for mate_worker_is "$url" web-search "working|true|Tangled in the rigging: mate-a is untangling it." || fail "a mate's new summary reaches the page on the change poll, and a stuck worker with no question is the mate's to untangle"
   pass "the fleet is built from each home's published summary"
 }
 
@@ -2559,15 +2671,15 @@ test_an_idle_mate_stays_on_deck_and_only_a_down_one_greys_out() {
   wait_for mate_reachable "$url" true || fail "the alive reading reaches the page"
   body=$(curl -sf "${url}api/state") || fail "state"
   assert_equals 'true|null' "$(jq -r '.fleet.homes[1] | [.reachable, .reason] | join("|") | sub("\\|$"; "|null")' <<<"$body")" "an idle mate the parent sees alive stays on deck despite its old summary"
-  assert_equals 'working|true|Tangled in the rigging: Firstmate is untangling it.' \
-    "$(jq -r '.fleet.homes[1].workers[] | select(.id == "web-search") | [.state, .tangled, .detail] | join("|")' <<<"$body")" "its stuck worker with no question is Firstmate's to untangle"
+  assert_equals 'working|true|Tangled in the rigging: mate-a is untangling it.' \
+    "$(jq -r '.fleet.homes[1].workers[] | select(.id == "web-search") | [.state, .tangled, .detail] | join("|")' <<<"$body")" "its stuck worker with no question is the mate's to untangle"
   assert_equals 1 "$(jq -r '.fleet.counts.blocked' <<<"$body")" "and only the worker with a question counts as needing the captain"
   mate_seen "$home" dead
   wait_for mate_reachable "$url" false || fail "the down reading reaches the page"
   body=$(curl -sf "${url}api/state") || fail "state"
   assert_equals 'false' "$(jq -r '.fleet.homes[1].reachable' <<<"$body")" "a mate the parent sees down greys out"
   assert_contains "$(jq -r '.fleet.homes[1].reason' <<<"$body")" "its session is not running" "and says why"
-  pass "an idle mate stays on deck, only a down one greys out, and a stuck worker with no question is Firstmate's"
+  pass "an idle mate stays on deck, only a down one greys out, and a stuck worker with no question is its mate's"
 }
 
 page_js() {  # <function body>; runs it in the page and prints its result line
@@ -3047,7 +3159,10 @@ fm_test_run \
   test_page_fleet_band_folds_switches_style_and_expands \
   test_prs_block_shows_your_prs_what_needs_you_and_reviews_asked \
   test_github_off_says_so_and_hides_the_pr_counters \
+  test_a_restart_or_a_failed_read_keeps_the_last_known_prs \
+  test_a_failed_first_read_still_hides_the_pr_counters \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
+  test_crew_counts_only_crew_that_need_the_captain \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \

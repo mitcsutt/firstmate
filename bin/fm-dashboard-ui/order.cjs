@@ -100,26 +100,31 @@
   const SILENT_MS = 30 * 60000;
 
   // Why a worker needs a look, or null: blocked (an open question names it, so the captain),
-  // stuck (Firstmate is untangling it), unknown (its state cannot be read), or silent (running,
+  // stuck (its home is untangling it), unknown (its state cannot be read), or silent (running,
   // with no sign of life for SILENT_MS). The last sign of life is active_at, else last_event_at.
+  // A worker whose session has closed (ended) or that sits idle at its prompt is never a look:
+  // nothing is running there to be stuck or silent. Only blocked waits on the captain; the rest
+  // are its home's to check.
   function workerLook(w, nowMs = Date.now()) {
     if (w.state === 'blocked') return 'blocked';
+    if (w.ended) return null;
     if (w.tangled) return 'stuck';
     if (w.unknown) return 'unknown';
     const seen = Date.parse(w.active_at || w.last_event_at || '');
-    if (w.state === 'working' && Number.isFinite(seen) && nowMs - seen >= SILENT_MS) return 'silent';
+    if (w.state === 'working' && !w.idle && Number.isFinite(seen) && nowMs - seen >= SILENT_MS) return 'silent';
     return null;
   }
 
   // The header counters. `prs` is the server's prs block and `fleet` its fleet block; either may be
-  // absent. PR counters are null while the GitHub read is off or has not answered yet, so a reader
-  // hides them rather than showing a zero it does not know.
+  // absent. PR counters are null while the GitHub read is off or has never answered, so a reader
+  // hides them rather than showing a zero it does not know; once a read has answered, a later
+  // failed one keeps the last known counts rather than hiding and bringing them back.
   function counts(asks, waitingHolds, { prs = null, fleet = null, now = Date.now() } = {}) {
     const signoffs = asks.filter(isSignoffOpen);
     const born = signoffs.map((r) => Date.parse(r.created_at)).filter(Number.isFinite);
     const workers = fleet && Array.isArray(fleet.homes) ? fleet.homes.flatMap((hm) => hm.workers || []) : [];
     const looks = workers.map((w) => workerLook(w, now));
-    const known = prs && prs.status === 'ok';
+    const known = Boolean(prs && (prs.status === 'ok' || (prs.status === 'error' && prs.read_at)));
     const mine = known ? prs.mine || [] : [];
     return {
       needs_you: asks.filter(isOpen).length,
@@ -135,7 +140,7 @@
       prs_need_bad: known ? mine.filter((p) => p.need && p.need.level === 'bad').length : null,
       prs_asked: known ? (prs.asked || []).length : null,
       prs_merged_today: prs && Array.isArray(prs.merged_today) ? prs.merged_today.length : null,
-      running: workers.filter((w, i) => w.state === 'working' && !looks[i]).length,
+      running: workers.filter((w, i) => w.state === 'working' && !w.ended && !w.idle && !looks[i]).length,
       stuck: looks.filter((l) => l === 'stuck' || l === 'unknown' || l === 'silent').length,
       workers_blocked: looks.filter((l) => l === 'blocked').length,
     };
