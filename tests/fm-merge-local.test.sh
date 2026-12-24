@@ -455,10 +455,38 @@ test_unrelated_project_skips_the_scrub() {
   pass 'a project outside firstmate lineage is not scrubbed'
 }
 
+test_only_a_firstmate_landing_runs_the_post_merge_hook() {
+  local rc=0
+  make_case hook-own
+  git -C "$HOME_DIR" init -q
+  git -C "$HOME_DIR" fetch -q "$PROJ" main
+  git -C "$HOME_DIR" reset -q --hard FETCH_HEAD
+  mkdir -p "$PROJ/.git/hooks"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\nprintf "%%s %%s %%s" "$1" "$(git rev-parse "HEAD@{1}")" "$(git rev-parse HEAD)" > "%s"\nexit 1\n' "$CASE/hook.log" > "$PROJ/.git/hooks/post-merge"
+  chmod +x "$PROJ/.git/hooks/post-merge"
+  record_done || fail 'done head was not accepted'
+  land >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || fail "a failing post-merge hook failed the landing (rc=$rc)"
+  assert_equals "0 $BASE $X" "$(cat "$CASE/hook.log" 2>/dev/null)" 'the hook did not see the landed range'
+
+  make_case hook-other
+  git -C "$HOME_DIR" init -q
+  git -C "$HOME_DIR" commit -q --allow-empty -m unrelated
+  mkdir -p "$PROJ/.git/hooks"
+  printf '#!/bin/sh\n: > "%s"\n' "$CASE/hook.log" > "$PROJ/.git/hooks/post-merge"
+  chmod +x "$PROJ/.git/hooks/post-merge"
+  record_done || fail 'done head was not accepted'
+  land >/dev/null 2>&1 || fail 'the unrelated landing failed'
+  [ ! -e "$CASE/hook.log" ] || fail "another project's post-merge hook ran"
+  pass "a landing in firstmate's own repository runs its post-merge hook, and no other project's"
+}
+
 fm_test_run test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \
   test_control_locked_done_recording_takes_metadata_lock \
   test_recorded_base_lands_the_done_head_on_that_branch test_recorded_base_shadowed_by_a_tag_lands_on_the_branch \
-  test_denylisted_commit_refuses_a_fork_landing test_unrelated_project_skips_the_scrub
+  test_denylisted_commit_refuses_a_fork_landing test_unrelated_project_skips_the_scrub \
+  test_only_a_firstmate_landing_runs_the_post_merge_hook

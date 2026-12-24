@@ -64,11 +64,13 @@ Requirements: Herdr, `jq`, and a running firstmate dashboard (`bin/fm-dashboard.
 
 ```sh
 bin/fm-herdr-sidebar.sh install      # copy to mods/firstmate, add the block to the desk layout, bind cmd-u
-bin/fm-herdr-sidebar.sh update       # after pulling: replace the installed files, keep layout and keys
+bin/fm-herdr-sidebar.sh update       # replace the installed files, keep layout and keys
 bin/fm-herdr-sidebar.sh uninstall    # remove the block and key, move the mod to backups/
 ```
 
 Restart or reload Herdr afterwards. Install replaces an existing `mods/firstmate` by moving it to `backups/<date>-firstmate-sidebar-<time>/` in the Herdr app home, and backs up each layout or keys file it edits; it refuses if `cmd-u` is bound to something else. Nothing starts, stops or drives Herdr.
+
+In a checkout armed with `bin/fm-fork-guard.sh install`, landing or pulling a sidebar change onto its default branch runs `update` for you and prints one line; otherwise run it yourself after pulling.
 
 Configuration:
 

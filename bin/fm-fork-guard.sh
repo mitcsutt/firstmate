@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Install, remove, or run the commit and push guard that keeps a home's private
-# names and well-known credential shapes out of a public firstmate fork.
+# names and well-known credential shapes out of a public firstmate fork, and the
+# post-merge hook that keeps an installed Herdr sidebar current.
 #
 # Usage:
 #   fm-fork-guard.sh install [--project <dir>]
 #       Arm the guard for the repository at <dir> (default: this checkout).
 #       Needs this home's private config/fork-denylist (bin/fm-fork-scrub.sh
-#       owns its format) and refuses without one. Writes pre-commit and
-#       pre-push hooks into <git-common-dir>/fm-fork-guard-hooks and points
+#       owns its format) and refuses without one. Writes pre-commit, pre-push
+#       and post-merge hooks into <git-common-dir>/fm-fork-guard-hooks and points
 #       the repository's local core.hooksPath there, so every worktree of the
 #       repository, fleet workers included, runs them. The hooks directory
 #       that was in effect before (a local or global core.hooksPath, else
@@ -15,6 +16,9 @@
 #       same name, and every other hook it holds at install time gets a
 #       chaining wrapper; rerun install after adding a hook there.
 #       Rerunning install is safe and keeps the original chain target.
+#       post-merge guards nothing: it runs this checkout's
+#       bin/fm-herdr-sidebar.sh landed, which owns when a landing updates the
+#       installed sidebar, and ignores its result.
 #   fm-fork-guard.sh uninstall [--project <dir>]
 #       Restore the local core.hooksPath that install replaced (or unset it)
 #       and remove the guard's hooks directory.
@@ -44,7 +48,7 @@ HOOKS_NAME=fm-fork-guard-hooks
 ZERO_OID_RE='^0+$'
 
 usage() {
-  sed -n '5,30p' "${BASH_SOURCE[0]}" >&2
+  sed -n '6,34p' "${BASH_SOURCE[0]}" >&2
   exit 2
 }
 
@@ -94,6 +98,10 @@ write_hook() {
       printf '[ ! -x "$chain/pre-push" ] || { "$chain/pre-push" "$@" < "$input"; exit $?; }\n'
     else
       [ "$guarded" -eq 0 ] || printf '%s "$guard" %s || exit 1\n' "$env" "$name"
+      if [ "$name" = post-merge ]; then
+        printf 'sidebar=%s\n' "$(quote "$SCRIPT_DIR/fm-herdr-sidebar.sh")"
+        printf '[ ! -x "$sidebar" ] || "$sidebar" landed "$@" || true\n'
+      fi
       printf '[ ! -x "$chain/%s" ] || exec "$chain/%s" "$@"\n' "$name" "$name"
     fi
   } > "$dest.tmp"
@@ -128,10 +136,11 @@ install_guard() {
   [ "$recorded" -eq 1 ] || { cp "$WORK/original" "$OURS/.original-local"; printf '%s\n' "$PREV" > "$OURS/.chain-to"; }
   write_hook pre-commit 1
   write_hook pre-push 1
+  write_hook post-merge 0
   if [ -d "$PREV" ]; then
     for f in "$PREV"/*; do
       name=${f##*/}
-      case "$name" in pre-commit|pre-push|*.*) continue ;; esac
+      case "$name" in pre-commit|pre-push|post-merge|*.*) continue ;; esac
       [ -f "$f" ] && [ -x "$f" ] || continue
       write_hook "$name" 0
     done
@@ -200,6 +209,6 @@ case "$cmd" in
   uninstall) uninstall_guard "$@" ;;
   pre-commit) hook_pre_commit ;;
   pre-push) hook_pre_push "$@" ;;
-  -h|--help) sed -n '2,36p' "${BASH_SOURCE[0]}"; exit 0 ;;
+  -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}"; exit 0 ;;
   *) usage ;;
 esac

@@ -154,6 +154,23 @@ test_install_ignores_a_launch_hooks_path() {
   pass 'install chains to the hooks the config files name, not a per-launch override'
 }
 
+test_post_merge_hook_chains() {
+  make_repo merge
+  printf 'acmecorp\n' > "$HOME_DIR/config/fork-denylist"
+  mkdir -p "$CASE/own-hooks"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "$1" >> "%s"\n' "$CASE/post-merge.log" > "$CASE/own-hooks/post-merge"
+  chmod +x "$CASE/own-hooks/post-merge"
+  git -C "$PROJ" config --local core.hooksPath "$CASE/own-hooks"
+  guard install --project "$PROJ" >/dev/null || fail 'install failed'
+  git -C "$PROJ" checkout -q -b side
+  git -C "$PROJ" commit -q --allow-empty -m side
+  git -C "$PROJ" checkout -q main
+  git -C "$PROJ" merge -q --ff-only side || fail 'the merge failed'
+  assert_equals 0 "$(cat "$CASE/post-merge.log")" "the repository's own post-merge hook did not run once with git's argument"
+  pass "a merge still runs the repository's own post-merge hook"
+}
+
 fm_test_run test_install_needs_the_denylist test_install_ignores_a_launch_hooks_path test_commit_hook_refuses_and_chains \
   test_linked_worktree_is_guarded test_missing_denylist_after_install_refuses \
-  test_push_hook_checks_only_new_commits test_uninstall_restores_hooks_path
+  test_push_hook_checks_only_new_commits test_uninstall_restores_hooks_path test_post_merge_hook_chains

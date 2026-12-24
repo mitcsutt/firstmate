@@ -249,3 +249,6 @@ MERGE_PROJECT_LOCK=
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/fleet-ledger" ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE "$SCRIPT_DIR/fm-fleet-ledger.sh" merged "$ID" local || true
 echo "merged $BRANCH into local $DEFAULT ($before -> $after) in $PROJ"
+# The landing above is not a `git merge`, so git ran no post-merge hook. Only firstmate's own
+# repository gets one here (bin/fm-herdr-sidebar.sh landed); other projects' hooks stay unrun.
+[ "$lineage" -ne 0 ] || git -C "$PROJ" hook run --ignore-missing post-merge -- 0 || true

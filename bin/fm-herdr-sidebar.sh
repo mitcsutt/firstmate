@@ -4,6 +4,7 @@
 # usage: fm-herdr-sidebar.sh install [--root DIR] [--layout NAME] [--parent BLOCK_ID]
 #        fm-herdr-sidebar.sh update
 #        fm-herdr-sidebar.sh uninstall [--layout NAME]
+#        fm-herdr-sidebar.sh landed [SQUASH]
 #
 # The mod source is herdr-mod/firstmate-sidebar/ in this repo; it is installed as the Herdr mod
 # `firstmate` under $HERDR_APP_HOME (default ~/.config/herdr-app).
@@ -15,6 +16,12 @@
 #              existing firstmate block keeps its other props and only has its root set to it.
 #   update     replaces the installed mod files with the repo's, keeping the layout and keys as is.
 #   uninstall  removes the block and the key, then moves mods/firstmate to backups/.
+#   landed     runs `update` when the merge that just finished changed the mod. The post-merge hook
+#              written by bin/fm-fork-guard.sh install calls it with git's own argument (1 for a
+#              squash, which moves no branch). It acts only for this script's own checkout, when that
+#              is a primary checkout on its default branch and not a second mate's home, and only on
+#              a mod already installed. It prints one line, or none when the merge is not its
+#              business, and always exits 0.
 # Every file changed is copied to backups/<date>-firstmate-sidebar-<time>/ first. Herdr itself is
 # never started, stopped or driven; restart or reload it to pick up the change.
 set -euo pipefail
@@ -27,11 +34,36 @@ KEYS="$HOME_DIR/keys.json"
 BACKUP="$HOME_DIR/backups/$(date +%F)-firstmate-sidebar-$(date +%H%M%S)"
 
 die() { echo "fm-herdr-sidebar: $*" >&2; exit 1; }
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+landed() {
+  local top before out
+  [ "${1:-0}" != 1 ] || return 0
+  top="$(git rev-parse --show-toplevel 2>/dev/null)" && [ "$top" -ef "$SRC" ] || return 0
+  [ ! -e "$SRC/.fm-secondmate-home" ] || return 0
+  [ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || return 0
+  # shellcheck source=bin/fm-tangle-lib.sh
+  . "$SRC/bin/fm-tangle-lib.sh"
+  [ "$(git symbolic-ref --quiet --short HEAD)" = "$(fm_default_branch "$SRC")" ] || return 0
+  # The reflog, not ORIG_HEAD: fm-merge-local.sh moves the branch without `git merge`.
+  if ! before="$(git rev-parse --verify --quiet 'HEAD@{1}^{commit}')"; then
+    echo "fm-herdr-sidebar: cannot tell what this merge changed; run bin/fm-herdr-sidebar.sh update if it touched the sidebar"
+    return 0
+  fi
+  ! git diff --quiet "$before" HEAD -- "$MOD_SRC" || return 0
+  if [ ! -d "$MOD_DIR" ]; then
+    echo "fm-herdr-sidebar: the sidebar changed, but it is not installed at $MOD_DIR, so nothing was updated"
+  elif out="$("$SRC/bin/fm-herdr-sidebar.sh" update 2>&1)"; then
+    echo "fm-herdr-sidebar: the sidebar changed; ${out##*$'\n'}"
+  else
+    echo "fm-herdr-sidebar: could not update the installed sidebar (${out##*$'\n'}); run bin/fm-herdr-sidebar.sh update"
+  fi
+}
 
 cmd="${1:-}"
 [ -n "$cmd" ] || { usage; exit 2; }
 shift || true
+if [ "$cmd" = landed ]; then landed "$@" || true; exit 0; fi
 root="$SRC"
 layout=desk
 parent=sidebar-lists
