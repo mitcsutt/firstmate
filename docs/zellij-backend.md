@@ -35,7 +35,7 @@ Verify setup by spawning a small task and confirming metadata contains `backend=
 
 Every task receives one tab in the shared Zellij session.
 The caller-facing label remains `fm-<id>`, while the visible title is home-scoped as `fm-<home-label>-<id>`.
-The home label is `firstmate` or `2ndmate-<id>` plus a short stable hash of the resolved Firstmate root.
+The home label is `firstmate` or `2ndmate-<id>` plus a short stable hash of the resolved Firstmate home (`FM_HOME`).
 This prevents task-id collisions between a primary, secondmates, and separate Firstmate installations sharing one session.
 
 Zellij does not enforce tab-name uniqueness, so the adapter performs its own duplicate check against the scoped title.

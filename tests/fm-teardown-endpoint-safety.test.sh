@@ -1602,6 +1602,68 @@ SH
   pass "fm-teardown: forced teardown of a mismatched kept hc terminal preserves its process and slot"
 )
 
+# A home that is its own code root stamps its hc terminals with the tag its own
+# scripts compute. Teardown run against that home from a different code root
+# must still recognise the terminal as this home's and close it; otherwise a
+# forced cleanup removes the record and leaves the terminal running with
+# nothing left that names it.
+test_hc_close_from_another_code_root_closes_the_home_terminal() (
+  local dir id=other-root-task hometag mode rc
+  for mode in forced plain; do
+    dir=$(make_case "hc-other-code-root-$mode")
+    fm_write_meta "$dir/home/state/$id.meta" \
+      "window=lab:t1" "endpoint_task_id=$id" "backend=hc" \
+      "hc_session=lab" "hc_terminal=t1" \
+      "worktree=$dir/worktree" "project=$dir/project" "kind=scout"
+    mkdir -p "$dir/home/data/$id"
+    printf 'report\n' > "$dir/home/data/$id/report.md"
+    FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" "$ROOT/bin/fm-captain-hold.sh" \
+      complete "$id" --none > /dev/null 2>&1 || fail "could not record the fixture's captain-call inventory"
+    hometag=$(FM_HOME="$dir/home" FM_ROOT="$dir/home" bash -c \
+      '. "$1"; fm_backend_hometag' _ "$ROOT/bin/fm-backend-hometag-lib.sh")
+    cat > "$dir/fakebin/hc" <<'SH'
+#!/usr/bin/env bash
+printf 'hc <%s>\n' "$*" >> "${FM_RUNTIME_LOG:?}"
+gone="${FM_RUNTIME_LOG%/*}/hc-removed"
+case "$1" in
+  --version) echo 'hc 0.1.23' ;;
+  get)
+    if [ -e "$gone" ]; then
+      printf '{"error":{"kind":"not_found"}}\n'
+      exit 3
+    fi
+    printf '{"state":"live","keep":true,"labels":{"firstmate.task":"fm-%s","firstmate.home":"%s"}}\n' \
+      "$FM_TEST_HC_TASK" "$FM_TEST_HC_HOME" ;;
+  kill) : ;;
+  rm) : > "$gone" ;;
+  *) exit 1 ;;
+esac
+SH
+    chmod +x "$dir/fakebin/hc"
+    rc=0
+    if [ "$mode" = forced ]; then
+      FM_HC_BIN="$dir/fakebin/hc" FM_TEST_HC_HOME="$hometag" FM_TEST_HC_TASK="$id" \
+        run_case "$dir" "$id" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+    else
+      env -u TMUX -u TMUX_PANE \
+        FM_HOME="$dir/home" FM_ROOT_OVERRIDE="$ROOT" FM_RUNTIME_LOG="$dir/runtime.log" \
+        PATH="$dir/fakebin:$PATH" FM_HC_BIN="$dir/fakebin/hc" \
+        FM_TEST_HC_HOME="$hometag" FM_TEST_HC_TASK="$id" \
+        "$TEARDOWN" "$id" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
+    fi
+    expect_code 0 "$rc" "$mode teardown from another code root must complete: $(cat "$dir/stderr")"
+    assert_no_grep "could not be closed" "$dir/stderr" \
+      "$mode teardown from another code root refused the home's own terminal"
+    assert_grep "hc <kill" "$dir/runtime.log" \
+      "$mode teardown from another code root never ended the terminal's program"
+    assert_grep "hc <rm" "$dir/runtime.log" \
+      "$mode teardown from another code root never removed the terminal"
+    assert_present "$dir/hc-removed" "$mode teardown left the hc terminal behind"
+    assert_absent "$dir/home/state/$id.meta" "$mode teardown kept the task record"
+  done
+  pass "fm-teardown: a home's hc terminal closes when teardown runs from another code root, forced or not"
+)
+
 test_already_gone_endpoint_still_completes_without_a_refusal() {
   local dir socket session='already gone' id=gone-task
   [ -n "$REAL_TMUX" ] || { echo "skip - tmux not installed"; return 0; }
@@ -1660,6 +1722,7 @@ test_unreadable_close_read_refuses_while_a_definitive_absence_completes
 test_forced_secondmate_child_close_failure_still_refuses
 test_orca_close_failure_refuses_even_under_force
 test_kept_hc_label_mismatch_preserves_worktree_process
+test_hc_close_from_another_code_root_closes_the_home_terminal
 test_already_gone_endpoint_still_completes_without_a_refusal
 test_bare_relative_origin_shares_project_lock_with_clone
 test_reused_pool_slot_refuses_before_touching_the_other_task

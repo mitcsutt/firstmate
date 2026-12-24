@@ -85,10 +85,10 @@ paseo_capture_response() { # <dir> <n> <terminal-id> <text>
   jq -n --arg id "$3" --arg t "$4" '{terminalId:$id, lines:($t | split("\n")), totalLines:($t | split("\n") | length)}' >"$1/responses/$2.out"
 }
 
-paseo_expected_root_hash() { # <root>
-  local root real
-  root=$1
-  real=$(cd "$root" && pwd -P) || return 1
+paseo_expected_home_hash() { # <home>
+  local home real
+  home=$1
+  real=$(cd "$home" && pwd -P) || return 1
   if command -v shasum >/dev/null 2>&1; then
     printf '%s' "$real" | shasum -a 256 | awk '{print substr($1,1,8)}'
   elif command -v sha256sum >/dev/null 2>&1; then
@@ -98,8 +98,8 @@ paseo_expected_root_hash() { # <root>
   fi
 }
 
-paseo_expected_home_label() { # [home] [root]
-  local home=${1:-$ROOT} root=${2:-$ROOT} marker id prefix
+paseo_expected_home_label() { # [home]
+  local home=${1:-$ROOT} marker id prefix
   marker="$home/.fm-secondmate-home"
   if [ -f "$marker" ]; then
     id=$(tr -d '[:space:]' <"$marker" 2>/dev/null)
@@ -111,16 +111,16 @@ paseo_expected_home_label() { # [home] [root]
   else
     prefix="firstmate"
   fi
-  printf '%s-%s' "$prefix" "$(paseo_expected_root_hash "$root")"
+  printf '%s-%s' "$prefix" "$(paseo_expected_home_hash "$home")"
 }
 
-paseo_expected_scoped_name() { # <fm-task-label> [home] [root]
-  local label=$1 home=${2:-$ROOT} root=${3:-$ROOT} rest
+paseo_expected_scoped_name() { # <fm-task-label> [home]
+  local label=$1 home=${2:-$ROOT} rest
   case "$label" in
   fm-*) rest=${label#fm-} ;;
   *) rest=$label ;;
   esac
-  printf 'fm-%s-%s' "$(paseo_expected_home_label "$home" "$root")" "$rest"
+  printf 'fm-%s-%s' "$(paseo_expected_home_label "$home")" "$rest"
 }
 
 paseo_assert_call_order() {
@@ -206,7 +206,7 @@ test_scoped_name_uses_primary_home_label() {
   expected=$(paseo_expected_scoped_name fm-task1 "$dir")
   out=$(FM_HOME="$dir" bash -c '. "$0/bin/backends/paseo.sh"; fm_backend_paseo_scoped_name fm-task1' "$ROOT")
   [ "$out" = "$expected" ] || fail "primary scoped name should be $expected, got '$out'"
-  pass "fm_backend_paseo_scoped_name: scopes a primary task name with firstmate plus root hash"
+  pass "fm_backend_paseo_scoped_name: scopes a primary task name with firstmate plus home hash"
 }
 
 test_scoped_name_uses_secondmate_home_label() {
@@ -217,7 +217,7 @@ test_scoped_name_uses_secondmate_home_label() {
   expected=$(paseo_expected_scoped_name fm-task1 "$dir")
   out=$(FM_HOME="$dir" bash -c '. "$0/bin/backends/paseo.sh"; fm_backend_paseo_scoped_name fm-task1' "$ROOT")
   [ "$out" = "$expected" ] || fail "secondmate scoped name should be $expected, got '$out'"
-  pass "fm_backend_paseo_scoped_name: scopes a secondmate task name with the home marker plus root hash"
+  pass "fm_backend_paseo_scoped_name: scopes a secondmate task name with the home marker plus home hash"
 }
 
 # --- dispatch wiring (fm-backend.sh) ------------------------------------------
@@ -968,7 +968,7 @@ test_list_live_filters_by_name_prefix() {
   other_root="$dir/other-root"
   mkdir -p "$other_root"
   name=$(paseo_expected_scoped_name fm-task1)
-  other_name=$(paseo_expected_scoped_name fm-task2 "$ROOT" "$other_root")
+  other_name=$(paseo_expected_scoped_name fm-task2 "$other_root")
   paseo_terminal_ls_response "$dir" 1 \
     "aaaaaaaa-0000-0000-0000-000000000000" "wks_bbbbbbbbbbbbbbbb" "$name" \
     "dddddddd-8888-8888-8888-888888888888" "wks_ffffffffffffffff" "$other_name" \

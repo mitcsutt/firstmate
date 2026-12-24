@@ -15,14 +15,17 @@
 #
 # fm_backend_hometag() derives a short, stable tag: a readable prefix
 # ("firstmate" for the primary home, "2ndmate-<id>" for a secondmate home
-# carrying .fm-secondmate-home) plus a short hash of the resolved FM_ROOT
-# path, so distinct installations - including multiple primaries on one
-# machine - never collide even though they share one backend-global
-# namespace. Callers source this file AFTER resolving their own
-# FM_HOME/FM_ROOT fallbacks (every adapter already does this for its own
-# purposes before any other function runs).
+# carrying .fm-secondmate-home) plus a short hash of the resolved FM_HOME
+# path, so distinct homes - including multiple primaries on one machine, or
+# several homes served by one code root - never collide even though they
+# share one backend-global namespace. The hash names the home, not the code
+# root running the script, so a teardown run from another code root still
+# recognises this home's endpoints instead of reading them as foreign and,
+# under --force, dropping the record of a live endpoint. Callers source this file AFTER
+# resolving their own FM_HOME/FM_ROOT fallbacks (every adapter already does
+# this for its own purposes before any other function runs).
 #
-# Moving/relocating a firstmate installation changes its FM_ROOT path and
+# Moving/relocating a firstmate home changes its FM_HOME path and
 # therefore its tag; titles created under the old tag simply stop matching -
 # an accepted limitation, no worse than the existing fact that a task's
 # recorded absolute worktree path does not survive a move either.
@@ -41,7 +44,7 @@ fm_backend_hometag() {
   else
     prefix="firstmate"
   fi
-  root=$(cd "$FM_ROOT" 2>/dev/null && pwd -P) || root=$FM_ROOT
+  root=$(cd "$FM_HOME" 2>/dev/null && pwd -P) || root=$FM_HOME
   hash=$(fm_backend_short_hash "$root")
   printf '%s-%s' "$prefix" "$hash"
 }

@@ -210,7 +210,7 @@ screen_pending=$'  ╭───────────────────�
 # tern_expected_*: bash-only reimplementations of the home tag and scoped tab
 # title, used to build fixtures for the home-scoped names the adapter creates
 # and matches (mirrors tests/fm-backend-cmux.test.sh's cmux_expected_*).
-tern_expected_root_hash() {  # <root>
+tern_expected_home_hash() {  # <home>
   local real
   real=$(cd "$1" && pwd -P) || return 1
   if command -v shasum >/dev/null 2>&1; then
@@ -222,23 +222,23 @@ tern_expected_root_hash() {  # <root>
   fi
 }
 
-tern_expected_home_label() {  # [home] [root]
-  local home=${1:-$ROOT} root=${2:-$ROOT} marker id prefix=firstmate
+tern_expected_home_label() {  # [home]
+  local home=${1:-$ROOT} marker id prefix=firstmate
   marker="$home/.fm-secondmate-home"
   if [ -f "$marker" ]; then
     id=$(tr -d '[:space:]' < "$marker" 2>/dev/null)
     [ -z "$id" ] || prefix="2ndmate-$id"
   fi
-  printf '%s-%s' "$prefix" "$(tern_expected_root_hash "$root")"
+  printf '%s-%s' "$prefix" "$(tern_expected_home_hash "$home")"
 }
 
-tern_expected_title() {  # <fm-task-label> [home] [root]
-  local label=$1 home=${2:-$ROOT} root=${3:-$ROOT} rest
+tern_expected_title() {  # <fm-task-label> [home]
+  local label=$1 home=${2:-$ROOT} rest
   case "$label" in
     fm-*) rest=${label#fm-} ;;
     *) rest=$label ;;
   esac
-  printf 'fm-%s-%s' "$(tern_expected_home_label "$home" "$root")" "$rest"
+  printf 'fm-%s-%s' "$(tern_expected_home_label "$home")" "$rest"
 }
 
 assert_call_order() {  # <log> <before> <after> <msg>
@@ -480,7 +480,7 @@ test_target_ready_checks_expected_label() {
     && fail "target_ready should reject a block id reused under a different tab title"
 
   dir=$(new_case ready-label-foreign-home)
-  ls_with_block "$dir" 1 40 true "$(tern_expected_title fm-label "$ROOT" "$TMP_ROOT")"
+  ls_with_block "$dir" 1 40 true "$(tern_expected_title fm-label "$TMP_ROOT")"
   run_tern "$dir" 'fm_backend_tern_target_ready "$1" fm-label' "$TARGET" \
     && fail "target_ready should reject a same-label tab scoped to a different firstmate home"
   pass "fm_backend_tern_target_ready: the expected label must equal this home's scoped tab title"
@@ -1079,7 +1079,7 @@ test_list_live_lists_only_this_homes_task_tabs() {
   local dir out title other_title
   dir=$(new_case list-live)
   title=$(tern_expected_title fm-task1)
-  other_title=$(tern_expected_title fm-task2 "$ROOT" "$TMP_ROOT")
+  other_title=$(tern_expected_title fm-task2 "$TMP_ROOT")
   ls_write "$dir" 1 \
     "$(session_json "$SID" fm-test-ctr "$(tab_json "$TAB" "$title" "$(block_json "$BLK")")" "$(tab_json 9007199254741001 "$other_title" "$(block_json 9007199254741003)")" "$(tab_json 9007199254741005 zsh "$(block_json 9007199254741007)")")" \
     "$(session_json "$SID2" Default "$(tab_json 9007199254741009 "$title" "$(block_json 9007199254741011)")")"
