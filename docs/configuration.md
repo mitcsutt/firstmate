@@ -2134,6 +2134,9 @@ It holds one JSON object in Claude Code's settings format, for example:
 Claude Code applies a `permissions.deny` rule under every permission mode, including bypass, and the worker's busy hooks and standing deny rules in the local copy's `.claude/settings.local.json` stay in force beside the overlay.
 An absent file leaves the launch byte-for-byte unchanged.
 
+The overlay reaches only launch commands Firstmate builds.
+A raw launch command and a `backend=t3code` launch carry no Firstmate `--settings` value, so the overlay's rules, including its denies, do not apply there and the spawn does not warn.
+
 ### Refusals and when changes apply
 
 A file that is not readable, is not valid JSON, holds anything other than one JSON object, or gives a non-object `permissions` or a non-array permission list refuses every spawn from that home, whichever harness it would launch.
