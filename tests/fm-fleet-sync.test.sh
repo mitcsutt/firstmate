@@ -31,6 +31,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/git-transport-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git-transport-fixture.sh"
 
 fm_git_identity fmtest fmtest@example.invalid
 
@@ -911,6 +913,138 @@ test_non_signature_fetch_failure_is_not_retried() {
   pass "a non-packed-refs.lock fetch failure keeps today's behavior (no retry)"
 }
 
+# --- fetch transport tests --------------------------------------------------
+
+# transport_home <name>: a home of its own, since each has its own stand-ins and
+# away records.
+transport_home() {
+  mkdir -p "$TMP_ROOT/transport-$1/projects"
+  printf '%s\n' "$TMP_ROOT/transport-$1"
+}
+
+# serve_origin <home> <name> <url>: point <name>'s clone at <url>, served by the
+# stand-in transports in <home>/net from its bare origin.
+serve_origin() {
+  git -C "$1/projects/$2" remote set-url origin "$3"
+  install_git_transport_fixture "$1/net" "$1/remotes/$2.git"
+}
+
+# run_sync_transport <home> [args...]: run_sync through the stand-in transports,
+# with any fakebin the caller put in <home>/fb ahead of them.
+run_sync_transport() {
+  PATH="$1/fb:$1/net/bin:$PATH" GIT_EXEC_PATH="$1/net/libexec" GIT_CONFIG_GLOBAL=/dev/null run_sync "$@"
+}
+
+test_github_ssh_origin_is_synced_without_ssh() {
+  local home clone out away config
+  for away in '' away; do
+    home=$(transport_home "github-${away:-present}")
+    clone=$(build_packed_prunable "$home" web)
+    serve_origin "$home" web git@github.com:acme/web.git
+    git -C "$clone" config --add remote.origin.fetch '+refs/heads/main:refs/mirror/main'
+    [ -z "$away" ] || { mkdir -p "$home/state"; printf 'away\n' > "$home/state/.afk"; }
+    config=$(cat "$clone/.git/config")
+
+    out=$(run_sync_transport "$home" web)
+
+    assert_absent "$home/net/ssh.log" "github origin${away:+ while away}: fleet-sync ran ssh"
+    assert_contains "$out" "web: synced" "github origin${away:+ while away}: the clone was not synced"
+    assert_equals "https://github.com/acme/web.git gh-login" "$(cat "$home/net/https.log")" \
+      "github origin: not fetched over https with the GitHub CLI login"
+    assert_contains "$out" "web: pruned feature" "github origin: the branch deleted on origin was not pruned"
+    ! git -C "$clone" rev-parse -q --verify refs/remotes/origin/feature >/dev/null \
+      || fail "github origin: the deleted branch's tracking ref is still there"
+    [ "$(git -C "$clone" rev-parse refs/mirror/main)" = "$(head_sha "$clone")" ] \
+      || fail "github origin: the clone's configured refspec was not used"
+    # Pruning removes branch.feature.* itself, so compare the remote's settings.
+    assert_equals "$(sed -n '/^\[remote/,/^\[/p' <<< "$config")" \
+      "$(sed -n '/^\[remote/,/^\[/p' "$clone/.git/config")" "github origin: the remote's config changed"
+  done
+  pass "a github.com ssh origin is synced and pruned over https with the GitHub CLI login, never ssh"
+}
+
+test_refused_github_fetch_is_reported_and_never_tries_ssh() {
+  local home clone out before
+  home=$(transport_home refused)
+  clone=$(build_pair "$home" web)
+  advance_origin "$home" web C1
+  serve_origin "$home" web git@github.com:acme/web.git
+  : > "$home/net/https-refused"
+  before=$(head_sha "$clone")
+
+  out=$(run_sync_transport "$home" web)
+
+  assert_absent "$home/net/ssh.log" "refused github fetch: fell back to ssh"
+  assert_contains "$out" "web: skipped: fetch failed" "refused github fetch: not reported"
+  [ "$(head_sha "$clone")" = "$before" ] || fail "refused github fetch: the clone was moved"
+  pass "a refused GitHub fetch is reported as a failed fetch and never tries ssh"
+}
+
+test_other_ssh_origin_uses_no_agent_while_away() {
+  local home out from state override
+  for from in home override; do
+    home=$(transport_home "away-$from")
+    build_pair "$home" web >/dev/null
+    advance_origin "$home" web C1
+    serve_origin "$home" web ssh://git@git.example.com/acme/web.git
+    state="$home/state" override=
+    [ "$from" = home ] || { state="$home/elsewhere"; override=$state; }
+    mkdir -p "$state"
+    : > "$state/.afk-contract"
+
+    out=$(FM_STATE_OVERRIDE="$override" run_sync_transport "$home" web)
+    assert_present "$home/net/ssh.log" "away ($from): no ssh ran, so the case proves nothing"
+    assert_absent "$home/net/agent.log" "away ($from): fleet-sync reached the ssh agent"
+    assert_contains "$out" "web: skipped: fetch failed: fatal: Could not read from remote repository." \
+      "away ($from): the refused login's error text was not reported"
+
+    : > "$home/net/key-file"
+    out=$(FM_STATE_OVERRIDE="$override" run_sync_transport "$home" web)
+    assert_contains "$out" "web: synced" "away ($from): a login that needs no agent was refused"
+    assert_absent "$home/net/agent.log" "away ($from): the key-file login reached the ssh agent"
+  done
+  pass "while away, another ssh origin is fetched with no agent, reading the away record from the state folder in use"
+}
+
+test_other_ssh_origin_is_unchanged_with_nobody_away() {
+  local home clone out record
+  for record in none quiet; do
+    home=$(transport_home "present-$record")
+    clone=$(build_pair "$home" web)
+    advance_origin "$home" web C1
+    serve_origin "$home" web ssh://git@git.example.com/acme/web.git
+    git -C "$clone" config core.sshCommand 'ssh -o User=alice'
+    [ "$record" = none ] || { mkdir -p "$home/state"; printf 'quiet\n' > "$home/state/.afk"; }
+
+    out=$(run_sync_transport "$home" web)
+
+    assert_contains "$out" "web: synced" "$record: the clone was not synced"
+    assert_grep 'User=alice' "$home/net/ssh.log" "$record: the user's own ssh command was not used"
+    assert_present "$home/net/agent.log" "$record: the ordinary agent was not used"
+  done
+  pass "with nobody away, another ssh origin is fetched with the user's own ssh command and agent"
+}
+
+test_stale_packed_refs_lock_recovers_over_https() {
+  local home clone out
+  home=$(transport_home lock)
+  clone=$(build_packed_prunable "$home" web)
+  serve_origin "$home" web git@github.com:acme/web.git
+  plant_packed_refs_lock "$clone"
+  mkdir -p "$home/fb"
+  lsof_no_holder "$home/fb"
+
+  out=$(FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRIES=2 FM_FLEET_SYNC_PACKED_REFS_LOCK_RETRY_WAIT_SECS=0 \
+    FM_FLEET_SYNC_PACKED_REFS_LOCK_AGE_SECS=0 run_sync_transport "$home" web)
+
+  assert_absent "$home/net/ssh.log" "https lock: an attempt ran ssh"
+  assert_contains "$out" "web: recovered: removed a stale packed-refs lock" "https lock: the lock error was not recognised"
+  assert_contains "$out" "web: synced" "https lock: the clone did not sync after recovery"
+  assert_absent "$clone/.git/packed-refs.lock" "https lock: the stale lock is still there"
+  assert_equals 4 "$(wc -l < "$home/net/https.log" | tr -d ' ')" "https lock: not every attempt went over https"
+  pass "a stale packed-refs.lock is still recovered when the fetch goes over https, and no attempt uses ssh"
+}
+
 test_detached_clean_ancestor_recovers
 test_detached_unique_commit_is_stuck_untouched
 test_detached_clean_ancestor_with_diverged_local_default_is_stuck_untouched
@@ -939,6 +1073,11 @@ test_live_packed_refs_lock_is_never_removed
 test_live_git_cwd_in_clone_dir_blocks_removal
 test_transient_packed_refs_lock_self_clears
 test_non_signature_fetch_failure_is_not_retried
+test_github_ssh_origin_is_synced_without_ssh
+test_refused_github_fetch_is_reported_and_never_tries_ssh
+test_other_ssh_origin_uses_no_agent_while_away
+test_other_ssh_origin_is_unchanged_with_nobody_away
+test_stale_packed_refs_lock_recovers_over_https
 test_non_clone_dir_never_syncs_the_enclosing_repo
 test_non_clone_dir_named_directly_never_syncs_the_enclosing_repo
 test_symlinked_clone_still_syncs

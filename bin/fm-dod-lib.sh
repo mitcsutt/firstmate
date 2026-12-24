@@ -1086,21 +1086,20 @@ fm_dod_captain_away() {
   [ "$(FM_STATE_OVERRIDE="$state" "$(dirname "${BASH_SOURCE[0]}")/fm-afk-contract.sh" mode 2>/dev/null)" != quiet ]
 }
 
-# Fetches <refspec> from <remote> into <repo>, bounded to <seconds>, with no
-# prompt from git and, where one could be waiting on nobody, none from ssh. Every
-# fetch bin/fm-teardown.sh makes to judge landed work goes through here. Nonzero
-# when the fetch failed or was not made. No git config is written.
-# A github.com ssh remote is fetched over https with the GitHub CLI's login, for
+# Sets FM_DOD_GIT to the git command that reaches <remote> of <repo> without
+# waiting on an ssh agent nobody may be there to approve; the caller appends the
+# subcommand. 1 when a github.com ssh remote cannot be moved to https. No git
+# config is written.
+# A github.com ssh remote is reached over https with the GitHub CLI's login, for
 # this command only, so no ssh agent is involved whether or not anyone is there.
 # While the captain is away, ssh to any other host runs without an agent, because
 # an agent such as 1Password asks for approval even under BatchMode, and without
 # a jump host or proxy command, because the ssh that ProxyJump starts does not
 # inherit IdentityAgent=none. That replaces the user's own ssh command, which
 # could name an agent; ~/.ssh/config still applies.
-fm_dod_fetch() {  # <seconds> <repo> <remote> <refspec> [<fetch-option>...]
-  local seconds=$1 repo=$2 remote=$3 refspec=$4 url https configured
-  local -a environment=(GIT_TERMINAL_PROMPT=0) config=(-C "$repo")
-  shift 4
+fm_dod_remote_git() {  # <repo> <remote>
+  local repo=$1 remote=$2 url https configured
+  local -a environment=(env) config=(-C "$repo")
   if fm_dod_captain_away; then
     environment+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes -o IdentityAgent=none -o ProxyJump=none -o ProxyCommand=none")
   fi
@@ -1112,9 +1111,20 @@ fm_dod_fetch() {  # <seconds> <repo> <remote> <refspec> [<fetch-option>...]
     config+=(-c "url.$https.insteadOf=$configured" -c credential.helper= -c 'credential.helper=!gh auth git-credential')
     [ "$(git "${config[@]}" remote get-url "$remote" 2>/dev/null)" = "$https" ] || return 1
     # Empty turns off every askpass program, which GIT_TERMINAL_PROMPT does not.
-    environment+=(GIT_ASKPASS=)
+    environment+=(GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=)
   fi
-  fm_run_timed "$seconds" env "${environment[@]}" git "${config[@]}" fetch --quiet --no-recurse-submodules "$@" \
+  FM_DOD_GIT=("${environment[@]}" git "${config[@]}")
+}
+
+# Fetches <refspec> from <remote> into <repo> through fm_dod_remote_git, bounded
+# to <seconds>, with no prompt from git. Every fetch bin/fm-teardown.sh makes to
+# judge landed work goes through here. Nonzero when the fetch failed or was not
+# made.
+fm_dod_fetch() {  # <seconds> <repo> <remote> <refspec> [<fetch-option>...]
+  local seconds=$1 repo=$2 remote=$3 refspec=$4
+  shift 4
+  fm_dod_remote_git "$repo" "$remote" || return 1
+  GIT_TERMINAL_PROMPT=0 fm_run_timed "$seconds" "${FM_DOD_GIT[@]}" fetch --quiet --no-recurse-submodules "$@" \
     "$remote" "$refspec" </dev/null >/dev/null 2>&1
 }
 
