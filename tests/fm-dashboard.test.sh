@@ -1883,15 +1883,15 @@ test_page_pr_rows_dismiss_and_send_in_place() {
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
   row="((n) => document.querySelector('#prBody .pr[data-pr\$=\"/pull/' + n + '\"]'))"
-  out=$(page_js "const r = $row(1); const h0 = r.getBoundingClientRect().height, w0 = r.getBoundingClientRect().width; r.querySelector('.pr__a').focus(); const b = r.getBoundingClientRect(); const meta = getComputedStyle(document.querySelector('#prBody .pr__m')).color; const foot = document.querySelector('#prFoot span'); return [b.height === h0 && b.width === w0, getComputedStyle(r.querySelector('.pr__acts')).visibility, document.querySelector('#prsSub').textContent || 'none', [...document.querySelectorAll('#prBody .pr .age')].every((e) => getComputedStyle(e).color === meta), foot.scrollWidth <= foot.clientWidth, r.querySelector('[data-f=pr-send]').title].join('|')")
-  assert_contains "$out" "true|visible|none|true|true|Send this PR to Firstmate with a note" "focusing a PR shows its actions without resizing the row, ages are neutral, there is no open-count subtitle and the footer fits"
+  out=$(page_js "const r = $row(1); const h0 = r.getBoundingClientRect().height, w0 = r.getBoundingClientRect().width; r.querySelector('.pr__a').focus(); const b = r.getBoundingClientRect(); const meta = getComputedStyle(document.querySelector('#prBody .pr__m')).color; const foot = document.querySelector('#prFoot span'); return [b.height === h0 && b.width === w0, getComputedStyle(r.querySelector('.pr__acts')).opacity, document.querySelector('#prsSub').textContent || 'none', [...document.querySelectorAll('#prBody .pr .age')].every((e) => getComputedStyle(e).color === meta), foot.scrollWidth <= foot.clientWidth, r.querySelector('[data-f=pr-send]').title].join('|')")
+  assert_contains "$out" "true|1|none|true|true|Send this PR to Firstmate with a note" "focusing a PR shows its actions without resizing the row, ages are neutral, there is no open-count subtitle and the footer fits"
   out=$(page_js "const r = $row(1).getBoundingClientRect(), a = $row(1).querySelector('.pr__acts').getBoundingClientRect(); return [a.top - r.top <= 2, r.bottom - a.bottom <= 2, r.right - a.right <= 2].join('|')")
   assert_contains "$out" "true|true|true" "the shown actions cover the pill and checks under them, so no text shows through"
 
   page_js "$row(1).querySelector('[data-f=pr-dismiss]').click(); return 1" >/dev/null
   page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Personal repo').click(); return 1" >/dev/null
-  out=$(page_js "const c = document.querySelector('#prBody .pr__comp'); const labels = [...c.querySelectorAll('.pr__scope')]; return [c.querySelector('input[name=pr-scope]:checked').value, labels.map((l) => l.textContent).join('/'), labels.every((l) => l.getBoundingClientRect().height < 26), getComputedStyle($row(1).querySelector('.pr__acts')).visibility].join('|')")
-  assert_contains "$out" "repo|Just this PR/Every PR in acme/web|true|visible" "Personal repo picks the whole repo, both scopes read on one line each, and the row keeps its actions while the composer is open"
+  out=$(page_js "const c = document.querySelector('#prBody .pr__comp'); const labels = [...c.querySelectorAll('.pr__scope')]; return [c.querySelector('input[name=pr-scope]:checked').value, labels.map((l) => l.textContent).join('/'), labels.every((l) => l.getBoundingClientRect().height < 26), getComputedStyle($row(1).querySelector('.pr__acts')).opacity].join('|')")
+  assert_contains "$out" "repo|Just this PR/Every PR in acme/web|true|1" "Personal repo picks the whole repo, both scopes read on one line each, and the row keeps its actions while the composer is open"
   page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Not mine to act on').click(); return 1" >/dev/null
   assert_contains "$(page_js "return document.querySelector('#prBody .pr__comp input[name=pr-scope]:checked').value")" "pr" "any other reason picks just this PR"
   page_js "document.querySelector('#prBody .pr__comp [data-f=pr-go]').click(); return 1" >/dev/null
@@ -2487,6 +2487,33 @@ test_page_changed_words_after_a_lost_reply_reach_firstmate() {
   [ "$out $(jq -r '.items | to_entries | map(.key + " " + .value.reason) | join(" ")' "$file")" = "sent repo:acme/web personal" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "a reason and scope changed after a lost reply replace the first dismissal (got: $out $(cat "$file"))"; }
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "words changed after a lost reply reach firstmate, and an unchanged retry is one note"
+}
+
+test_page_closing_a_pr_composer_returns_focus_to_its_button() {
+  local home url out kind way acts REAL_PORT REAL_URL
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS=""
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home prfocus)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  real_page fm-dash-prfocus "$url" 1440 900
+  acts="(() => { const g = getComputedStyle(document.querySelector('#prBody [data-pr=\\\"https://github.com/acme/web/pull/4\\\"] .pr__acts')); return g.visibility + ' ' + g.opacity + ' ' + g.pointerEvents; })()"
+  assert_equals "visible 0 none" "$(real_input "await move([4, 4]); await sleep(200); return js(\"$acts\")")" "a PR at rest hides its actions, and they take no clicks"
+  for kind in dismiss send; do
+    for way in Escape Cancel; do
+      out=$(real_input "await move([4, 4]); await js(\"document.querySelector('#prBody [data-pr=\\\"https://github.com/acme/web/pull/4\\\"] .pr__a').focus()\");
+        const on = () => js(\"document.activeElement.dataset.f || document.activeElement.textContent || document.activeElement.tagName\");
+        for (let i = 0; i < 4 && await on() !== 'pr-$kind'; i++) await key('Tab');
+        await key('Enter'); await until(\"document.querySelector('#prBody .pr__comp')\");
+        if ('$way' === 'Escape') await key('Escape');
+        else { for (let i = 0; i < 12 && await on() !== 'Cancel'; i++) await key('Tab'); await key('Enter'); }
+        await until(\"!document.querySelector('#prBody .pr__comp')\"); await sleep(200);
+        return await on() + ' ' + await js(\"$acts\")")
+      [ "$out" = "pr-$kind visible 1 auto" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "$way in the $kind composer puts focus back on the button that opened it (got: $out)"; }
+    done
+  done
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "closing a PR composer returns focus to its button"
 }
 
 waits_shown() {  # <count>; true once the page's Your move footer counts that many waits
@@ -3865,6 +3892,7 @@ fm_test_run \
   test_page_the_first_click_below_an_answered_card_lands \
   test_page_typing_a_pr_note_survives_a_live_update \
   test_page_changed_words_after_a_lost_reply_reach_firstmate \
+  test_page_closing_a_pr_composer_returns_focus_to_its_button \
   test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \

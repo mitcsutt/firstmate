@@ -1605,11 +1605,12 @@ body > .sr-only { top: 0; left: 0; }
 /* With nothing to answer, the one-line clear card says so; the heading above it would only repeat it. */
 @container app (min-width: 1280px) { #view-now #nowMain.is-clear > .now__h { display: none; } }
 
-/* PR actions float over the pill column, so showing them never changes the row's size; hidden ones take no clicks. */
+/* PR actions float over the pill column, so showing them never changes the row's size; hidden ones take no clicks.
+   They hide by opacity, because focus cannot return to a button that is visibility: hidden. */
 .pr { position: relative; }
-.pr__acts { position: absolute; top: 1px; bottom: 1px; right: 0; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 16px; background: linear-gradient(to right, transparent, var(--surface) 10px); visibility: hidden; z-index: 2; }
+.pr__acts { position: absolute; top: 1px; bottom: 1px; right: 0; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 16px; background: linear-gradient(to right, transparent, var(--surface) 10px); opacity: 0; pointer-events: none; z-index: 2; }
 .pr__acts .btn { height: 26px; padding: 0 9px; font-size: var(--t-sm); }
-.pr:hover .pr__acts, .pr:focus-within .pr__acts, .pr.is-acting .pr__acts { visibility: visible; }
+.pr:hover .pr__acts, .pr:focus-within .pr__acts, .pr.is-acting .pr__acts { opacity: 1; pointer-events: auto; }
 .pr__acts .btn[aria-pressed="true"] { border-color: var(--accent-line); color: var(--accent-text); }
 .pr__comp { padding: 10px 12px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; font-size: var(--t-sm); }
 .pr__comp-h { color: var(--text-2); }
