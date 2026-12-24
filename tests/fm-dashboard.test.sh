@@ -1919,6 +1919,33 @@ test_page_pr_rows_dismiss_and_send_in_place() {
   pass "PR rows dismiss and send in place"
 }
 
+test_page_an_open_pr_composer_stays_put_through_a_refresh() {
+  local home url out row
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home prhold)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-prhold-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  row="document.querySelector('#prBody [data-pr=\"https://github.com/acme/web/pull/5\"]')"
+  page_js "window.__top = $row.getBoundingClientRect().top; $row.querySelector('[data-f=pr-dismiss]').click(); return 1" >/dev/null
+  jq -c '. + [$n]' --argjson n "$(pr_node 8 false FAILURE -)" "$home/gh-mine.json" > "$home/gh-mine.next" && mv "$home/gh-mine.next" "$home/gh-mine.json"
+  printf 'working [at=%s]: opened the PR pr=https://github.com/acme/web/pull/8\n' "$(date +%s)" >> "$home/state/fm-fix-8.status"
+  wait_for prs_listed "$url" 8 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the status line refreshes the read"; }
+  sleep 1.5
+  out=$(page_js "return [Math.abs($row.getBoundingClientRect().top - window.__top) < 0.5, !!document.querySelector('#prBody .pr__comp'), !!document.querySelector('#prBody [data-pr=\"https://github.com/acme/web/pull/8\"]')].join('|')")
+  assert_contains "$out" "true|true|false" "a refresh that adds a PR above waits while the composer is open: the row and its composer stay put"
+  page_js "document.querySelector('#prBody .pr__comp').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.activeElement.blur(); return 1" >/dev/null
+  sleep 0.5
+  out=$(page_js "return [!!document.querySelector('#prBody .pr__comp'), !!document.querySelector('#prBody [data-pr=\"https://github.com/acme/web/pull/8\"]')].join('|')")
+  assert_contains "$out" "false|true" "closing the composer and leaving the list applies the refresh"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "an open PR composer stays put through a refresh"
+}
+
 crew_home() {  # <name>; this home's summary carries stage, last sign of life and status lines
   local home now
   home=$(dash_home "$1")
@@ -2157,6 +2184,60 @@ test_page_your_move_footer_opens_a_drawer_over_the_pane() {
   done
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "Your move's footer opens a drawer over the pane"
+}
+
+# Samples every frame for 800 ms after <action> runs: the open card's height and the top of the
+# To sign off header, as "max height change|max header move|last header move".
+MOVE_FRAMES='(action) => new Promise((res) => {
+  const card = () => document.querySelector("#stage > *"), head = () => document.querySelector("#grp-signoff .qgroup__h");
+  const h0 = card().getBoundingClientRect().height, y0 = head().getBoundingClientRect().top;
+  let dh = 0, dy = 0, last = 0; const t0 = performance.now();
+  action();
+  const step = () => { const c = card(), hd = head(); if (c) dh = Math.max(dh, Math.abs(c.getBoundingClientRect().height - h0)); if (hd) { last = hd.getBoundingClientRect().top - y0; dy = Math.max(dy, Math.abs(last)); } if (performance.now() - t0 < 800) requestAnimationFrame(step); else res([dh.toFixed(1), dy.toFixed(1), last.toFixed(1)].join("|")); };
+  requestAnimationFrame(step);
+})'
+
+test_page_answering_never_moves_what_is_under_the_pointer() {
+  local home url out
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home noshift)
+  ask "$home" add --kind question --title "Discard the ten old branches now that the stack has landed?" --option "Discard all ten" --option "Keep them" \
+    --context "Ten task branches were re-applied onto the new main. Nobody is using the old ones, and each still holds a local copy." >/dev/null || fail "add question"
+  ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-noshift-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  out=$(page_js "return ($MOVE_FRAMES)(() => document.querySelectorAll('#stage .opt')[1].click())")
+  case $out in *'"0.'[0-5]'|0.'[0-5]'|'*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "picking an option changes only colour: the card and the header under it stay put (got: $out)" ;; esac
+  page_js "const q = document.querySelector('#stage .q'); q.querySelector('.note__add').click(); return document.activeElement.tagName" >/dev/null
+  ask "$home" add --kind question --title "Ship the footer fix?" --option "Ship it" --option "Wait" >/dev/null || fail "add a second question"
+  sleep 3
+  out=$(page_js "return [document.querySelectorAll('#moveBody .q, #moveBody .qrow, #moveBody .qchip').length, (document.querySelector('#moveNew') || {}).textContent || 'no pill', document.activeElement.tagName].join('|')")
+  assert_contains "$out" "1|1 new|TEXTAREA" "a question that arrives while a note has focus waits behind a 1 new pill"
+  page_js "document.activeElement.blur(); return 1" >/dev/null
+  sleep 1
+  out=$(page_js "return [document.querySelectorAll('#moveBody .q, #moveBody .qrow, #moveBody .qchip').length, !document.querySelector('#moveNew') || document.querySelector('#moveNew').hidden].join('|')")
+  assert_contains "$out" "2|true" "blurring the note applies the waiting question once"
+  page_js "document.querySelector('#paneMove').dispatchEvent(new PointerEvent('pointerenter')); return 1" >/dev/null
+  out=$(page_js "return ($MOVE_FRAMES)(() => document.querySelector('#stage .send').click())")
+  case $out in *'|0.'[0-5]'|'*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "sending with the pointer in the pane keeps the header under it still (got: $out)" ;; esac
+  out=$(page_js "return ($MOVE_FRAMES)(() => document.querySelector('#paneMove').dispatchEvent(new PointerEvent('pointerleave')))")
+  case $out in *'|-'[1-9]*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "the space closes once the pointer leaves the pane (got: $out)" ;; esac
+  page_js "document.querySelector('#paneMove').dispatchEvent(new PointerEvent('pointerenter')); document.querySelector('#stage .opt').click(); return 1" >/dev/null
+  out=$(page_js "return ($MOVE_FRAMES)(() => document.querySelector('#stage .send').click())")
+  case $out in *'"0.'[0-5]'|0.'[0-5]'|'*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "the last answer's receipt holds the card's exact height (got: $out)" ;; esac
+  out=$(page_js "const r = document.querySelector('#stage .receipt'); return r ? [r.innerText.replace(/\\s+/g, ' '), getComputedStyle(r).borderTopStyle].join('|') : 'no receipt'")
+  assert_contains "$out" "Sending in" "the receipt counts down to the send"
+  assert_contains "$out" "Undo|solid" "the receipt offers Undo and keeps the card's normal border"
+  sleep 5
+  out=$(page_js "return document.querySelector('#stage .receipt').innerText")
+  case $out in *Sent*|*'Firstmate has it'*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "the receipt moves on to Sent once the undo window ends (got: $out)" ;; esac
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "answering never moves what is under the pointer"
 }
 
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
@@ -3445,12 +3526,14 @@ fm_test_run \
   test_a_failed_first_read_still_hides_the_pr_counters \
   test_pr_dismiss_restore_and_send_reach_firstmate_once \
   test_page_pr_rows_dismiss_and_send_in_place \
+  test_page_an_open_pr_composer_stays_put_through_a_refresh \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
   test_crew_counts_only_crew_that_need_the_captain \
   test_a_crate_on_the_band_ship_names_its_crew_in_place \
   test_the_stylesheet_uses_only_the_type_tokens \
   test_page_text_uses_only_the_type_tokens \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
+  test_page_answering_never_moves_what_is_under_the_pointer \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \

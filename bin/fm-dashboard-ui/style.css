@@ -1665,3 +1665,8 @@ body > .sr-only { top: 0; left: 0; }
 /* "Not doing this" is a quiet text button at the end of the bar. */
 .actions__drop { margin-left: auto; background: none; border-color: transparent; box-shadow: none; color: var(--text-3); }
 .actions__drop:hover { color: var(--text); background: none; }
+/* A sent answer's receipt keeps the card's box until the pointer leaves, so nothing under it moves. */
+.receipt--held { box-sizing: border-box; align-items: flex-start; overflow: hidden; }
+/* Live changes that wait while the captain works in Your move. */
+.pane__new { height: 22px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font: inherit; font-size: var(--t-xs); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.pane__new[hidden] { display: none; }

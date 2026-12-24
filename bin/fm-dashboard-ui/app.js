@@ -256,7 +256,8 @@ function cleanReport(t) {
 const S = {
   asks: [], drafts: {}, tray: [], snoozed: [], seq: 0, waits: [], backlog: [], done: [], recs: new Map(), snap: null,
   offline: false, offlineSince: 0, reconnecting: false, loaded: false,
-  newIds: new Set(), queueOpen: false, trayOpen: false, waitsOpen: false, openWaits: new Set(), waitLocal: {},
+  newIds: new Set(), queueOpen: false, trayOpen: false, trayDoneOpen: false, waitsOpen: false, openWaits: new Set(), waitLocal: {},
+  drawer: null, moveNew: 0, soKeys: null,
   doneRange: 'today', doneOpen: new Set(), doneSig: '', blQuery: '', blProject: '', blOpenGroups: new Set(), blReceipts: [],
   sessionStart: NOW(), session: [], view: 'now', mode: 'focus', settling: false, halfway: null, away: false, requests: {},
 };
@@ -431,7 +432,7 @@ async function deliver(it, { keepalive = false } = {}) {
     it.stage = 'sent'; it.sentAt = NOW(); keepHeld();
     delete S.drafts[it.id]; saveDrafts();
     const rc = $(`.receipt[data-k="${it.key}"]`);
-    if (rc) { const w = $('.receipt__wait', rc); if (w) w.textContent = 'sent'; $('.btn', rc)?.remove(); }
+    if (rc) { const w = $('.receipt__wait', rc); if (w) w.textContent = 'Sent'; $('.btn', rc)?.remove(); }
     if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
     renderTray(); renderDock();
     return;
@@ -483,18 +484,21 @@ function syncTray(snap) {
     }
   }
 }
-function syncAsks(snap, first) {
+function syncAsks(snap, first, held = false) {
+  let waiting = 0;
   const recs = S.recs;
   const pending = new Set(S.tray.filter((t) => RANK[t.stage] <= 1).map((t) => t.id));
   for (const a of [...S.asks]) {
     const r = recs.get(a.id);
     if (r && isOpen(r)) { if (r.revision !== a.revision) updateAsk(a, r); continue; }
+    if (held) { waiting++; continue; }
     leftElsewhere(a, r);
   }
   const byId = new Map(snap.asks.map((r) => [r.id, r]));
   const fresh = FmOrder.nowOrder(snap.asks).map((id) => byId.get(id)).filter((r) => !pending.has(r.id) && !S.asks.some((a) => a.id === r.id) && !S.snoozed.some((s) => s.pending && s.ask.id === r.id));
   const seen = store.get('seen', 0);
-  for (const r of fresh) {
+  if (held) waiting += fresh.length;
+  for (const r of held ? [] : fresh) {
     const a = askFrom(r);
     if (first) {
       addAsk(a); S.session.push(a.id);
@@ -502,6 +506,7 @@ function syncAsks(snap, first) {
     } else arrive(a, { back: r.status === 'sleeping' });
   }
   if (first) S.curId = hardAsks()[0]?.id || null;
+  S.moveNew = waiting;
   const local = S.snoozed.filter((s) => s.pending);
   S.snoozed = [...local, ...snap.asks.filter((r) => r.status === 'sleeping' && !r.awake && FmOrder.sectionOf(r) === 'answer' && !local.some((s) => s.ask.id === r.id))
     .map((r) => ({ ask: askFrom(r), until: Date.parse(r.until), index: 0 }))];
@@ -575,7 +580,8 @@ function sync(snap) {
     }
   }
   syncTray(snap);
-  syncAsks(snap, first);
+  const held = !first && moveHold.on();
+  syncAsks(snap, first, held);
   syncWaits(snap);
   syncBacklog(snap);
   S.done = snap.done || [];
@@ -588,7 +594,8 @@ function sync(snap) {
     deepLink();
     return;
   }
-  renderHeader(); renderNowHead(); renderQueue(); renderSignoff(); renderRail(); renderBacklog(); renderBridge();
+  renderHeader(); renderNowHead(); renderQueue(); renderSignoff({ held }); renderRail(); renderBacklog(); renderBridge({ live: true });
+  renderMoveNew(); keepBox();
   const sig = JSON.stringify([snap.done.length, snap.done[0]?.at, S.tray.map((t) => t.stage).join()]);
   if (sig !== S.doneSig) { S.doneSig = sig; renderDone(); } else renderDoneRail();
 }
@@ -1043,7 +1050,7 @@ async function runSwap() {
     const top = $('#nowMain').getBoundingClientRect().top;
     if (top < HEAD + 8) scrollTo({ top: Math.max(0, scrollY + top - HEAD - 12), behavior: 'instant' });
     const h1 = stage.offsetHeight;
-    renderNowHead(); renderQueue();
+    renderNowHead(); renderQueue(); keepBox();
     if (r) await next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120 }).finished.catch(() => {});
     else {
       stage.style.overflow = 'clip'; stage.style.overflowClipMargin = '28px';
@@ -1192,7 +1199,7 @@ function submit(id, action = 'answer', extra = {}) {
   const target = action === 'snooze' ? inView($('#snzH'), 40) && $('#snzH') : trayVisible() ? $('#trayH') : !$('#dock').hidden ? $('#dock') : null;
   fly(pill, fromRect, target);
   if (S.mode === 'all') leaveAll(a, it, action, extra, next);
-  else if (S.curId === id) { S.curId = next?.id || null; swapStage(1, { fresh: !next }); }
+  else if (S.curId === id) { S.curId = next?.id || null; if (moveHold.on() && action !== 'snooze') holdAnswered(a, it, next); else swapStage(1, { fresh: !next }); }
   else { renderNowHead(); renderQueue(); }
   const verb = action === 'snooze' ? `Snoozed until ${extra.label}.` : action === 'drop' ? 'Marked as not doing. Undo within 4 seconds with U.' : S.offline ? 'Kept on this page. It goes to Firstmate when the server is back.' : 'Handed to Firstmate. Sending in 4 seconds; press U to undo.';
   announce(`${verb} ${next && S.mode === 'focus' ? 'Next: ' + next.title.replace(/[^.?!]$/, '$&.') : !hardAsks().length ? 'That was the last question.' : ''}`);
@@ -1207,12 +1214,9 @@ function leaveAll(a, it, action, extra, next) {
   de.style.overflowAnchor = 'none'; document.body.style.overflowAnchor = 'none';
   const r0 = el.getBoundingClientRect();
   const actTop = ($('.actions', el) || el).getBoundingClientRect().top;
-  const label = action === 'snooze' ? `Snoozed until ${extra.label}` : action === 'drop' ? 'Not doing this' : action === 'elsewhere'
-    ? (extra.how === 'snoozed' ? 'Snoozed in the terminal' : extra.how === 'answered' ? 'Answered in the terminal' : 'No longer needs you')
-    : ['Sent to Firstmate: ', h('q', null, it.choice || 'your note')];
-  const receipt = h('div', { class: 'receipt', 'data-k': it ? it.key : '', 'data-id': a.id, tabindex: '-1' }, ico('check-c'), h('span', { class: 'receipt__t' }, h('span', { class: 'qid' }, a.id), ' ', label),
-    h('span', { class: 'grow' }), it && it.stage === 'grace' ? h('span', { class: 'receipt__wait', 'data-grace': it.key }, 'sending in 4s') : null,
-    it && it.stage === 'grace' ? h('button', { type: 'button', class: 'btn btn--sm', onclick: () => undo(it.key) }, 'Undo') : null);
+  const receipt = answerReceipt(a, it, action, extra);
+  const held = moveHold.on();
+  if (held) { receipt.classList.add('receipt--held'); receipt.style.height = r0.height + 'px'; Box.on = true; Box.at = NOW(); }
   el.replaceWith(receipt);
   const h1 = receipt.offsetHeight;
   if (r0.top < HEAD) {
@@ -1223,7 +1227,7 @@ function leaveAll(a, it, action, extra, next) {
       receipt.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 200, easing: EASE });
       receipt.nextElementSibling?.animate([{ opacity: 0.4, transform: 'translateY(28px)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: EASE });
     }
-  } else if (!reduced()) receipt.animate([{ height: r0.height + 'px', opacity: 0.5 }, { height: h1 + 'px', opacity: 1 }], { duration: 320, easing: EASE });
+  } else if (!reduced() && !held) receipt.animate([{ height: r0.height + 'px', opacity: 0.5 }, { height: h1 + 'px', opacity: 1 }], { duration: 320, easing: EASE });
   later(() => { de.style.overflowAnchor = ''; document.body.style.overflowAnchor = ''; }, 380);
   const nextCard = next ? cardFor(next.id) : null;
   if (!hardAsks().length && !$('#clearCard')) {
@@ -1233,8 +1237,20 @@ function leaveAll(a, it, action, extra, next) {
   later(() => removeReceipt(receipt), it && it.stage === 'grace' ? GRACE + 200 : 1400);
   renderNowHead();
 }
+function answerReceipt(a, it, action, extra) {
+  const label = action === 'snooze' ? `Snoozed until ${extra.label}` : action === 'drop' ? 'Not doing this' : action === 'elsewhere'
+    ? (extra.how === 'snoozed' ? 'Snoozed in the terminal' : extra.how === 'answered' ? 'Answered in the terminal' : 'No longer needs you')
+    : ['Sent to Firstmate: ', h('q', null, it.choice || 'your note')];
+  const grace = it && it.stage === 'grace';
+  return h('div', { class: 'receipt', 'data-k': it ? it.key : '', 'data-id': a.id, tabindex: '-1' }, ico('check-c'), h('span', { class: 'receipt__t' }, h('span', { class: 'qid' }, a.id), ' ', label),
+    h('span', { class: 'grow' }), it ? h('span', { class: 'receipt__wait', 'data-grace': grace ? it.key : null }, grace ? 'Sending in 4s' : receiptStage(it)) : null,
+    grace ? h('button', { type: 'button', class: 'btn btn--sm', onclick: () => undo(it.key) }, 'Undo') : null);
+}
+// The receipt says where the answer really is: counting down, sent, then picked up.
+function receiptStage(it) { return it.stage === 'held' ? 'Kept on this page' : it.stage === 'sending' ? 'Sending' : RANK[it.stage] >= RANK.seen ? 'Firstmate has it' : 'Sent'; }
 function removeReceipt(receipt) {
   if (!receipt.isConnected) return;
+  if (Box.on && receipt.classList.contains('receipt--held')) { Box.after.push(() => removeReceipt(receipt)); return; }
   // Scrolled past it: drop it without moving what you're reading.
   if (receipt.getBoundingClientRect().bottom < HEAD + 4) { keepAnchor($('#stage'), () => receipt.remove()); return; }
   const lost = receipt.offsetHeight + 14;
@@ -1481,6 +1497,7 @@ function renderTray() {
   if (!grew && !reduced() && Math.abs(h1 - h0) > 2 && h0 > 0) { panel.style.overflow = 'clip'; panel.animate([{ height: h0 + 'px' }, { height: h1 + 'px' }], { duration: 200, easing: EASE }).finished.catch(() => {}).then(() => { panel.style.overflow = ''; }); }
   renderMini();
   if (S.snap) renderMove();
+  for (const rc of $$('#stage .receipt[data-k]')) { const t = S.tray.find((x) => String(x.key) === rc.dataset.k); const w = $('.receipt__wait', rc); if (t && w && t.stage !== 'grace') w.textContent = receiptStage(t); }
 }
 // PRs the captain handed to Firstmate from the PR pane that it has not picked up yet.
 function prsWithFirstmate() {
@@ -2294,6 +2311,97 @@ function setOffline(off) {
   toast(n ? `Back online. ${plural(n, 'kept answer')} sent to Firstmate.` : 'Back online.');
 }
 
+/* ================= live hold: nothing moves under the captain's pointer ================= */
+// While the captain works in a pane, a live update that would add, take away or reorder its cards waits.
+// Text and counts keep updating. Only the latest snapshot counts, and it is applied once: when the
+// pointer and focus leave, the pane's "N new" pill is pressed, or after 30 s with no pointer movement
+// or key press in the pane.
+function liveHold(pane, { busy = () => false, onRelease }) {
+  let inside = false, idle = 0, lapsed = false, passUntil = 0;
+  const on = () => !lapsed && NOW() > passUntil && (inside || pane.contains(document.activeElement) || busy());
+  const check = () => { if (!on()) onRelease(); };
+  const poke = () => { lapsed = false; clearTimeout(idle); idle = setTimeout(() => { lapsed = true; onRelease(); }, 30000); };
+  pane.addEventListener('pointerenter', () => { inside = true; poke(); });
+  pane.addEventListener('pointerleave', () => { inside = false; check(); });
+  pane.addEventListener('pointermove', poke, { passive: true });
+  pane.addEventListener('keydown', poke);
+  pane.addEventListener('focusin', poke);
+  pane.addEventListener('focusout', () => setTimeout(check, 0));
+  return {
+    on, check,
+    release: () => { lapsed = true; onRelease(); },
+    // The captain's own action is about to change the list: let the next live updates through.
+    pass: (ms = 15000) => { passUntil = NOW() + ms; },
+  };
+}
+// An answered card's box keeps its exact height until the pointer leaves the pane or the next action.
+const Box = { on: false, at: 0, after: [], gap: null };
+// What sits under the stage stays where it was: the stage grows by whatever the lines around it lost.
+const soAt = () => { const so = $('#soSec'); return so && !so.hidden ? so.getBoundingClientRect().top + $('#moveBody').scrollTop + scrollY : null; };
+function keepBox() {
+  const stage = $('#stage'), at = soAt();
+  if (!Box.on || Box.gap == null || at == null) return;
+  const dy = Box.gap - at;
+  if (Math.abs(dy) > 0.5) stage.style.minHeight = Math.max(0, stage.getBoundingClientRect().height + dy) + 'px';
+}
+function holdAnswered(a, it, next) {
+  const stage = $('#stage'), old = stage.firstElementChild;
+  const h0 = old ? old.getBoundingClientRect().height : 0;
+  stage.style.minHeight = stage.getBoundingClientRect().height + 'px';
+  Box.on = true; Box.at = NOW();
+  Box.gap = soAt();
+  if (next) { swapStage(1); return; }
+  const rc = answerReceipt(a, it, 'answer', {});
+  rc.classList.add('receipt--held');
+  rc.style.height = h0 + 'px';
+  stage.replaceChildren(rc);
+  setInert(false);
+  renderNowHead(); renderQueue(); keepBox();
+  rc.focus({ preventScroll: true });
+}
+function releaseBox() {
+  if (!Box.on) return;
+  Box.on = false;
+  const stage = $('#stage');
+  const h0 = stage.offsetHeight;
+  stage.style.minHeight = '';
+  const after = Box.after.splice(0);
+  if (S.mode === 'all') $$('.receipt--held', stage).forEach((r) => { r.classList.remove('receipt--held'); r.style.height = ''; });
+  if (S.mode === 'focus' && $('.receipt--held', stage)) swapStage(1, { fresh: true, focus: stage.contains(document.activeElement) });
+  else {
+    const h1 = stage.offsetHeight;
+    if (!reduced() && Math.abs(h1 - h0) > 1) {
+      stage.style.overflow = 'clip';
+      stage.animate([{ height: h0 + 'px' }, { height: h1 + 'px' }], { duration: 240, easing: EASE }).finished.catch(() => {}).then(() => { stage.style.overflow = ''; });
+    }
+  }
+  after.forEach((fn) => fn());
+  moveHold.check();
+}
+function releaseMove() {
+  releaseBox();
+  if (!S.moveNew) return;
+  S.moveNew = 0;
+  renderMoveNew();
+  sync(S.snap);
+}
+function renderMoveNew() {
+  const b = $('#moveNew');
+  b.hidden = !S.moveNew;
+  b.textContent = S.moveNew ? `${S.moveNew} new` : '';
+}
+let moveHold = null, prHold = null;
+function initHolds() {
+  const pane = $('#paneMove');
+  moveHold = liveHold(pane, { busy: () => Box.on, onRelease: releaseMove });
+  pane.addEventListener('pointerleave', releaseBox);
+  const next = () => { if (Box.on && NOW() - Box.at > 300) releaseBox(); };
+  pane.addEventListener('pointerdown', next);
+  pane.addEventListener('keydown', next);
+  $('#moveNew').onclick = () => { moveHold.release(); $('#stage .q__title, #clearTitle')?.focus({ preventScroll: true }); };
+  prHold = liveHold($('#panePrs'), { busy: () => !!BR.pc, onRelease: () => { if (BR.prHeld) { BR.prHeld = false; renderPrs(); } } });
+}
+
 /* ================= tick ================= */
 setInterval(() => {
   for (const it of S.tray) {
@@ -2301,10 +2409,10 @@ setInterval(() => {
       deliver(it);
       renderTray();
       const rc = $(`.receipt[data-k="${it.key}"]`);
-      if (rc) { const w = $('.receipt__wait', rc); if (w) w.textContent = 'sending'; $('.btn', rc)?.remove(); }
+      if (rc) { const w = $('.receipt__wait', rc); if (w) w.textContent = 'Sending'; $('.btn', rc)?.remove(); }
     } else if (it.stage === 'grace') {
       const left = Math.max(0, it.graceEnd - NOW());
-      $$(`[data-grace="${it.key}"]`).forEach((e) => { e.textContent = e.closest('.receipt') ? `sending in ${Math.ceil(left / 1000)}s` : `Sending in ${Math.ceil(left / 1000)}s`; });
+      $$(`[data-grace="${it.key}"]`).forEach((e) => { e.textContent = `Sending in ${Math.ceil(left / 1000)}s`; });
     }
   }
   renderDock();
@@ -2912,10 +3020,17 @@ function queueGroup(g) {
       shown.length ? h('span', { class: 'qgroup__sub' }, t.sub) : h('span', { class: 'qgroup__sub' }, t.none), fold),
     shown.map(soCard));
 }
-function renderSignoff() {
+function renderSignoff({ held = false } = {}) {
   const host = $('#soSec');
   if (!host) return;
   const groups = Object.keys(QGROUPS);
+  const keys = groups.flatMap((g) => [...qShown(g), ...qHeld(g)].map((r) => r.id));
+  if (held && S.soKeys && keys.join() !== S.soKeys.join()) {
+    const was = new Set(S.soKeys), now = new Set(keys);
+    S.moveNew += keys.filter((k) => !was.has(k)).length + S.soKeys.filter((k) => !now.has(k)).length || 1;
+    return;
+  }
+  S.soKeys = keys;
   const any = groups.some((g) => qShown(g).length || qHeld(g).length);
   host.hidden = !any;
   if (!any) { host.replaceChildren(); return; }
@@ -3099,7 +3214,7 @@ function prCompose(p, kind) {
   renderPrs();
 }
 function prComposer(p, pc) {
-  const close = () => { BR.pc = null; BR.focus = null; renderPrs(); $(`#prBody [data-pr="${CSS.escape(p.url)}"] [data-f="pr-${pc.kind}"]`)?.focus(); };
+  const close = () => { BR.pc = null; BR.focus = null; renderPrs(); $(`#prBody [data-pr="${CSS.escape(p.url)}"] [data-f="pr-${pc.kind}"]`)?.focus(); prHold.check(); };
   const keys = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
   const err = pc.error ? h('div', { class: 'pr__err', role: 'alert' }, ico('alert', 'ico--sm'), pc.error) : null;
   if (pc.kind === 'dismiss') {
@@ -3139,6 +3254,7 @@ async function prSubmit(p, pc) {
   }
   if (BR.pc === pc) BR.pc = null;
   BR.focus = null;
+  prHold.pass();
   if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
   else toast(pc.kind === 'dismiss' ? (pc.scope === 'repo' ? `Dismissed every PR in ${p.repo}. Firstmate will remember.` : 'Dismissed. Firstmate will remember why.') : 'Sent to Firstmate.');
   renderPrs();
@@ -3147,6 +3263,7 @@ async function prRestore(key, label) {
   let res = null;
   try { res = await post('/api/pr/restore', { key, request: newRequest() }); } catch { res = null; }
   if (!res || !res.ok) { toast(`Couldn’t restore it: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' }); return; }
+  prHold.pass();
   toast(`${label} is back on your list.`);
 }
 // Dismissed PRs live only here, folded at the end: one line per PR, and one per repo.
@@ -3171,7 +3288,7 @@ function mergedRow(m) {
     h('div', { class: 'pr__m' }, h('span', { class: 'ref' }, m.ref || '')),
     h('div', { class: 'pr__r' }, h('span', { class: 'pill mrg' }, `merged ${short(NOW() - Date.parse(m.at))} ago`)));
 }
-function renderPrs() {
+function renderPrs({ live = false } = {}) {
   const p = S.snap && S.snap.prs;
   const pane = $('#panePrs');
   if (!p) { pane.hidden = true; return; }
@@ -3224,7 +3341,11 @@ function renderPrs() {
     }
   }
   if (BR.prTab === 'mine' && !off) kids.push(prDismissedFold(p));
-  keepFocus(body, () => body.replaceChildren(...kids.flat().filter(Boolean)));
+  const rows = kids.flat().filter(Boolean);
+  // A live read that would move the rows waits while the captain is working in the list.
+  const sig = [BR.prTab, BR.stage, ...rows.map((k) => k.dataset.pr || k.className)].join('|');
+  if (live && BR.prSig && sig !== BR.prSig && prHold.on()) BR.prHeld = true;
+  else { BR.prSig = sig; BR.prHeld = false; keepFocus(body, () => body.replaceChildren(...rows)); }
   if (BR.focus) { const f = body.querySelector(`[data-f="${BR.focus}"]`); BR.focus = null; f?.focus({ preventScroll: true }); }
   cutSoon(body);
   const foot = [];
@@ -3436,7 +3557,7 @@ function updateSoJump({ refit = true } = {}) {
     Number.isFinite(oldest) ? h('span', { class: 'age ' + ageCls(NOW() - oldest) }, `oldest ${short(NOW() - oldest)}`) : null);
   jump.onclick = () => head.scrollIntoView({ block: 'start', behavior: reduced() ? 'instant' : 'smooth' });
 }
-function renderBridge() { if (!S.snap) return; renderCounters(); renderMove(); renderPrs(); renderCrew(); updateSoJump(); }
+function renderBridge({ live = false } = {}) { if (!S.snap) return; renderCounters(); renderMove(); renderPrs({ live }); renderCrew(); updateSoJump(); }
 
 /* ================= init ================= */
 async function init() {
@@ -3446,6 +3567,7 @@ async function init() {
   if (p.get('motion')) de.dataset.motion = p.get('motion');
   S.mode = p.get('mode') === 'all' ? 'all' : 'focus';
   initFolds();
+  initHolds();
   window.FmFleet.init({
     h, ico, store, foldOf, setFold, reduced, setView, time,
     goWorker: (id) => goWorker(id),
