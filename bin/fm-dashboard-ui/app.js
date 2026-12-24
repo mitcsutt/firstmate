@@ -1030,7 +1030,7 @@ async function runSwap() {
   const r = reduced();
   for (let guard = 0; guard < 8; guard++) {
     const old = stage.firstElementChild;
-    const shown = old ? (old.dataset.id || '__clear') : null;
+    const shown = old ? (old.dataset.id || (old.matches('.receipt') ? '__receipt' : '__clear')) : null;
     if (shown === (S.curId || '__clear') && !swapState.fresh) break;
     const h0 = stage.offsetHeight;
     if (old) {
@@ -1297,6 +1297,7 @@ function undo(key) {
   if (it.stage === 'held') keepHeld();
   const a = it.ask; a._sending = false;
   addAsk(a, it.index);
+  Box.at = NOW();
   const rc = $(`.receipt[data-k="${it.key}"]`);
   if (S.mode === 'focus') { S.curId = a.id; swapStage(-1); }
   else {
@@ -2358,6 +2359,8 @@ function holdAnswered(a, it, next) {
   if (next) { swapStage(1); return; }
   const rc = answerReceipt(a, it, 'answer', {});
   rc.classList.add('receipt--held');
+  // The swap reads data-id as "this question's card is showing", which would leave the receipt up after Undo.
+  rc.removeAttribute('data-id');
   rc.style.height = h0 + 'px';
   stage.replaceChildren(rc);
   setInert(false);
@@ -2400,8 +2403,10 @@ function initHolds() {
   const pane = $('#paneMove');
   moveHold = liveHold(pane, { busy: () => Box.on, onRelease: releaseMove });
   pane.addEventListener('pointerleave', releaseBox);
-  const next = () => { if (Box.on && NOW() - Box.at > 300) releaseBox(); };
-  pane.addEventListener('pointerdown', next);
+  // Releasing moves cards and makes the stage inert, so it waits until the click or key has reached its
+  // target. The receipt's own Undo is not a next action.
+  const next = (e) => { if (Box.on && !e.target.closest('.receipt')) setTimeout(() => { if (NOW() - Box.at > 300) releaseBox(); }); };
+  pane.addEventListener('click', next);
   pane.addEventListener('keydown', next);
   $('#moveNew').onclick = () => { moveHold.release(); $('#stage .q__title, #clearTitle')?.focus({ preventScroll: true }); };
   prHold = liveHold($('#panePrs'), { busy: () => !!BR.pc, onRelease: () => { if (BR.prHeld) { BR.prHeld = false; renderPrs(); } } });

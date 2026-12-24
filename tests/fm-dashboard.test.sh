@@ -2243,6 +2243,74 @@ test_page_answering_never_moves_what_is_under_the_pointer() {
   pass "answering never moves what is under the pointer"
 }
 
+real_page() {  # <session> <url> <w> <h>; opens the page so real_input can reach it. The caller declares REAL_PORT, REAL_URL and an exported CHROME_DEVTOOLS_AXI_CHROME_ARGS local.
+  REAL_URL=$2
+  REAL_PORT=$(node -e 'const s = require("node:net").createServer(); s.listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+  CHROME_DEVTOOLS_AXI_CHROME_ARGS="--mute-audio --remote-debugging-port=$REAL_PORT"
+  export CHROME_DEVTOOLS_AXI_SESSION="$1-$$"
+  chrome-devtools-axi open "$2" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize "$3" "$4" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$2" >/dev/null 2>&1
+  sleep 1.5
+}
+
+real_input() {  # <script>; real mouse and key input (tests/fm-dashboard-real-input.mjs), printing what the script returns
+  node "$ROOT/tests/fm-dashboard-real-input.mjs" "$REAL_PORT" "$REAL_URL" "$1" 2>&1
+}
+
+# Answers the open question with real clicks and waits until its receipt can be acted on.
+ANSWER_BY_MOUSE="await click('#stage .opt'); await click('#stage .send'); await until(\"document.querySelector('#stage .receipt .btn')\"); await sleep(400);"
+
+test_page_undo_takes_back_the_last_answer_by_mouse_and_keys() {
+  local home url out route act REAL_PORT REAL_URL
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS=""
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home undolast)
+  ask "$home" add --kind question --title "Discard the ten old branches?" --option "Discard all ten" --option "Keep them" >/dev/null || fail "add question"
+  ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
+  url=$(start "$home") || fail "start: $url"
+  real_page fm-dash-undo "$url" 1440 900
+  for route in "a press on the receipt's Undo" "a held press on the receipt's Undo" "the U key" "Tab and Enter" "the dock's Undo"; do
+    case $route in
+      "a press"*) act="await click('#stage .receipt .btn', 0);" ;;
+      "a held"*) act="await click('#stage .receipt .btn', 90);" ;;
+      "the U key") act="await key('u');" ;;
+      "Tab and Enter") act="await key('Tab'); await key('Enter');" ;;
+      *) act="await click('#dock .btn');" ;;
+    esac
+    out=$(real_input "$ANSWER_BY_MOUSE $act await sleep(1200); return js(\"[!!document.querySelector('#stage .q[data-id=Q1]'), !!document.querySelector('#stage .receipt'), document.querySelector('#stage').inert, document.querySelector('#nowTitle').textContent].join('|')\")")
+    [ "$out" = "true|false|false|1 needs your answer" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "$route brings the last question back, with no receipt left (got: $out)"; }
+    sleep 4
+    [ "$(field "$home" Q1 .status) $(inbox_notes "$home")" = "open 0" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "$route sends nothing (got: $(field "$home" Q1 .status) $(inbox_notes "$home"))"; }
+  done
+  out=$(real_input "$ANSWER_BY_MOUSE await until(\"document.querySelector('#stage .receipt__wait').textContent === 'Sent'\"); return 'sent'")
+  assert_equals "sent answered" "$out $(field "$home" Q1 .status)" "an answer brought back can be sent again"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "Undo takes back the last answer by mouse, U, Tab and Enter, and the dock"
+}
+
+test_page_the_first_click_below_an_answered_card_lands() {
+  local home url out REAL_PORT REAL_URL
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS=""
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home firstclick)
+  ask "$home" add --kind question --title "Discard the ten old branches?" --option "Discard all ten" --option "Keep them" >/dev/null || fail "add question"
+  ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
+  url=$(start "$home") || fail "start: $url"
+  real_page fm-dash-firstclick "$url" 1440 900
+  out=$(real_input "$ANSWER_BY_MOUSE
+    const top = () => js(\"document.querySelector('#Q2').getBoundingClientRect().top\");
+    await move('#Q2 .so__go'); const y0 = await top(); await down(); await sleep(150); const y1 = await top(); await up();
+    return Math.abs(y1 - y0) < 0.5 ? 'still' : 'moved ' + (y1 - y0);")
+  [ "$out" = still ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "Approve stays under the pointer while it is pressed (got: $out)"; }
+  sleep 1.5
+  [ "$(field "$home" Q2 '.items[0].answer.verb')" = go ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "one press on Approve below an answered card approves it (got: $(field "$home" Q2 '.items[0].answer'))"; }
+  out=$(page_js "return [!!document.querySelector('#stage .receipt'), !!document.querySelector('#clearCard')].join('|')")
+  assert_contains "$out" "false|true" "the space closes once that press has landed"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "the first click below an answered card lands"
+}
+
 test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses() {
   local home url out notes
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
@@ -3574,6 +3642,8 @@ fm_test_run \
   test_page_text_uses_only_the_type_tokens \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_page_answering_never_moves_what_is_under_the_pointer \
+  test_page_undo_takes_back_the_last_answer_by_mouse_and_keys \
+  test_page_the_first_click_below_an_answered_card_lands \
   test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
