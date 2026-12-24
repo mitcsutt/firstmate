@@ -2306,6 +2306,31 @@ test_page_send_can_be_reached_with_the_drawer_open() {
   pass "Send can be reached with the drawer open"
 }
 
+test_page_picking_with_the_drawer_open_leaves_the_send_bar_where_it_is() {
+  local home url out size w h n REAL_PORT REAL_URL
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS=""
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(drawer_home drawerpick)
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  for size in "1280 800 1" "1440 900 2"; do
+    read -r w h n <<< "$size"
+    real_page "fm-dash-drawerpick-$w" "$url" "$w" "$h"
+    # The pointer goes to the middle of the part of the option that shows above the drawer.
+    out=$(real_input "await click('#mf-fm'); await sleep(400);
+      const bar = () => js(\"document.querySelector('#stage .actions').getBoundingClientRect().top\");
+      const at = await js(\"(() => { const o = document.querySelectorAll('#stage .opt')[$n - 1].getBoundingClientRect(), rail = document.querySelector('#moveRail').getBoundingClientRect(); return [o.left + o.width / 2, (o.top + Math.min(o.bottom, rail.top)) / 2]; })()\");
+      const under = () => js(\"[...document.querySelectorAll('#stage .opt')].indexOf(document.elementFromPoint(\" + at + \")?.closest('.opt')) + 1\");
+      const picked = () => js(\"document.querySelectorAll('#stage .q.has-pick').length\");
+      const before = [await picked(), await under()], top = await bar();
+      await click(at); await sleep(400);
+      return ['picked ' + before[0] + ' then ' + await picked(), 'option ' + before[1] + ' then ' + await under(), 'bar moved ' + Math.round(await bar() - top)].join('|');")
+    [ "$out" = "picked 0 then 1|option $n then $n|bar moved 0" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "at ${w}x$h picking option $n with the drawer open moves nothing under the pointer (got: $out)"; }
+    chrome-devtools-axi stop >/dev/null 2>&1
+  done
+  pass "picking an option with the drawer open leaves the Send bar where it is"
+}
+
 test_page_a_sign_off_button_says_what_it_does_at_1280() {
   local home url out
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
@@ -3906,6 +3931,7 @@ fm_test_run \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_page_a_pr_just_sent_leads_the_drawer \
   test_page_send_can_be_reached_with_the_drawer_open \
+  test_page_picking_with_the_drawer_open_leaves_the_send_bar_where_it_is \
   test_page_a_sign_off_button_says_what_it_does_at_1280 \
   test_page_every_closed_row_in_your_move_has_one_shape \
   test_page_the_question_title_has_its_own_line \

@@ -738,6 +738,7 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
 /* sticky only once there is something to send */
 .actions { position: static; background: none; }
 .q.has-pick .actions { position: sticky; }
+@container app (min-width: 1280px) { #view-now #paneMove:is([data-drawer="fm"], [data-drawer="wait"]) .q.has-pick .actions { position: static; } }
 .prc__top { column-gap: 10px; row-gap: 2px; } .prc__when { white-space: nowrap; }
 .send__what { white-space: pre; }
 @container app (max-width: 980px) { .awaywrap { position: static; background: none; } }
