@@ -2311,6 +2311,41 @@ test_page_the_first_click_below_an_answered_card_lands() {
   pass "the first click below an answered card lands"
 }
 
+waits_shown() {  # <count>; true once the page's Your move footer counts that many waits
+  page_js "return 'waits ' + document.querySelector('#mf-wait b').textContent" | grep -qF "waits $1"
+}
+
+test_page_typing_a_pr_note_survives_a_live_update() {
+  local home url out kind n=0 opened note REAL_PORT REAL_URL
+  local -x CHROME_DEVTOOLS_AXI_CHROME_ARGS=""
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home prtype)
+  ask "$home" add --kind question --title "Discard the ten old branches?" --option "Discard all ten" --option "Keep them" >/dev/null || fail "add question"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  real_page fm-dash-prtype "$url" 1440 900
+  note="document.querySelector('#prBody .pr__comp [data-f=pr-note]')"
+  for kind in send dismiss; do
+    n=$((n + 1))
+    opened=""
+    [ "$kind" = send ] || opened="await click('#prBody .pr__comp .chip :: Other…');"
+    real_input "const row = '#prBody [data-pr=\"https://github.com/acme/web/pull/4\"]'; await move(row); await click(row + ' [data-f=pr-$kind]'); $opened await type('it now');  await key('Home'); return 'ok'" >/dev/null
+    ask "$home" add --kind wait --title "alice reviews part $n" --waiting-on alice >/dev/null || fail "add wait"
+    wait_for waits_shown "$n" || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the unrelated wait reaches the page"; }
+    real_input "await type('option 1 closes '); return 'ok'" >/dev/null
+    out=$(page_js "return [$note.value, document.activeElement === $note, document.querySelector('#stage .note textarea').value || 'no note', document.querySelectorAll('#stage .opt[aria-checked=true]').length].join('|')")
+    case $out in *'option 1 closes it now|true|no note|0'*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "typing a $kind note goes on across an unrelated live update, at the caret (got: $out)" ;; esac
+    real_input "await key('Escape'); return 'ok'" >/dev/null
+  done
+  ask "$home" add --kind question --title "Ship the footer fix?" --option "Ship it" --option "Wait" >/dev/null || fail "add a second question"
+  real_input "await click('.seg [data-mode=all]'); const row = '#prBody [data-pr=\"https://github.com/acme/web/pull/4\"]'; await move(row); await click(row + ' [data-f=pr-send]'); await type('close '); return 'ok'" >/dev/null
+  ask "$home" answer Q1 --via chat --choice "Keep them" >/dev/null || { chrome-devtools-axi stop >/dev/null 2>&1; fail "answer Q1 in the terminal"; }
+  out=$(real_input "await until(\"!document.querySelector('#stage .q[data-id=Q1]')\"); await sleep(800); await type('it now'); return js(\"$note.value\")")
+  [ "$out" = "close it now" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "with every question showing, one answered in the terminal leaves the PR note its focus (got: $out)"; }
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "typing a PR note survives a live update in both composers"
+}
+
 test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses() {
   local home url out notes
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
@@ -3644,6 +3679,7 @@ fm_test_run \
   test_page_answering_never_moves_what_is_under_the_pointer \
   test_page_undo_takes_back_the_last_answer_by_mouse_and_keys \
   test_page_the_first_click_below_an_answered_card_lands \
+  test_page_typing_a_pr_note_survives_a_live_update \
   test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \

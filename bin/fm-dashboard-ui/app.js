@@ -645,11 +645,12 @@ function keepFocus(root, fn, fallback) {
   const inside = a && a !== document.body && root.contains(a);
   const host = inside ? a.closest('[data-key]') : null;
   const key = host?.dataset.key, sel = inside && host ? focusPath(a, host) : null;
+  const caret = inside && a.matches('input[type="text"], textarea') ? [a.selectionStart, a.selectionEnd] : null;
   fn();
   const now = document.activeElement;
   if (!inside || (now && now !== document.body && document.contains(now))) return;
   const nh = key && root.querySelector(`[data-key="${CSS.escape(key)}"]`);
-  if (nh) { if (!nh.hasAttribute('tabindex') && !nh.matches('button, a, input, textarea, select')) nh.tabIndex = -1; restoreFocus(nh, sel); return; }
+  if (nh) { if (!nh.hasAttribute('tabindex') && !nh.matches('button, a, input, textarea, select')) nh.tabIndex = -1; restoreFocus(nh, sel); if (caret) document.activeElement.setSelectionRange?.(...caret); return; }
   (typeof fallback === 'function' ? fallback() : fallback)?.focus?.({ preventScroll: true });
 }
 // Keep what the reader is looking at in place when content above it changes.
@@ -1217,6 +1218,8 @@ function leaveAll(a, it, action, extra, next) {
   const r0 = el.getBoundingClientRect();
   const actTop = ($('.actions', el) || el).getBoundingClientRect().top;
   const receipt = answerReceipt(a, it, action, extra);
+  // A question settled in the terminal never takes focus from wherever the captain is typing.
+  const takesFocus = action !== 'elsewhere' || el.contains(document.activeElement);
   const held = moveHold.on();
   if (held) { receipt.classList.add('receipt--held'); receipt.style.height = r0.height + 'px'; Box.on = true; Box.at = NOW(); }
   el.replaceWith(receipt);
@@ -1233,9 +1236,9 @@ function leaveAll(a, it, action, extra, next) {
   later(() => { de.style.overflowAnchor = ''; document.body.style.overflowAnchor = ''; }, 380);
   const nextCard = next ? cardFor(next.id) : null;
   if (!hardAsks().length && !$('#clearCard')) {
-    later(() => { const c = clearEl(true); const sd = $('#softdiv'); sd ? sd.before(c) : $('#stage').append(c); if (!inView(c, 120)) c.scrollIntoView({ block: 'nearest', behavior: reduced() ? 'auto' : 'smooth' }); $('#clearTitle')?.focus({ preventScroll: true }); }, 340);
-  } else if (nextCard) later(() => { const t = $('.q__title', nextCard); if (!inView(t, 60)) nextCard.scrollIntoView({ block: 'nearest', behavior: reduced() ? 'auto' : 'smooth' }); t.focus({ preventScroll: true }); }, 340);
-  else receipt.focus({ preventScroll: true });
+    later(() => { const c = clearEl(true); const sd = $('#softdiv'); sd ? sd.before(c) : $('#stage').append(c); if (!inView(c, 120)) c.scrollIntoView({ block: 'nearest', behavior: reduced() ? 'auto' : 'smooth' }); if (takesFocus) $('#clearTitle')?.focus({ preventScroll: true }); }, 340);
+  } else if (nextCard) later(() => { const t = $('.q__title', nextCard); if (!inView(t, 60)) nextCard.scrollIntoView({ block: 'nearest', behavior: reduced() ? 'auto' : 'smooth' }); if (takesFocus) t.focus({ preventScroll: true }); }, 340);
+  else if (takesFocus) receipt.focus({ preventScroll: true });
   later(() => removeReceipt(receipt), it && it.stage === 'grace' ? GRACE + 200 : 1400);
   renderNowHead();
 }
@@ -3226,24 +3229,30 @@ function prCompose(p, kind) {
 function prComposer(p, pc) {
   const close = () => { BR.pc = null; BR.focus = null; renderPrs(); $(`#prBody [data-pr="${CSS.escape(p.url)}"] [data-f="pr-${pc.kind}"]`)?.focus(); prHold.check(); };
   const keys = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  const base = { class: 'pr__comp', 'data-comp': p.url, 'data-key': 'comp:' + p.url, onkeydown: keys };
   const err = pc.error ? h('div', { class: 'pr__err', role: 'alert' }, ico('alert', 'ico--sm'), pc.error) : null;
   if (pc.kind === 'dismiss') {
     const chips = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': 'Why' }, Object.entries(PR_REASON_TEXT).map(([k, label], i) => h('button', {
-      type: 'button', class: 'chip', role: 'radio', 'aria-checked': String(pc.reason === k), 'data-f': i ? null : 'pr-reason',
+      type: 'button', class: 'chip', role: 'radio', 'aria-checked': String(pc.reason === k), 'data-f': i ? 'pr-reason-' + k : 'pr-reason',
       onclick: () => { pc.reason = k; pc.scope = k === 'personal' ? 'repo' : 'pr'; BR.focus = k === 'other' ? 'pr-note' : null; renderPrs(); },
     }, label)));
     const radio = (v, label) => h('label', { class: 'pr__scope' }, h('input', { type: 'radio', name: 'pr-scope', value: v, checked: pc.scope === v || null, onchange: () => { pc.scope = v; } }), label);
     const note = pc.reason === 'other' ? h('input', { type: 'text', class: 'pr__note', 'data-f': 'pr-note', maxlength: '300', placeholder: 'Why? Firstmate remembers it', value: pc.note, oninput: (e) => { pc.note = e.target.value; } }) : null;
-    return h('div', { class: 'pr__comp', 'data-comp': p.url, onkeydown: keys }, h('div', { class: 'pr__comp-h' }, 'Dismiss ', h('b', null, p.ref)), chips, note,
+    return h('div', { ...base, 'data-sig': JSON.stringify([pc.kind, pc.reason, pc.busy, pc.error]) }, h('div', { class: 'pr__comp-h' }, 'Dismiss ', h('b', null, p.ref)), chips, note,
       h('div', { class: 'pr__scopes' }, radio('pr', 'Just this PR'), radio('repo', `Every PR in ${p.repo}`)), err,
       h('div', { class: 'pr__comp-f' }, h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: close }, 'Cancel'),
         h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-f': 'pr-go', disabled: !pc.reason || pc.busy || null, 'aria-busy': pc.busy ? 'true' : null, onclick: () => prSubmit(p, pc) }, pc.busy ? 'Dismissing…' : 'Dismiss')));
   }
   const quick = [p.stage === 'draft' ? 'Take it out of draft' : null, p.sync === 'conflict' ? 'Fix the conflicts' : null, 'Close it'].filter(Boolean);
   const ta = h('input', { type: 'text', class: 'pr__note', 'data-f': 'pr-note', maxlength: '500', placeholder: 'What should Firstmate do with it?', value: pc.note,
-    oninput: (e) => { pc.note = e.target.value; const go = $('[data-f="pr-go"]', e.target.closest('.pr__comp')); if (go) go.disabled = !pc.note.trim() || pc.busy; },
+    oninput: (e) => {
+      pc.note = e.target.value;
+      const comp = e.target.closest('.pr__comp'), go = $('[data-f="pr-go"]', comp);
+      if (go) go.disabled = !pc.note.trim() || pc.busy;
+      $$('.chip', comp).forEach((b) => b.setAttribute('aria-pressed', String(b.textContent === pc.note)));
+    },
     onkeydown: (e) => { if (e.key === 'Enter' && pc.note.trim()) { e.preventDefault(); prSubmit(p, pc); } } });
-  return h('div', { class: 'pr__comp', 'data-comp': p.url, onkeydown: keys }, h('div', { class: 'pr__comp-h' }, 'Send ', h('b', null, p.ref), ' to Firstmate'),
+  return h('div', { ...base, 'data-sig': JSON.stringify([pc.kind, quick, pc.busy, pc.error]) }, h('div', { class: 'pr__comp-h' }, 'Send ', h('b', null, p.ref), ' to Firstmate'),
     h('div', { class: 'chips' }, quick.map((q) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(pc.note === q), onclick: () => { pc.note = q; BR.focus = 'pr-note'; renderPrs(); } }, q))),
     ta, err,
     h('div', { class: 'pr__comp-f' }, h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: close }, 'Cancel'),
@@ -3291,6 +3300,18 @@ function prDismissedFold(p) {
         h('button', { type: 'button', class: 'linkbtn', onclick: () => prRestore(d.key, d.repo || d.key.slice(5)) }, 'Restore'))),
       rows.map((x) => h('li', { 'data-key': x.dismissed.key }, h('span', { class: 'grow' }, h('a', { href: x.url, target: '_blank', rel: 'noopener' }, x.ref), ` ${x.title} · ${reason(x.dismissed.reason)}`),
         h('button', { type: 'button', class: 'linkbtn', onclick: () => prRestore(x.dismissed.key, x.ref) }, 'Restore')))));
+}
+// Rebuilding an open composer drops the caret, the focus and any key pressed meanwhile, so one that would
+// come out the same stays in the page and the rows are replaced around it.
+const compInputs = (el) => JSON.stringify($$('input', el).map((i) => (i.type === 'radio' ? i.checked : i.value)));
+function placePrRows(body, rows) {
+  const old = $('.pr__comp', body);
+  const i = old ? rows.findIndex((k) => k.dataset.comp === old.dataset.comp) : -1;
+  if (i < 0 || old.dataset.sig !== rows[i].dataset.sig || compInputs(old) !== compInputs(rows[i])) { body.replaceChildren(...rows); return; }
+  const gone = [...body.children].filter((el) => el !== old);
+  old.before(...rows.slice(0, i));
+  old.after(...rows.slice(i + 1));
+  gone.forEach((el) => el.remove());
 }
 function mergedRow(m) {
   return h('div', { class: 'pr', 'data-key': m.url },
@@ -3355,7 +3376,7 @@ function renderPrs({ live = false } = {}) {
   // A live read that would move the rows waits while the captain is working in the list.
   const sig = [BR.prTab, BR.stage, ...rows.map((k) => k.dataset.pr || k.className)].join('|');
   if (live && BR.prSig && sig !== BR.prSig && prHold.on()) BR.prHeld = true;
-  else { BR.prSig = sig; BR.prHeld = false; keepFocus(body, () => body.replaceChildren(...rows)); }
+  else { BR.prSig = sig; BR.prHeld = false; keepFocus(body, () => placePrRows(body, rows)); }
   if (BR.focus) { const f = body.querySelector(`[data-f="${BR.focus}"]`); BR.focus = null; f?.focus({ preventScroll: true }); }
   cutSoon(body);
   const foot = [];
