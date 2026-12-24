@@ -1885,6 +1885,8 @@ test_page_pr_rows_dismiss_and_send_in_place() {
   row="((n) => document.querySelector('#prBody .pr[data-pr\$=\"/pull/' + n + '\"]'))"
   out=$(page_js "const r = $row(1); const h0 = r.getBoundingClientRect().height, w0 = r.getBoundingClientRect().width; r.querySelector('.pr__a').focus(); const b = r.getBoundingClientRect(); const meta = getComputedStyle(document.querySelector('#prBody .pr__m')).color; const foot = document.querySelector('#prFoot span'); return [b.height === h0 && b.width === w0, getComputedStyle(r.querySelector('.pr__acts')).visibility, document.querySelector('#prsSub').textContent || 'none', [...document.querySelectorAll('#prBody .pr .age')].every((e) => getComputedStyle(e).color === meta), foot.scrollWidth <= foot.clientWidth, r.querySelector('[data-f=pr-send]').title].join('|')")
   assert_contains "$out" "true|visible|none|true|true|Send this PR to Firstmate with a note" "focusing a PR shows its actions without resizing the row, ages are neutral, there is no open-count subtitle and the footer fits"
+  out=$(page_js "const r = $row(1).getBoundingClientRect(), a = $row(1).querySelector('.pr__acts').getBoundingClientRect(); return [a.top - r.top <= 2, r.bottom - a.bottom <= 2, r.right - a.right <= 2].join('|')")
+  assert_contains "$out" "true|true|true" "the shown actions cover the pill and checks under them, so no text shows through"
 
   page_js "$row(1).querySelector('[data-f=pr-dismiss]').click(); return 1" >/dev/null
   page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Personal repo').click(); return 1" >/dev/null
@@ -2239,6 +2241,43 @@ test_page_answering_never_moves_what_is_under_the_pointer() {
   case $out in *Sent*|*'Firstmate has it'*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "the receipt moves on to Sent once the undo window ends (got: $out)" ;; esac
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "answering never moves what is under the pointer"
+}
+
+test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses() {
+  local home url out notes
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(dash_home heldrefusal)
+  ask "$home" add --kind question --title "Discard the ten old branches?" --option "Discard all ten" --option "Keep them" >/dev/null || fail "add question"
+  url=$(start "$home") || fail "start: $url"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-heldref-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  page_js "document.querySelector('#paneMove').dispatchEvent(new PointerEvent('pointerenter')); return 1" >/dev/null
+  ask "$home" answer Q1 --via chat --choice "Keep them" >/dev/null || { chrome-devtools-axi stop >/dev/null 2>&1; fail "answer Q1 in the terminal"; }
+  sleep 2
+  out=$(page_js "return [!!document.querySelector('#stage .q[data-id=Q1]'), document.querySelector('#moveNew').textContent].join('|')")
+  assert_contains "$out" "true|1 new" "a question answered in the terminal stays on the page while the pointer is in the pane"
+  notes=$(inbox_notes "$home")
+  page_js "document.querySelectorAll('#stage .opt')[0].click(); document.querySelector('#stage .send').click(); return 1" >/dev/null
+  sleep 7
+  out=$(page_js "return document.querySelector('#stage .receipt').innerText.replace(/\\s+/g, ' ')")
+  assert_contains "$out" "already answered" "the held card shows the server's refusal"
+  assert_contains "$out" "Didn’t go through" "a refused answer is never called sent"
+  assert_not_contains "$out" "Undo" "a refused answer has nothing to undo"
+  assert_equals "Keep them" "$(field "$home" Q1 '.answer.choice')" "the terminal's answer stands"
+  assert_equals "$notes" "$(inbox_notes "$home")" "the page does not resend the refused answer"
+  page_js "document.querySelector('#paneMove').dispatchEvent(new PointerEvent('pointermove')); return 1" >/dev/null
+  ask "$home" add --kind question --title "Ship the footer fix?" --option "Ship it" --option "Wait" >/dev/null || { chrome-devtools-axi stop >/dev/null 2>&1; fail "add a second question"; }
+  sleep 3
+  out=$(page_js "return [!!document.querySelector('#stage .q[data-id=Q2]'), document.querySelector('#moveNew').textContent].join('|')")
+  assert_contains "$out" "false|1 new" "a new question waits while the pointer rests in the pane"
+  sleep 30
+  out=$(page_js "return [!!document.querySelector('#stage .q[data-id=Q2]'), document.querySelector('#moveNew').hidden].join('|')")
+  assert_contains "$out" "true|true" "30 s with no input applies it, though the pointer never left"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "a held card answered elsewhere shows the refusal, and the hold lapses after 30 s"
 }
 
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
@@ -3535,6 +3574,7 @@ fm_test_run \
   test_page_text_uses_only_the_type_tokens \
   test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_page_answering_never_moves_what_is_under_the_pointer \
+  test_page_a_held_card_answered_elsewhere_shows_the_refusal_and_the_hold_lapses \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \

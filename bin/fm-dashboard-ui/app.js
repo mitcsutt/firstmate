@@ -476,6 +476,8 @@ function syncTray(snap) {
       if (S.loaded && r.answer.via !== 'dashboard') it.fresh = true;
     }
     const elsewhere = r.answer.via !== 'dashboard';
+    // An answer still on its way from this page is not the one given elsewhere: the server's refusal settles it.
+    if (elsewhere && RANK[it.stage] <= RANK.sending) continue;
     const stage = r.status === 'closed' ? 'done' : r.acknowledged || elsewhere ? 'seen' : 'sent';
     if (RANK[stage] > (RANK[it.stage] ?? 0)) {
       it.stage = stage;
@@ -792,7 +794,7 @@ function card(a) {
   el.append(h('div', { class: 'q__head' },
     h('span', { class: 'kind' + kind[2] }, ico(kind[0], 'ico--sm'), kind[1]),
     S.newIds.has(a.id) ? h('span', { class: 'tag tag--new' }, 'New') : null,
-    h('span', { class: 'q__meta' }, a.soft ? 'no rush' : ['asked ', h('span', { 'data-ago': a.created }, ago(a.created))], ' · ', h('span', { class: 'qid', title: 'Use this id in the terminal' }, a.id))));
+    h('span', { class: 'q__meta' }, a.soft ? 'no rush' : [h('span', { class: 'q__asked' }, 'asked '), h('span', { 'data-ago': a.created }, ago(a.created))], ' · ', h('span', { class: 'qid', title: 'Use this id in the terminal' }, a.id))));
   el.append(h('h2', { class: 'q__title', id: 't-' + a.id, tabindex: '-1' }, a.title));
   const urls = new Set(a.links.map((l) => l.url));
   if (a.links.length || a.chips.length || a.files?.length) el.append(h('div', { class: 'reflist q__refs' }, a.links.map(linkChip), (a.files || []).map(refChip), a.chips.map((c) => h('span', { class: 'fact' }, c))));
@@ -1247,7 +1249,7 @@ function answerReceipt(a, it, action, extra) {
     grace ? h('button', { type: 'button', class: 'btn btn--sm', onclick: () => undo(it.key) }, 'Undo') : null);
 }
 // The receipt says where the answer really is: counting down, sent, then picked up.
-function receiptStage(it) { return it.stage === 'held' ? 'Kept on this page' : it.stage === 'sending' ? 'Sending' : RANK[it.stage] >= RANK.seen ? 'Firstmate has it' : 'Sent'; }
+function receiptStage(it) { return it.stage === 'failed' ? 'Didn’t go through' : it.stage === 'held' ? 'Kept on this page' : it.stage === 'sending' ? 'Sending' : RANK[it.stage] >= RANK.seen ? 'Firstmate has it' : 'Sent'; }
 function removeReceipt(receipt) {
   if (!receipt.isConnected) return;
   if (Box.on && receipt.classList.contains('receipt--held')) { Box.after.push(() => removeReceipt(receipt)); return; }
@@ -1348,12 +1350,13 @@ async function unsnooze(id) {
 // with the draft and the reason; if it was settled elsewhere, the tray says so and nothing comes back.
 function failAnswer(it, reason) {
   const a = it.ask;
+  const rec = S.recs.get(a.id);
+  if (rec && rec.answer && !isOpen(rec)) reason = friendly('already answered', 409);
   it.stage = 'failed';
   it.reason = reason;
   a._sending = false;
   S.tray = S.tray.filter((t) => t !== it);
   S.tray.unshift(it);
-  const rec = S.recs.get(a.id);
   const back = rec && isOpen(rec) && !S.asks.some((x) => x.id === a.id);
   if (back) {
     a.failed = reason;
@@ -1368,6 +1371,8 @@ function failAnswer(it, reason) {
     toast(`${a.id} didn’t go through. Your pick and note are kept.`, { label: 'Open it', fn: () => { setView('now'); goTo(a.id); }, tone: 'warn', sticky: true, silent: true, key: 'fail-' + a.id });
     announce(`${a.id} didn’t go through: ${reason} Your pick and note are kept.`);
   } else {
+    const rc = $(`#stage .receipt[data-k="${it.key}"]`);
+    if (rc) { rc.classList.add('receipt--fail'); $('.receipt__t', rc).replaceChildren(h('span', { class: 'qid' }, a.id), ' ', reason); $('.btn', rc)?.remove(); }
     toast(`${a.id} didn’t go through: ${reason}`, { tone: 'warn', sticky: true });
   }
 }
@@ -1463,7 +1468,7 @@ function renderTray() {
   const live = all.filter((t) => t.stage !== 'done'), done = all.filter((t) => t.stage === 'done');
   const prs = prsWithFirstmate();
   const items = S.trayDoneOpen ? [...live, ...done] : live;
-  $('#trayN').textContent = live.length + prs.length || '';
+  $('#trayN').textContent = live.filter((t) => t.stage !== 'failed').length + prs.length || '';
   $('#trayEmpty').hidden = live.length + prs.length + done.length > 0;
   list.parentElement.hidden = live.length + prs.length + done.length === 0;
   const pl = $('#trayPrs');
@@ -3140,7 +3145,7 @@ function renderCounters() {
 function renderMove() {
   const c = bridgeCounts();
   $('#moveSub').textContent = c.needs_you + c.signoff ? `${c.needs_you} to answer · ${c.signoff} to sign off` : 'all clear';
-  const fm = activeTray().filter((t) => t.stage !== 'done').length + prsWithFirstmate().length;
+  const fm = activeTray().filter((t) => t.stage !== 'done' && t.stage !== 'failed').length + prsWithFirstmate().length;
   // Two toggles open a drawer over the bottom of the pane; only the captain opens or closes it.
   const tab = (k, label, n) => h('button', { type: 'button', class: 'mf-tab' + (S.drawer === k ? ' is-on' : ''), id: 'mf-' + k, 'aria-expanded': String(S.drawer === k), 'aria-controls': 'moveRail', onclick: () => setDrawer(S.drawer === k ? null : k) },
     label + ' ', h('b', null, String(n)));

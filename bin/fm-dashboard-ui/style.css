@@ -1610,7 +1610,7 @@ body > .sr-only { top: 0; left: 0; }
 
 /* PR actions float over the pill column, so showing them never changes the row's size; hidden ones take no clicks. */
 .pr { position: relative; }
-.pr__acts { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); display: flex; gap: 4px; padding-left: 10px; background: linear-gradient(to right, transparent, var(--surface) 10px); visibility: hidden; z-index: 2; }
+.pr__acts { position: absolute; top: 1px; bottom: 1px; right: 0; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 16px; background: linear-gradient(to right, transparent, var(--surface) 10px); visibility: hidden; z-index: 2; }
 .pr__acts .btn { height: 26px; padding: 0 9px; font-size: var(--t-sm); }
 .pr:hover .pr__acts, .pr:focus-within .pr__acts, .pr.is-acting .pr__acts { visibility: visible; }
 .pr__acts .btn[aria-pressed="true"] { border-color: var(--accent-line); color: var(--accent-text); }
@@ -1667,6 +1667,11 @@ body > .sr-only { top: 0; left: 0; }
 .actions__drop:hover { color: var(--text); background: none; }
 /* A sent answer's receipt keeps the card's box until the pointer leaves, so nothing under it moves. */
 .receipt--held { box-sizing: border-box; align-items: flex-start; overflow: hidden; }
+.receipt--fail .receipt__t { white-space: normal; }
+.receipt--fail > .ico { color: var(--warn); }
+/* Narrow panes: the title keeps its room, and the PR tabs stay inside their pane. */
+@container w-move (max-width: 480px) { #view-now .q__asked { display: none; } #view-now .q__title { text-wrap: wrap; } }
+@container w-prs (max-width: 420px) { #view-now .pseg button { padding: 0 5px; } }
 /* Live changes that wait while the captain works in Your move. */
 .pane__new { height: 22px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent-text); font: inherit; font-size: var(--t-xs); font-weight: 600; cursor: pointer; white-space: nowrap; }
 .pane__new[hidden] { display: none; }
