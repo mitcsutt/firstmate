@@ -1368,7 +1368,12 @@ html[data-motion="reduced"] .nav__tab::after, html[data-motion="reduced"] .progr
   #view-now .pane { display: flex; grid-column: auto; min-height: 0; max-height: none; }
   #view-now .pane--move > .pane__h, #view-now .pane--move > .pane__f { display: flex; }
   #view-now .pane--move > .pane__b { display: block; padding: 10px 12px 12px; }
-  #view-now .pane--move .rail { position: static; max-height: none; overflow: visible; margin-top: 18px; }
+  /* On the one-screen view the rail is a drawer over the bottom of Your move, opened from its footer. */
+  #view-now .pane--move { position: relative; }
+  #view-now .pane--move > .rail { display: none; position: absolute; left: 8px; right: 8px; bottom: 33px; top: auto; max-height: 40%; overflow: auto; margin: 0; padding: 8px; gap: 10px; background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r-2); box-shadow: var(--shadow-pop); z-index: 6; }
+  #view-now #paneMove:is([data-drawer="fm"], [data-drawer="wait"]) > .rail { display: flex; }
+  #view-now #paneMove[data-drawer="fm"] > .rail > :not(.panel--tray), #view-now #paneMove[data-drawer="wait"] > .rail > :is(.panel--tray, .panel--today) { display: none; }
+  #view-now .pane--move > .rail .panel { border: 0; box-shadow: none; background: none; }
   #view-now .now__h { margin-bottom: 10px; }
   #view-now .fold { margin-top: 16px; }
   #view-now .fl-band:not(.is-folded) { flex-direction: row; height: 132px; max-height: none; }
@@ -1435,7 +1440,7 @@ body > .sr-only { top: 0; left: 0; }
   #view-now .answer--multi .answer__legend { display: flex; }
   #view-now .note__add { display: inline-flex; }
   #view-now .answer:not(.note-open) .note { display: none; }
-  #view-now .q .actions { flex-wrap: nowrap; gap: 4px; min-width: 0; }
+  #view-now .q .actions { flex-wrap: wrap; gap: 4px; min-width: 0; }
   #view-now .q .actions .btn { height: 28px; padding: 0 9px; font-size: var(--t-sm); gap: 5px; }
   #view-now .q .actions kbd, #view-now .send__what, #view-now .snzbtn > .ico:last-child { display: none; }
   #view-now .q .actions .send { min-width: 0; }
@@ -1447,7 +1452,7 @@ body > .sr-only { top: 0; left: 0; }
   #view-now .ctx--clamped { max-height: 4.6em; }
   #view-now #soSec { margin-top: 10px; }
   #view-now #soSec > .fold__h { display: none; }
-  #view-now .qgroup__sub { display: none; }
+  #view-now .qgroup:not(.qgroup--empty) .qgroup__sub { display: none; }
   #view-now .qgroup__h { margin-bottom: 6px; }
   #view-now .so[data-open="false"] { padding: 4px 6px 4px 4px; box-shadow: none; }
   #view-now .so[data-open="false"] + .so { margin-top: 4px; }
@@ -1603,11 +1608,11 @@ body > .sr-only { top: 0; left: 0; }
 /* With nothing to answer, the one-line clear card says so; the heading above it would only repeat it. */
 @container app (min-width: 1280px) { #view-now #nowMain.is-clear > .now__h { display: none; } }
 
-/* PR actions float over the pill column, so showing them never changes the row's size. */
+/* PR actions float over the pill column, so showing them never changes the row's size; hidden ones take no clicks. */
 .pr { position: relative; }
-.pr__acts { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); display: flex; gap: 4px; padding-left: 10px; background: linear-gradient(to right, transparent, var(--surface) 10px); opacity: 0; pointer-events: none; z-index: 2; }
+.pr__acts { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); display: flex; gap: 4px; padding-left: 10px; background: linear-gradient(to right, transparent, var(--surface) 10px); visibility: hidden; z-index: 2; }
 .pr__acts .btn { height: 26px; padding: 0 9px; font-size: var(--t-sm); }
-.pr:hover .pr__acts, .pr:focus-within .pr__acts, .pr.is-acting .pr__acts { opacity: 1; pointer-events: auto; }
+.pr:hover .pr__acts, .pr:focus-within .pr__acts, .pr.is-acting .pr__acts { visibility: visible; }
 .pr__acts .btn[aria-pressed="true"] { border-color: var(--accent-line); color: var(--accent-text); }
 .pr__comp { padding: 10px 12px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; font-size: var(--t-sm); }
 .pr__comp-h { color: var(--text-2); }
@@ -1627,3 +1632,36 @@ body > .sr-only { top: 0; left: 0; }
 .prd ul { list-style: none; margin: 2px 0 0; padding: 0; }
 .prd li { display: flex; gap: 8px; align-items: center; padding: 5px 0; font-size: var(--t-sm); color: var(--text-2); border-top: 1px solid var(--line); }
 .prd li .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Your move's footer: two toggles for the drawer, never a sentence about what not to do. */
+.mf-tab { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); font: inherit; font-size: var(--t-xs); cursor: pointer; white-space: nowrap; }
+.mf-tab b { color: var(--text); font-weight: 600; }
+.mf-tab:hover { border-color: var(--line-2); }
+.mf-tab.is-on { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
+.dated { list-style: none; margin: 6px 0 0; padding: 0 6px; }
+.dated li { display: flex; gap: 8px; align-items: center; padding: 6px 4px; font-size: var(--t-sm); color: var(--text-2); border-top: 1px solid var(--line); }
+.dated .ico { color: var(--text-3); flex: none; }
+.dated__t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dated__d { color: var(--text-3); white-space: nowrap; }
+/* Folded counts and empty groups sit on their group's own header line. */
+.qgroup__h .onhold { margin: 0 0 0 auto; }
+.qgroup__h .onhold[open] { flex-basis: 100%; margin-left: 0; }
+.qgroup__h .onhold summary { padding: 0 2px; font-size: var(--t-sm); }
+.qgroup--empty .qgroup__h { margin-bottom: 2px; }
+.so__head--held { display: flex; gap: 8px; align-items: center; }
+.so__head--held .so__t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-md); color: var(--text); }
+.so__head--held .grow { display: none; }
+.so--later .so__head .grow { flex: 1; }
+/* One card shape on the one-screen view: kind chip, title and age on one line; the body runs full width under them. */
+@container app (min-width: 1280px) {
+  #view-now .q:not(.clear) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: 10px; align-items: start; }
+  #view-now .q:not(.clear) > * { grid-column: 1 / -1; }
+  #view-now .q:not(.clear) > .q__head { display: contents; }
+  #view-now .q__head > .kind { grid-column: 1; grid-row: 1; }
+  #view-now .q:not(.clear) > .q__title { grid-column: 2; grid-row: 1; align-self: center; }
+  #view-now .q__head > .tag { grid-column: 3; grid-row: 1; align-self: center; }
+  #view-now .q__head > .q__meta { grid-column: 4; grid-row: 1; align-self: center; white-space: nowrap; }
+}
+/* "Not doing this" is a quiet text button at the end of the bar. */
+.actions__drop { margin-left: auto; background: none; border-color: transparent; box-shadow: none; color: var(--text-3); }
+.actions__drop:hover { color: var(--text); background: none; }

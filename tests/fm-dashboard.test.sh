@@ -1883,13 +1883,13 @@ test_page_pr_rows_dismiss_and_send_in_place() {
   chrome-devtools-axi open "$url" >/dev/null 2>&1
   sleep 1.5
   row="((n) => document.querySelector('#prBody .pr[data-pr\$=\"/pull/' + n + '\"]'))"
-  out=$(page_js "const r = $row(1); const h0 = r.getBoundingClientRect().height, w0 = r.getBoundingClientRect().width; r.querySelector('[data-f=pr-dismiss]').focus(); const b = r.getBoundingClientRect(); const meta = getComputedStyle(document.querySelector('#prBody .pr__m')).color; const foot = document.querySelector('#prFoot span'); return [b.height === h0 && b.width === w0, getComputedStyle(r.querySelector('.pr__acts')).opacity, document.querySelector('#prsSub').textContent || 'none', [...document.querySelectorAll('#prBody .pr .age')].every((e) => getComputedStyle(e).color === meta), foot.scrollWidth <= foot.clientWidth, r.querySelector('[data-f=pr-send]').title].join('|')")
-  assert_contains "$out" "true|1|none|true|true|Send this PR to Firstmate with a note" "focusing a PR shows its actions without resizing the row, ages are neutral, there is no open-count subtitle and the footer fits"
+  out=$(page_js "const r = $row(1); const h0 = r.getBoundingClientRect().height, w0 = r.getBoundingClientRect().width; r.querySelector('.pr__a').focus(); const b = r.getBoundingClientRect(); const meta = getComputedStyle(document.querySelector('#prBody .pr__m')).color; const foot = document.querySelector('#prFoot span'); return [b.height === h0 && b.width === w0, getComputedStyle(r.querySelector('.pr__acts')).visibility, document.querySelector('#prsSub').textContent || 'none', [...document.querySelectorAll('#prBody .pr .age')].every((e) => getComputedStyle(e).color === meta), foot.scrollWidth <= foot.clientWidth, r.querySelector('[data-f=pr-send]').title].join('|')")
+  assert_contains "$out" "true|visible|none|true|true|Send this PR to Firstmate with a note" "focusing a PR shows its actions without resizing the row, ages are neutral, there is no open-count subtitle and the footer fits"
 
   page_js "$row(1).querySelector('[data-f=pr-dismiss]').click(); return 1" >/dev/null
   page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Personal repo').click(); return 1" >/dev/null
-  out=$(page_js "const c = document.querySelector('#prBody .pr__comp'); const labels = [...c.querySelectorAll('.pr__scope')]; return [c.querySelector('input[name=pr-scope]:checked').value, labels.map((l) => l.textContent).join('/'), labels.every((l) => l.getBoundingClientRect().height < 26), getComputedStyle($row(1).querySelector('.pr__acts')).opacity].join('|')")
-  assert_contains "$out" "repo|Just this PR/Every PR in acme/web|true|1" "Personal repo picks the whole repo, both scopes read on one line each, and the row keeps its actions while the composer is open"
+  out=$(page_js "const c = document.querySelector('#prBody .pr__comp'); const labels = [...c.querySelectorAll('.pr__scope')]; return [c.querySelector('input[name=pr-scope]:checked').value, labels.map((l) => l.textContent).join('/'), labels.every((l) => l.getBoundingClientRect().height < 26), getComputedStyle($row(1).querySelector('.pr__acts')).visibility].join('|')")
+  assert_contains "$out" "repo|Just this PR/Every PR in acme/web|true|visible" "Personal repo picks the whole repo, both scopes read on one line each, and the row keeps its actions while the composer is open"
   page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Not mine to act on').click(); return 1" >/dev/null
   assert_contains "$(page_js "return document.querySelector('#prBody .pr__comp input[name=pr-scope]:checked').value")" "pr" "any other reason picks just this PR"
   page_js "document.querySelector('#prBody .pr__comp [data-f=pr-go]').click(); return 1" >/dev/null
@@ -2131,6 +2131,32 @@ test_page_text_uses_only_the_type_tokens() {
   done
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "page text uses only the type tokens"
+}
+
+test_page_your_move_footer_opens_a_drawer_over_the_pane() {
+  local home url out size
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home drawer)
+  ask "$home" add --kind question --title "Merge acme/web 2231?" --option "Merge it" --option "Needs changes" >/dev/null || fail "add question"
+  ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
+  ask "$home" add --kind wait --title "alice reviews the plan" --waiting-on alice >/dev/null || fail "add wait"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-drawer-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  for size in "1440 900" "1280 800"; do
+    # shellcheck disable=SC2086
+    chrome-devtools-axi resize $size >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+    chrome-devtools-axi open "$url" >/dev/null 2>&1
+    sleep 1.5
+    out=$(page_js "const f = document.querySelector('#moveFoot'); const rail = document.querySelector('#moveRail'); return [[...f.querySelectorAll('button')].map((b) => b.textContent).join('/'), getComputedStyle(rail).display, document.querySelector('#paneMove').innerText.toLowerCase().includes('nothing for you to do'), document.querySelector('#grp-review .qgroup__h').innerText.replace(/\\s+/g, ' ').trim()].join('|')")
+    assert_contains "$out" "With Firstmate 0/Waiting on others 1|none|false|To review 0 Nothing to review" "at ${size/ /x} the footer is two counts, the drawer starts closed, and an empty group is one quiet line"
+    out=$(page_js "const rect = (e) => JSON.stringify(e.getBoundingClientRect()); const cards = () => [...document.querySelectorAll('#moveBody .q, #moveBody article.so')].map(rect).join(); const before = cards(); const tab = document.querySelector('#mf-wait'); tab.focus(); tab.click(); const rail = document.querySelector('#moveRail'); const r = rail.getBoundingClientRect(), p = document.querySelector('#paneMove').getBoundingClientRect(); const open = [getComputedStyle(rail).display !== 'none', rail.querySelector('#waits').innerText.includes('Alice'), cards() === before, r.top >= p.top && r.bottom <= p.bottom && r.height <= p.height * 0.4 + 0.5, document.activeElement && document.activeElement.id, document.querySelector('#mf-wait').getAttribute('aria-expanded')]; rail.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return [...open, getComputedStyle(rail).display, document.activeElement && document.activeElement.id].join('|')")
+    assert_contains "$out" "true|true|true|true|mf-wait|" "at ${size/ /x} Waiting on others opens a drawer over the pane, within 40% of it, without moving a card"
+    assert_contains "$out" "|true|none|mf-wait" "at ${size/ /x} Esc closes the drawer and puts focus back on its toggle"
+  done
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "Your move's footer opens a drawer over the pane"
 }
 
 # Page checks: how many sign-offs sit wholly inside the move pane's visible part, and how many PR stage
@@ -3424,6 +3450,7 @@ fm_test_run \
   test_a_crate_on_the_band_ship_names_its_crew_in_place \
   test_the_stylesheet_uses_only_the_type_tokens \
   test_page_text_uses_only_the_type_tokens \
+  test_page_your_move_footer_opens_a_drawer_over_the_pane \
   test_a_sign_off_a_day_old_raises_one_desktop_nudge \
   test_page_now_fits_one_screen_with_every_sign_off_in_view_and_pr_tabs \
   test_page_every_sign_off_fits_beside_six_questions_and_thirty_prs \

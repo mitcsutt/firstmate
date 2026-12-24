@@ -681,8 +681,6 @@ function setCount(sel, n, hot) {
 
 /* ================= render: Now ================= */
 function renderNow() {
-  $('#clearMore').replaceChildren();
-  $('#clearMore').hidden = true;
   renderNowHead();
   renderBanner();
   const stage = $('#stage');
@@ -694,6 +692,7 @@ function renderNow() {
     stage.replaceChildren(...kids);
   } else stage.replaceChildren(cur() ? card(cur()) : clearEl(false));
   renderQueue();
+  renderLater();
 }
 function softDivider(n) { return h('div', { class: 'softdiv', id: 'softdiv' }, ico('layers', 'ico--sm'), h('b', null, 'When you have time'), h('span', null, `${plural(n, 'call')} from the backlog. Nothing is blocked on them.`)); }
 function renderNowHead() {
@@ -749,43 +748,28 @@ function clearEl(fresh) {
   const done = fresh || sessionCleared();
   const handled = S.session.length;
   const mins = Math.max(1, Math.round((NOW() - S.sessionStart) / MIN));
-  const working = activeTray().filter((t) => t.stage !== 'done').length;
-  const soft = softAsks();
-  const dated = S.backlog.filter((it) => it.dated).sort((x, y) => x.dated - y.dated)[0];
-  const calls = S.backlog.filter((it) => groupOf(it) === 'call').length;
-  const oldestWait = S.waits.reduce((m, w) => Math.min(m, w.since), Infinity);
-  const tiles = [];
-  // On the one-screen Now view the card is one line; the queue and waits tiles repeat the groups and
-  // the pane foot beside it, and the rest become rows under the queue.
-  const line = bridgeOn();
-  const queued = line ? 0 : qWaiting('review').length + qWaiting('signoff').length;
-  if (queued) tiles.push(tile('inbox', h('span', null, h('b', null, `${plural(queued, 'thing')} in your queue.`), ' Reviews and sign-offs for when you have time. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: () => { setFold('sec:signoff', true); renderSignoff(); $('#soSec')?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); } }, 'See them'))));
-  if (soft.length) tiles.push(tile('layers', h('span', null, h('b', null, `${plural(soft.length, 'backlog call')} when you have time.`), ' Nothing is blocked on them. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: startSoft }, 'Go through them'))));
-  if (calls) tiles.push(tile('decide', h('span', null, h('b', null, `${plural(calls, 'backlog item')} ${calls === 1 ? 'waits' : 'wait'} on your call.`), ' Nothing urgent. ', h('button', { type: 'button', class: 'btn btn--sm tile__btn', onclick: () => { setView('backlog'); later(() => $('#g-call')?.focus({ preventScroll: true }), 60); } }, 'See them'))));
-  if (working) tiles.push(tile('send', h('span', null, h('b', null, `Firstmate is on ${plural(working, 'answer')}.`), ' Progress shows under Handed to Firstmate.')));
-  if (S.waits.length && !line) tiles.push(tile('hourglass', h('span', null, h('b', null, `${plural(S.waits.length, 'thing')} waiting on others`), `, the oldest for ${dur(NOW() - oldestWait)}. Nothing for you to do.`)));
-  if (dated) tiles.push(tile('clock', h('span', null, 'Next on a date: ', h('b', null, dated.title), '. It comes back by itself.')));
   const note = done ? `you answered ${plural(handled, 'question')} in ${plural(mins, 'minute')}` : 'nothing is blocked on you';
-  const more = $('#clearMore');
-  // As rows, a tile keeps its bold lead and its button; the explaining sentence is dropped.
-  if (line) for (const t of tiles) for (const n of [...t.querySelectorAll(':scope > span')].flatMap((sp) => [...sp.childNodes])) if (n.nodeType === 3) n.remove();
-  more.replaceChildren(...(line ? tiles : []));
-  more.hidden = !line || !tiles.length;
-  if (line) {
-    return h('div', { class: 'q clear clear--line' + (fresh && !reduced() ? ' is-fresh' : ''), id: 'clearCard' },
-      h('span', { class: 'clear__mark' }, checkMark()),
-      h('h2', { class: 'clear__t', tabindex: '-1', id: 'clearTitle' }, done ? 'All clear' : 'Nothing needs your answer'),
-      h('span', { class: 'clear__s' }, note));
-  }
-  return h('div', { class: 'q clear' + (fresh && !reduced() ? ' is-fresh' : ''), id: 'clearCard' },
-    h('div', { class: 'clear__mark' }, checkMark()),
+  return h('div', { class: 'q clear clear--line' + (fresh && !reduced() ? ' is-fresh' : ''), id: 'clearCard' },
+    h('span', { class: 'clear__mark' }, checkMark()),
     h('h2', { class: 'clear__t', tabindex: '-1', id: 'clearTitle' }, done ? 'All clear' : 'Nothing needs your answer'),
-    h('p', { class: 'clear__s' }, done
-      ? `You answered ${plural(handled, 'question')} in ${plural(mins, 'minute')}. Firstmate has what it needs from you.`
-      : 'When Firstmate is blocked on a quick call or a command from you, it shows here, one at a time.'),
-    tiles.length ? h('div', { class: 'clear__next' }, tiles) : null);
+    h('span', { class: 'clear__s' }, note));
 }
-function tile(icon, body) { return h('div', { class: 'tile' }, ico(icon), body); }
+// Backlog calls and items waiting on a call close Your move as one last group, in the same card
+// shape as the rest. Work handed to Firstmate and waits live in the pane's footer drawer instead.
+function renderLater() {
+  const more = $('#clearMore');
+  const soft = S.mode === 'focus' && !cur()?.soft ? softAsks() : [];
+  const calls = S.backlog.filter((it) => groupOf(it) === 'call').length;
+  const cards = [];
+  const laterCard = (id, title, label, fn) => h('article', { class: 'so so--later', id }, h('div', { class: 'so__head' },
+    h('span', { class: 'kind kind--soft' }, ico('layers', 'ico--sm'), h('span', { class: 'kind__w' }, 'Backlog')),
+    h('h3', { class: 'so__t' }, title), h('span', { class: 'grow' }), h('span', { class: 'so__meta' }, 'no rush'),
+    h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', onclick: fn }, label)));
+  if (soft.length) cards.push(laterCard('later-soft', `${plural(soft.length, 'backlog call')} when you have time`, 'Go through them', startSoft));
+  if (calls) cards.push(laterCard('later-calls', `${plural(calls, 'backlog item')} ${calls === 1 ? 'waits' : 'wait'} on your call`, 'See them', () => { setView('backlog'); later(() => $('#g-call')?.focus({ preventScroll: true }), 60); }));
+  more.replaceChildren(...(cards.length ? [h('div', { class: 'qgroup', id: 'grp-later' }, h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t' }, 'When you have time'), h('span', { class: 'count' }, cards.length)), cards)] : []));
+  more.hidden = !cards.length;
+}
 function startSoft() {
   const a = softAsks()[0]; if (!a) return;
   if (S.mode === 'all') { $('#softdiv')?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); later(() => $('.q__title', cardFor(a.id))?.focus({ preventScroll: true }), 350); return; }
@@ -910,7 +894,7 @@ function answerEl(a, d) {
   send.onclick = () => submit(a.id, 'answer');
   const snz = h('button', { type: 'button', class: 'btn btn--quiet snzbtn', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, ico('snooze', 'ico--sm'), 'Snooze', ico('down', 'ico--sm'));
   snz.onclick = () => openSnooze(a.id, snz);
-  const drop = h('button', { type: 'button', class: 'btn btn--quiet' }, 'Not doing this');
+  const drop = h('button', { type: 'button', class: 'btn btn--quiet actions__drop' }, 'Not doing this');
   drop.onclick = () => submit(a.id, 'drop');
   sec.append(h('div', { class: 'actions' }, send, addNote, snz, h('span', { class: 'grow' }), drop));
   later(() => syncSend(a.id), 0);
@@ -1101,7 +1085,7 @@ function fly(text, fromRect, target) {
 }
 
 /* ================= the dock: the hand-off at any width ================= */
-// When "Handed to Firstmate" is off-screen (half width, other tabs), one line at the bottom
+// When "With Firstmate" is off-screen (half width, other tabs, or its drawer is closed), one line at the bottom
 // carries the countdown and Undo. It lives exactly as long as the undo window, then says "Firstmate has it".
 let dockSig = '';
 function trayVisible() { return S.view === 'now' && !!inView($('#trayH'), 80); }
@@ -1448,9 +1432,9 @@ function renderRail() { renderTray(); renderWaits(); renderSnoozed(); renderToda
 function renderMini() {
   const box = $('#ministrip');
   const busy = activeTray().filter((t) => t.stage !== 'done').length;
-  const go = (sel) => () => { const p = $(sel)?.closest('.panel'); p?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); $(sel).tabIndex = -1; $(sel).focus({ preventScroll: true }); };
+  const go = (sel) => () => { if (bridgeOn()) { setDrawer(sel === '#trayH' ? 'fm' : 'wait'); return; } const p = $(sel)?.closest('.panel'); p?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); $(sel).tabIndex = -1; $(sel).focus({ preventScroll: true }); };
   const chips = [];
-  if (activeTray().length) chips.push(h('button', { type: 'button', id: 'ms-tray', class: busy ? 'is-busy' : '', onclick: go('#trayH') }, ico('send', 'ico--sm'), h('b', null, busy || activeTray().length), busy ? ' with Firstmate' : ' handed over'));
+  if (busy) chips.push(h('button', { type: 'button', id: 'ms-tray', class: 'is-busy', onclick: go('#trayH') }, ico('send', 'ico--sm'), h('b', null, busy), ' with Firstmate'));
   if (S.waits.length) chips.push(h('button', { type: 'button', id: 'ms-wait', onclick: go('#waitH') }, ico('hourglass', 'ico--sm'), h('b', null, S.waits.length), ' waiting on others'));
   if (S.snoozed.length) chips.push(h('button', { type: 'button', id: 'ms-snz', onclick: go('#snzH') }, ico('snooze', 'ico--sm'), h('b', null, S.snoozed.length), ' snoozed'));
   box.replaceChildren(...chips);
@@ -1459,10 +1443,22 @@ function renderMini() {
 function trayPhase(t) { return t.stage === 'grace' || t.stage === 'held' || t.stage === 'failed' ? t.stage : t.stage === 'sending' ? 'grace' : 'track'; }
 function renderTray() {
   const list = $('#tray');
-  const items = activeTray();
-  $('#trayN').textContent = items.length || '';
-  $('#trayEmpty').hidden = items.length > 0;
-  list.parentElement.hidden = items.length === 0;
+  const all = activeTray();
+  const live = all.filter((t) => t.stage !== 'done'), done = all.filter((t) => t.stage === 'done');
+  const prs = prsWithFirstmate();
+  const items = S.trayDoneOpen ? [...live, ...done] : live;
+  $('#trayN').textContent = live.length + prs.length || '';
+  $('#trayEmpty').hidden = live.length + prs.length + done.length > 0;
+  list.parentElement.hidden = live.length + prs.length + done.length === 0;
+  const pl = $('#trayPrs');
+  pl.hidden = !prs.length;
+  pl.replaceChildren(...prs.map((p) => h('li', { class: 'tray__item', 'data-k': 'pr:' + p.url }, h('div', { class: 'tray__t' }, h('a', { class: 'qid', href: p.url, target: '_blank', rel: 'noopener' }, p.ref), h('span', null, p.title)),
+    h('div', { class: 'tray__said' }, 'Your note: ', h('q', null, p.with_firstmate.note || ''), ' · ', prTag(p)))));
+  const doneBtn = $('#trayDone');
+  doneBtn.hidden = !done.length;
+  doneBtn.textContent = S.trayDoneOpen ? 'Hide done today' : `Done today ${done.length}`;
+  doneBtn.setAttribute('aria-expanded', String(!!S.trayDoneOpen));
+  doneBtn.onclick = () => { S.trayDoneOpen = !S.trayDoneOpen; renderTray(); };
   const shown = items.slice(0, S.trayOpen ? items.length : 4);
   const newestGrace = items.find((t) => t.stage === 'grace');
   const panel = list.closest('.panel');
@@ -1484,6 +1480,12 @@ function renderTray() {
   const h1 = panel.offsetHeight;
   if (!grew && !reduced() && Math.abs(h1 - h0) > 2 && h0 > 0) { panel.style.overflow = 'clip'; panel.animate([{ height: h0 + 'px' }, { height: h1 + 'px' }], { duration: 200, easing: EASE }).finished.catch(() => {}).then(() => { panel.style.overflow = ''; }); }
   renderMini();
+  if (S.snap) renderMove();
+}
+// PRs the captain handed to Firstmate from the PR pane that it has not picked up yet.
+function prsWithFirstmate() {
+  const p = S.snap && S.snap.prs;
+  return p ? [...(p.mine || []), ...(p.asked || [])].filter((x) => x.with_firstmate && !x.with_firstmate.acknowledged && !x.dismissed) : [];
 }
 function trayItem(it) {
   const li = h('li', { class: 'tray__item' + (it.stage === 'failed' ? ' tray__item--fail' : ''), 'data-k': it.key });
@@ -1542,6 +1544,13 @@ function renderWaits() {
   more.hidden = ws.length <= 4;
   more.textContent = S.waitsOpen ? 'Show fewer' : `Show ${ws.length - 4} more`;
   more.onclick = () => { S.waitsOpen = !S.waitsOpen; renderWaits(); };
+  // Backlog items set to come back on a date wait here too: nothing is asked of the captain until then.
+  const dated = S.backlog.filter((it) => it.dated).sort((x, y) => x.dated - y.dated);
+  const dl = $('#waitDated');
+  dl.hidden = !dated.length;
+  dl.replaceChildren(...dated.map((it) => h('li', { 'data-key': it.id }, ico('clock', 'ico--sm'), h('span', { class: 'dated__t' }, it.title), h('span', { class: 'dated__d' }, `Comes back ${dayLabel(it.dated)}`))));
+  $('#waitEmpty').hidden = ws.length + dated.length > 0;
+  list.parentElement.hidden = ws.length + dated.length === 0;
 }
 function initials(name) {
   const words = String(name).split(/\s+/).filter((x) => x && !/^(the|a|an|and|of)$/i.test(x));
@@ -2877,25 +2886,31 @@ function soMenu(r) {
 const GROUP_TEXT = {
   review: {
     title: 'To review', sub: 'reviews other people asked you for', sum: rvSummary,
-    empty: 'Nobody is waiting on a review from you.',
-    heldTitle: (n) => `Parked (${n})`, back: () => 'Put it back',
+    none: 'Nothing to review',
+    tip: () => (S.draftsOn ? 'Shows reviews and work Firstmate filed for you, and your draft PRs on GitHub' : 'Shows reviews and work Firstmate filed for you'),
+    heldTitle: (n) => `Parked ${n}`, back: () => 'Put it back',
   },
   signoff: {
     title: 'To sign off', sub: 'finished Firstmate work waiting on your go-ahead', sum: soSummary,
-    empty: 'Nothing waiting on your sign-off. Nothing goes live, lands or starts before you say so.',
-    heldTitle: (n) => `On hold, signed off (${n})`, back: (r) => (optOf(r, 'go') || {}).label || 'Go ahead',
+    none: 'Nothing to sign off',
+    tip: () => 'Nothing goes live, lands or starts before you say so',
+    heldTitle: (n) => `On hold, signed off ${n}`, back: (r) => (optOf(r, 'go') || {}).label || 'Go ahead',
   },
 };
 function queueGroup(g) {
   const t = GROUP_TEXT[g], shown = qShown(g), held = qHeld(g), waiting = qWaiting(g);
   const oldest = waiting.reduce((m, r) => Math.min(m, Date.parse(r.created_at) || Infinity), Infinity);
-  return h('div', { class: 'qgroup', id: 'grp-' + g },
-    h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t', id: 'h-' + g }, t.title), h('span', { class: 'count' }, waiting.length),
-      Number.isFinite(oldest) && g === 'signoff' ? h('span', { class: 'age ' + ageCls(NOW() - oldest) }, `oldest ${short(NOW() - oldest)}`) : null, h('span', { class: 'qgroup__sub' }, t.sub)),
-    shown.length ? shown.map(soCard) : h('div', { class: 'empty-line' }, t.empty),
-    held.length ? h('details', { class: 'onhold', open: foldOf('onhold:' + g, false) || null, ontoggle: (e) => setFold('onhold:' + g, e.target.open) }, h('summary', null, t.heldTitle(held.length)),
-      h('ul', null, held.map((r) => h('li', { 'data-key': r.id }, h('span', { class: 'kind ' + subj(r).cls }, subj(r).tag), h('span', { class: 'grow' }, voice(r.title)),
-        h('button', { type: 'button', class: 'btn btn--sm', onclick: () => soResume(r) }, t.back(r)))))) : null);
+  // A group's folded count sits on its own header line; an empty group is that one quiet line.
+  const fold = held.length ? h('details', { class: 'onhold', open: foldOf('onhold:' + g, false) || null, ontoggle: (e) => setFold('onhold:' + g, e.target.open) }, h('summary', null, t.heldTitle(held.length)),
+    h('ul', null, held.map((r) => { const at = Date.parse(r.created_at); return h('li', { 'data-key': r.id, class: 'so__head so__head--held' },
+      h('span', { class: 'kind ' + subj(r).cls }, ico(subj(r).icon, 'ico--sm'), h('span', { class: 'kind__w' }, subj(r).tag)), h('span', { class: 'so__t' }, voice(r.title)), h('span', { class: 'grow' }),
+      Number.isFinite(at) ? h('span', { class: 'so__meta' }, short(NOW() - at)) : null,
+      h('button', { type: 'button', class: 'btn btn--sm btn--primary so__go', onclick: () => soResume(r) }, t.back(r))); }))) : null;
+  return h('div', { class: 'qgroup' + (shown.length ? '' : ' qgroup--empty'), id: 'grp-' + g },
+    h('div', { class: 'qgroup__h' }, h('h3', { class: 'qgroup__t', id: 'h-' + g, title: t.tip() }, t.title), h('span', { class: 'count' }, waiting.length),
+      Number.isFinite(oldest) && g === 'signoff' ? h('span', { class: 'age ' + ageCls(NOW() - oldest) }, `oldest ${short(NOW() - oldest)}`) : null,
+      shown.length ? h('span', { class: 'qgroup__sub' }, t.sub) : h('span', { class: 'qgroup__sub' }, t.none), fold),
+    shown.map(soCard));
 }
 function renderSignoff() {
   const host = $('#soSec');
@@ -2916,8 +2931,7 @@ function renderSignoff() {
         total ? h('span', { class: 'count' }, total) : null, h('span', { class: 'fold__sum' }, open ? '' : sum)),
       h('div', { class: 'fold__b', id: 'soBody' },
         h('p', { class: 'fold__d' }, 'Slower things that wait for you. Nothing here blocks Firstmate; urgent ones come first and are marked.'),
-        groups.map(queueGroup),
-        h('div', { class: 'so__foot', style: 'margin-top:12px' }, h('span', null, S.draftsOn ? 'Shows reviews and work Firstmate filed for you, and your draft PRs on GitHub.' : 'Shows reviews and work Firstmate filed for you.'))));
+        groups.map(queueGroup)));
     if (!open) host.querySelector('.fold__b').hidden = true;
   });
   if (SO.focus) { const t = host.querySelector(`[data-f="${SO.focus}"]`); SO.focus = null; t?.focus(); }
@@ -3011,9 +3025,22 @@ function renderCounters() {
 function renderMove() {
   const c = bridgeCounts();
   $('#moveSub').textContent = c.needs_you + c.signoff ? `${c.needs_you} to answer · ${c.signoff} to sign off` : 'all clear';
-  const n = S.waits.length;
-  $('#moveFoot').replaceChildren(h('span', null, n ? `${plural(n, 'thing')} waiting on others` : 'Nothing waiting on others'), h('span', { class: 'grow' }),
-    n ? h('button', { type: 'button', class: 'linkbtn', onclick: () => { const el = $('#waitH'); el?.scrollIntoView({ block: 'start' }); } }, 'Show') : null);
+  const fm = activeTray().filter((t) => t.stage !== 'done').length + prsWithFirstmate().length;
+  // Two toggles open a drawer over the bottom of the pane; only the captain opens or closes it.
+  const tab = (k, label, n) => h('button', { type: 'button', class: 'mf-tab' + (S.drawer === k ? ' is-on' : ''), id: 'mf-' + k, 'aria-expanded': String(S.drawer === k), 'aria-controls': 'moveRail', onclick: () => setDrawer(S.drawer === k ? null : k) },
+    label + ' ', h('b', null, String(n)));
+  $('#moveFoot').replaceChildren(tab('fm', 'With Firstmate', fm), tab('wait', 'Waiting on others', S.waits.length));
+  $('#moveRail').style.bottom = $('#moveFoot').offsetHeight + 'px';
+}
+function setDrawer(k) {
+  if (!bridgeOn()) { if (k) $(k === 'fm' ? '#trayH' : '#waitH')?.scrollIntoView({ block: 'start', behavior: reduced() ? 'auto' : 'smooth' }); return; }
+  const back = document.activeElement?.closest?.('.mf-tab')?.id;
+  S.drawer = k;
+  $('#moveRail').onkeydown = (e) => { if (e.key === 'Escape' && S.drawer) { e.stopPropagation(); const was = S.drawer; setDrawer(null); $('#mf-' + was)?.focus(); } };
+  $('#paneMove').dataset.drawer = k || '';
+  $('#moveRail').scrollTop = 0;
+  renderMove();
+  if (back) $('#' + back)?.focus({ preventScroll: true });
 }
 
 /* ---------- PRs ---------- */
