@@ -1928,7 +1928,7 @@ test_page_a_dismissed_pr_shows_its_reason() {
   jq -c 'map(if .number == 1 then .title = "Deploy the search service through the shared deploy workflow in every region" else . end)' "$home/gh-mine.json" > "$home/gh-mine.next" && mv "$home/gh-mine.next" "$home/gh-mine.json"
   url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
   wait_for prs_ready "$url" || fail "the PR read finishes"
-  assert_equals 200 "$(post_pr "$url" dismiss '{"url":"https://github.com/acme/web/pull/1","scope":"pr","reason":"not-mine","note":"","request":"why-1"}')" "dismiss a PR with a long title"
+  assert_equals 200 "$(post_pr "$url" dismiss '{"url":"https://github.com/acme/web/pull/1","scope":"pr","reason":"not-mine","note":"","request":"why0001"}')" "dismiss a PR with a long title"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-prwhy-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   for size in "1440 900" "1280 800"; do
@@ -2060,7 +2060,7 @@ test_an_exited_worker_an_open_question_names_waits_on_the_captain() {
   ask "$home" add --kind question --title "Retry the exited task?" --task fm-gone-asked --option "Retry it" --option "Drop it" >/dev/null || fail "add question"
   url=$(start "$home") || fail "start: $url"
   body=$(curl -sf "${url}api/state") || fail "state"
-  assert_equals 'fm-gone|waiting|true|none fm-gone-asked|blocked|false|Q1' \
+  assert_equals 'fm-gone-asked|blocked|false|Q1 fm-gone|waiting|true|none' \
     "$(jq -r '[.fleet.homes[0].workers[] | [.id, .state, .ended, .ask // "none"] | map(tostring) | join("|")] | sort | join(" ")' <<<"$body")" \
     "an exited worker that an open question names waits on the captain, and any other exited one is ended"
   assert_equals '1|1' "$(jq -r '.fleet.counts | [.blocked, .ended] | map(tostring) | join("|")' <<<"$body")" "the counts say the same"
@@ -2270,7 +2270,7 @@ test_page_a_pr_just_sent_leads_the_drawer() {
   home=$(drawer_home drawerpr)
   url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
   wait_for prs_ready "$url" || fail "the PR read finishes"
-  assert_equals 200 "$(post_pr "$url" send '{"url":"https://github.com/acme/web/pull/4","note":"Fix the conflicts","request":"lead-1"}')" "send a PR"
+  assert_equals 200 "$(post_pr "$url" send '{"url":"https://github.com/acme/web/pull/4","note":"Fix the conflicts","request":"lead0001"}')" "send a PR"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-drawerpr-$$"
   chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
   chrome-devtools-axi resize 1280 800 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
@@ -2515,11 +2515,10 @@ test_page_closing_a_pr_composer_returns_focus_to_its_button() {
   wait_for prs_ready "$url" || fail "the PR read finishes"
   real_page fm-dash-prfocus "$url" 1440 900
   acts="(() => { const g = getComputedStyle(document.querySelector('#prBody [data-pr=\\\"https://github.com/acme/web/pull/4\\\"] .pr__acts')); return g.visibility + ' ' + g.opacity + ' ' + g.pointerEvents; })()"
-  assert_equals "visible 0 none" "$(real_input "await move([4, 4]); await sleep(200); return js(\"$acts\")")" "a PR at rest hides its actions, and they take no clicks"
   for kind in dismiss send; do
     for way in Escape Cancel; do
       out=$(real_input "await move([4, 4]); await js(\"document.querySelector('#prBody [data-pr=\\\"https://github.com/acme/web/pull/4\\\"] .pr__a').focus()\");
-        const on = () => js(\"document.activeElement.dataset.f || document.activeElement.textContent || document.activeElement.tagName\");
+        const on = () => js(\"document.activeElement === document.body ? 'the page body' : document.activeElement.dataset.f || document.activeElement.textContent\");
         for (let i = 0; i < 4 && await on() !== 'pr-$kind'; i++) await key('Tab');
         await key('Enter'); await until(\"document.querySelector('#prBody .pr__comp')\");
         if ('$way' === 'Escape') await key('Escape');
@@ -2529,6 +2528,8 @@ test_page_closing_a_pr_composer_returns_focus_to_its_button() {
       [ "$out" = "pr-$kind visible 1 auto" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "$way in the $kind composer puts focus back on the button that opened it (got: $out)"; }
     done
   done
+  out=$(real_input "await move([4, 4]); await js('document.activeElement.blur()'); await sleep(200); return js(\"$acts\")")
+  [ "$out" = "visible 0 none" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "a PR at rest hides its actions, and they take no clicks (got: $out)"; }
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "closing a PR composer returns focus to its button"
 }
@@ -2560,7 +2561,8 @@ test_page_typing_a_pr_note_survives_a_live_update() {
     real_input "await key('Escape'); return 'ok'" >/dev/null
   done
   ask "$home" add --kind question --title "Ship the footer fix?" --option "Ship it" --option "Wait" >/dev/null || fail "add a second question"
-  real_input "await click('.seg [data-mode=all]'); const row = '#prBody [data-pr=\"https://github.com/acme/web/pull/4\"]'; await move(row); await click(row + ' [data-f=pr-send]'); await type('close '); return 'ok'" >/dev/null
+  out=$(real_input "await until(\"document.querySelector('#queue [data-id=Q4]')\"); await click('.seg [data-mode=all]'); await until(\"document.querySelectorAll('#stage .q').length === 2\"); const row = '#prBody [data-pr=\"https://github.com/acme/web/pull/4\"]'; await move(row); await click(row + ' [data-f=pr-send]'); await type('close '); return js(\"$note.value\")")
+  [ "$out" = "close " ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "a PR note opens with every question showing (got: $out)"; }
   ask "$home" answer Q1 --via chat --choice "Keep them" >/dev/null || { chrome-devtools-axi stop >/dev/null 2>&1; fail "answer Q1 in the terminal"; }
   out=$(real_input "await until(\"!document.querySelector('#stage .q[data-id=Q1]')\"); await sleep(800); await type('it now'); return js(\"$note.value\")")
   [ "$out" = "close it now" ] || { chrome-devtools-axi stop >/dev/null 2>&1; fail "with every question showing, one answered in the terminal leaves the PR note its focus (got: $out)"; }
