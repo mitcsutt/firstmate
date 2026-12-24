@@ -2336,7 +2336,7 @@ test_page_every_closed_row_in_your_move_has_one_shape() {
   ask "$home" add --kind signoff --subject plan --title "CI move plan" --item "CI plan" >/dev/null || fail "add sign-off"
   ask "$home" add --kind signoff --subject plan --title "Token rotation plan" --item "Token plan" >/dev/null || fail "add the held sign-off"
   ask "$home" later Q2 --until "$(iso_ago -86400)" >/dev/null || fail "hold Q2"
-  ask "$home" add --kind review --title "Review the sync design" --requested-by alice >/dev/null || fail "add the parked review"
+  ask "$home" add --kind review --title "Review the design of the one-way sync mode for the customer records page (front end)" --requested-by alice >/dev/null || fail "add the parked review"
   ask "$home" later Q3 --until "$(iso_ago -86400)" >/dev/null || fail "park Q3"
   url=$(start "$home") || fail "start: $url"
   export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-rowshape-$$"
@@ -2349,6 +2349,8 @@ test_page_every_closed_row_in_your_move_has_one_shape() {
     sleep 1.5
     out=$(page_js "document.querySelectorAll('#moveBody .onhold').forEach((d) => { d.open = true; }); const s = $ROW_SHAPES; return [s.length, new Set(s).size, s[0], s.length === 4 && new Set(s).size === 1 ? 'same' : s.join(' / ')].join('|')")
     case $out in *"4|1|"*" $want "*" age one line|same"*) ;; *) chrome-devtools-axi stop >/dev/null 2>&1; fail "at ${size/ /x} a sign-off, a held one, a parked review and a backlog call share one row shape (got: $out)" ;; esac
+    out=$(page_js "document.querySelectorAll('#moveBody .onhold').forEach((d) => { d.open = true; }); const edge = document.querySelector('#Q1').getBoundingClientRect().right + 0.5; return 'past the edge: ' + [...document.querySelectorAll('#moveBody .so__go')].filter((b) => b.offsetParent && b.getBoundingClientRect().right > edge).length")
+    assert_contains "$out" "past the edge: 0" "at ${size/ /x} a long title is cut short, so every row's button stays inside the pane"
   done
   chrome-devtools-axi stop >/dev/null 2>&1
   pass "every closed row in Your move has one shape"

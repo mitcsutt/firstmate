@@ -1645,7 +1645,7 @@ body > .sr-only { top: 0; left: 0; }
 .dated__d { color: var(--text-3); white-space: nowrap; }
 /* Folded counts and empty groups sit on their group's own header line. */
 .qgroup__h .onhold { margin: 0 0 0 auto; }
-.qgroup__h .onhold[open] { flex-basis: 100%; margin-left: 0; }
+.qgroup__h .onhold[open] { flex-basis: 100%; min-width: 0; margin-left: 0; }
 .qgroup__h .onhold summary { padding: 0 2px; font-size: var(--t-sm); }
 .qgroup--empty .qgroup__h { margin-bottom: 2px; }
 .so__head > .grow { flex: 1; }
