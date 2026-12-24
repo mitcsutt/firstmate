@@ -1602,3 +1602,28 @@ body > .sr-only { top: 0; left: 0; }
 @container w-crew (max-width: 400px) { #view-now .wk__st > .ref { display: none; } }
 /* With nothing to answer, the one-line clear card says so; the heading above it would only repeat it. */
 @container app (min-width: 1280px) { #view-now #nowMain.is-clear > .now__h { display: none; } }
+
+/* PR actions float over the pill column, so showing them never changes the row's size. */
+.pr { position: relative; }
+.pr__acts { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); display: flex; gap: 4px; padding-left: 10px; background: linear-gradient(to right, transparent, var(--surface) 10px); opacity: 0; pointer-events: none; z-index: 2; }
+.pr__acts .btn { height: 26px; padding: 0 9px; font-size: var(--t-sm); }
+.pr:hover .pr__acts, .pr:focus-within .pr__acts, .pr.is-acting .pr__acts { opacity: 1; pointer-events: auto; }
+.pr__acts .btn[aria-pressed="true"] { border-color: var(--accent-line); color: var(--accent-text); }
+.pr__comp { padding: 10px 12px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; font-size: var(--t-sm); }
+.pr__comp-h { color: var(--text-2); }
+.pr__comp .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.pr__comp .chip { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--surface); color: var(--text-2); font: inherit; font-size: var(--t-sm); cursor: pointer; white-space: nowrap; }
+.pr__comp .chip:is([aria-checked="true"], [aria-pressed="true"]) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-text); }
+.pr__scopes { display: flex; flex-direction: column; gap: 4px; }
+.pr__scope { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: var(--text); cursor: pointer; }
+.pr__note { height: 30px; padding: 0 10px; border-radius: var(--r-1); border: 1px solid var(--line-2); background: var(--surface); color: var(--text); font: inherit; font-size: var(--t-sm); }
+.pr__comp-f { display: flex; justify-content: flex-end; gap: 8px; }
+.pr__err { display: flex; gap: 6px; align-items: center; color: var(--bad); }
+.tag--fm { background: var(--info-soft); color: var(--info); height: 18px; }
+.tag--fm.is-has { background: var(--surface-3); color: var(--text-2); }
+.prg__x { color: var(--text-3); font-weight: 500; }
+.prd { margin: 6px 12px 10px; }
+.prd summary { cursor: pointer; color: var(--text-3); font-size: var(--t-sm); padding: 4px 0; }
+.prd ul { list-style: none; margin: 2px 0 0; padding: 0; }
+.prd li { display: flex; gap: 8px; align-items: center; padding: 5px 0; font-size: var(--t-sm); color: var(--text-2); border-top: 1px solid var(--line); }
+.prd li .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -117,6 +117,9 @@
 
   // A worker whose session is still open. Every fleet view draws and counts only these.
   const isLive = (w) => !w.ended;
+  // A dismissed PR leaves every count; one handed to Firstmate leaves "needs you" until Firstmate picks it up.
+  const prShown = (p) => !p.dismissed;
+  const prNeeds = (p) => Boolean(p.need) && !p.dismissed && !(p.with_firstmate && !p.with_firstmate.acknowledged);
   // The one meaning of "running" on every surface: working, its session open, not idle at its
   // prompt, and nothing for anyone to look at.
   const isRunning = (w, nowMs = Date.now()) => w.state === 'working' && isLive(w) && !w.idle && !workerLook(w, nowMs);
@@ -144,7 +147,7 @@
     const workers = fleet && Array.isArray(fleet.homes) ? fleet.homes.flatMap((hm) => hm.workers || []) : [];
     const looks = workers.map((w) => workerLook(w, now));
     const known = Boolean(prs && (prs.status === 'ok' || (prs.status === 'error' && prs.read_at)));
-    const mine = known ? prs.mine || [] : [];
+    const mine = known ? (prs.mine || []).filter(prShown) : [];
     return {
       needs_you: asks.filter(isOpen).length,
       waiting: asks.filter((r) => sectionOf(r) === 'waiting' && r.status !== 'closed').length + (waitingHolds || []).length,
@@ -155,9 +158,9 @@
       signoff_old: born.filter((t) => now - t >= DAY_MS).length,
       signoff_oldest: born.length ? new Date(Math.min(...born)).toISOString() : null,
       prs_open: known ? mine.length : null,
-      prs_need: known ? mine.filter((p) => p.need).length : null,
-      prs_need_bad: known ? mine.filter((p) => p.need && p.need.level === 'bad').length : null,
-      prs_asked: known ? (prs.asked || []).length : null,
+      prs_need: known ? mine.filter(prNeeds).length : null,
+      prs_need_bad: known ? mine.filter((p) => prNeeds(p) && p.need.level === 'bad').length : null,
+      prs_asked: known ? (prs.asked || []).filter(prShown).length : null,
       prs_merged_today: prs && Array.isArray(prs.merged_today) ? prs.merged_today.length : null,
       running: workers.filter((w) => isRunning(w, now)).length,
       stuck: looks.filter((l) => l === 'stuck' || l === 'unknown' || l === 'silent').length,
@@ -165,5 +168,5 @@
     };
   }
 
-  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook, workerLook, SILENT_MS, isLive, isRunning, CREW_WORD, crewState };
+  return { KIND_SECTION, SECTIONS, looksRunnable, isDoThis, sectionOf, isQueued, isOpen, nowOrder, counts, signoffOrder, reviewOrder, isSignoffOpen, isSignoffHeld, isReviewOpen, isReviewHeld, needsLook, workerLook, SILENT_MS, isLive, isRunning, CREW_WORD, crewState, prShown, prNeeds };
 }));

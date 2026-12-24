@@ -1770,6 +1770,155 @@ test_a_failed_first_read_still_hides_the_pr_counters() {
   pass "a failed first GitHub read still hides the PR counters"
 }
 
+post_pr() {  # <url> <dismiss|restore|send> <json>; prints the status code, body in $POST_OUT
+  curl -s -o "$POST_OUT" -w '%{http_code}' -H "Origin: ${1%/}" -H "Content-Type: application/json" --data "$3" "${1}api/pr/$2"
+}
+
+inbox_notes() {  # <home>; how many notes firstmate has been sent, handled ones included
+  find "$1/state/inbox" -name '*.note' 2>/dev/null | wc -l | tr -d ' '
+}
+
+pr_counts() {  # <url>; the summary's PR counters, joined
+  curl -sf "${1}api/state?view=summary" | jq -r '[.counts.prs_open, .counts.prs_need, .counts.prs_need_bad, .counts.prs_asked] | map(tostring) | join("|")'
+}
+
+dismissal_gone() {  # <file> <key>
+  ! jq -e --arg k "$2" '.items[$k]' "$1" >/dev/null 2>&1
+}
+
+test_pr_dismiss_restore_and_send_reach_firstmate_once() {
+  local home url code n id file pr1 pr3 pr5
+  pr1=https://github.com/acme/web/pull/1 pr3=https://github.com/acme/web/pull/3 pr5=https://github.com/acme/web/pull/5
+  home=$(prs_home pr-dismiss)
+  file="$home/data/dashboard/pr-dismissals.json"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  assert_equals '6|3|1|1' "$(pr_counts "$url")" "before any dismissal the header counts every PR"
+
+  mkdir -p "$home/state/inbox"
+  chmod 500 "$home/state/inbox"
+  code=$(post_pr "$url" dismiss "{\"url\":\"$pr1\",\"scope\":\"pr\",\"reason\":\"not-mine\",\"request\":\"dis0001\"}")
+  chmod 700 "$home/state/inbox"
+  assert_equals 502 "$code" "a dismissal firstmate could not be told about fails: $(cat "$POST_OUT")"
+  assert_equals 'none' "$([ -e "$file" ] && echo stored || echo none)" "a failed note stores no dismissal"
+
+  code=$(post_pr "$url" dismiss "{\"url\":\"$pr1\",\"scope\":\"pr\",\"reason\":\"not-mine\",\"request\":\"dis0001\"}")
+  assert_equals 200 "$code" "the retried dismissal goes through: $(cat "$POST_OUT")"
+  code=$(post_pr "$url" dismiss "{\"url\":\"$pr1\",\"scope\":\"pr\",\"reason\":\"not-mine\",\"request\":\"dis0001\"}")
+  assert_equals '200 true 1' "$code $(jq -r .result.reused "$POST_OUT") $(inbox_notes "$home")" "a replayed dismissal reuses the record and firstmate gets one note"
+  assert_contains "$(cat "$home"/state/inbox/*.note)" "Captain dismissed $pr1 (" "the note names the PR"
+  assert_contains "$(cat "$home"/state/inbox/*.note)" "Not mine to act on (this PR)" "the note gives the reason and the scope"
+  assert_equals '-rw-------' "$(ls -l "$file" | cut -c1-10)" "the dismissals file is private"
+  assert_equals 'not-mine|pr|null' "$(jq -r --arg u "$pr1" '.items[$u] | [.reason, .scope, (.note // "null")] | join("|")' "$file")" "the dismissal is kept under the PR's URL"
+  assert_equals '5|2|0|1' "$(pr_counts "$url")" "a dismissed PR leaves every PR count"
+  assert_equals 'not-mine|null' "$(curl -sf "${url}api/state" | jq -r '.prs.mine[] | select(.number == 1) | [.dismissed.reason, (.need | tostring)] | join("|")')" "the row carries its dismissal and no need"
+
+  assert_equals 409 "$(post_pr "$url" dismiss '{"url":"https://github.com/acme/web/pull/99","scope":"pr","reason":"other","request":"dis0002"}')" "a PR the read does not list cannot be dismissed"
+  assert_equals 400 "$(post_pr "$url" dismiss "{\"url\":\"$pr3\",\"scope\":\"pr\",\"reason\":\"bored\",\"request\":\"dis0003\"}")" "only the offered reasons are taken"
+  assert_equals 403 "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: http://evil.example' -H 'Content-Type: application/json' --data "{\"url\":\"$pr3\",\"scope\":\"pr\",\"reason\":\"other\",\"request\":\"dis0004\"}" "${url}api/pr/dismiss")" "a foreign page cannot dismiss"
+
+  n=$(inbox_notes "$home")
+  code=$(post_pr "$url" send "{\"url\":\"$pr3\",\"note\":\"Fix the conflicts\",\"request\":\"snd0001\"}")
+  assert_equals 200 "$code" "a PR is sent to firstmate: $(cat "$POST_OUT")"
+  post_pr "$url" send "{\"url\":\"$pr3\",\"note\":\"Fix the conflicts\",\"request\":\"snd0001\"}" >/dev/null
+  assert_equals "$((n + 1))" "$(inbox_notes "$home")" "a retried send gives one note"
+  post_pr "$url" send "{\"url\":\"$pr3\",\"note\":\"Close it\",\"request\":\"snd0002\"}" >/dev/null
+  id=$(jq -r .result.note_id "$POST_OUT")
+  assert_equals "$((n + 2))" "$(inbox_notes "$home")" "a second send with another note is a second instruction"
+  assert_contains "$(cat "$home/state/inbox/$id.note")" "Captain from the dashboard: about PR $pr3 (" "the note names the PR"
+  assert_contains "$(cat "$home/state/inbox/$id.note")" "): Close it" "the note carries the captain's words"
+  assert_equals 'Close it|false' "$(curl -sf "${url}api/state" | jq -r '.prs.mine[] | select(.number == 3) | [.with_firstmate.note, .with_firstmate.acknowledged] | map(tostring) | join("|")')" "the row shows the latest send, not yet picked up"
+  assert_equals '5|1|0|1' "$(pr_counts "$url")" "a PR with Firstmate leaves the PRs-need-you count"
+  mkdir -p "$home/state/inbox/handled"
+  mv "$home/state/inbox/$id.note" "$home/state/inbox/handled/"
+  assert_equals '5|2|0|1' "$(pr_counts "$url")" "once Firstmate picks it up, a PR that still needs the captain comes back"
+
+  code=$(post_pr "$url" dismiss "{\"url\":\"$pr5\",\"scope\":\"repo\",\"reason\":\"personal\",\"request\":\"dis0005\"}")
+  assert_equals 200 "$code" "a whole repo is dismissed: $(cat "$POST_OUT")"
+  assert_equals 'personal|repo' "$(jq -r '.items["repo:acme/web"] | [.reason, .scope] | join("|")' "$file")" "a repo dismissal is kept under the lower-cased repo"
+  assert_equals '0|0|0|0' "$(pr_counts "$url")" "a repo dismissal covers the captain's PRs and the reviews asked alike"
+  assert_contains "$(cat "$home/state/inbox/$(jq -r .result.note_id "$POST_OUT").note")" "Captain dismissed every PR in acme/web from the dashboard: Personal repo" "firstmate is told to remember the repo"
+
+  code=$(post_pr "$url" restore '{"key":"repo:acme/web","request":"res0001"}')
+  assert_equals 200 "$code" "the repo is restored: $(cat "$POST_OUT")"
+  assert_contains "$(cat "$home/state/inbox/$(jq -r .result.note_id "$POST_OUT").note")" 'Captain restored acme/web on the dashboard; drop any preference recorded from that dismissal' "a repo restore tells firstmate to drop the preference"
+  assert_equals '5|2|0|1' "$(pr_counts "$url")" "a restore brings the repo's PRs back"
+
+  dash "$home" stop >/dev/null 2>&1 || fail "stop"
+  mv "$home/state/dashboard" "$home/state/dashboard.wiped"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "restart: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes after the restart"
+  assert_equals '5|2|0|1' "$(pr_counts "$url")" "a dismissal survives a restart and a wipe of the dashboard's state"
+  dash "$home" stop >/dev/null 2>&1 || fail "stop again"
+  mv "$home/fakebin/gh" "$home/fakebin/gh-real"
+  printf '#!/bin/sh\necho "gh: API rate limit exceeded" >&2\nexit 1\n' > "$home/fakebin/gh"
+  chmod +x "$home/fakebin/gh"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start with a failing read: $url"
+  wait_for prs_status_is "$url" error || fail "the failing read reports an error"
+  assert_equals 'not-mine' "$(jq -r --arg u "$pr1" '.items[$u].reason' "$file")" "a failed read keeps every dismissal"
+  dash "$home" stop >/dev/null 2>&1 || fail "stop a third time"
+  mv "$home/fakebin/gh-real" "$home/fakebin/gh"
+  jq -c 'map(select(.number != 1))' "$home/gh-mine.json" > "$home/gh-mine.next" && mv "$home/gh-mine.next" "$home/gh-mine.json"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start with PR 1 closed: $url"
+  wait_for dismissal_gone "$file" "$pr1" || fail "a dismissal ends once a whole read no longer lists its PR: $(cat "$file")"
+
+  code=$(post_pr "$url" dismiss "{\"url\":\"$pr3\",\"scope\":\"pr\",\"reason\":\"closing\",\"request\":\"dis0006\"}")
+  assert_equals 200 "$code" "another PR is dismissed: $(cat "$POST_OUT")"
+  code=$(post_pr "$url" restore "{\"key\":\"$pr3\",\"request\":\"res0002\"}")
+  assert_equals '200 none' "$code $(jq -r --arg u "$pr3" 'if .items[$u] then "kept" else "none" end' "$file")" "Restore puts one PR back"
+  assert_contains "$(cat "$home/state/inbox/$(jq -r .result.note_id "$POST_OUT").note")" "Captain restored $pr3 on the dashboard" "a PR restore tells firstmate too"
+  pass "PR dismiss, restore and send reach firstmate once, and a dismissal is remembered"
+}
+
+test_page_pr_rows_dismiss_and_send_in_place() {
+  local home url out row
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  home=$(prs_home pr-page)
+  jq -c 'map(if .number == 4 then .mergeable = "CONFLICTING" | .mergeStateStatus = "DIRTY" else . end)' "$home/gh-mine.json" > "$home/gh-mine.next" && mv "$home/gh-mine.next" "$home/gh-mine.json"
+  url=$(FM_TEST_GITHUB=on start "$home") || fail "start: $url"
+  wait_for prs_ready "$url" || fail "the PR read finishes"
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-pr-acts-$$"
+  chrome-devtools-axi open "$url" >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the page opens in headless Chrome"; }
+  chrome-devtools-axi resize 1440 900 >/dev/null 2>&1 || { chrome-devtools-axi stop >/dev/null 2>&1; fail "the window resizes"; }
+  chrome-devtools-axi open "$url" >/dev/null 2>&1
+  sleep 1.5
+  row="((n) => document.querySelector('#prBody .pr[data-pr\$=\"/pull/' + n + '\"]'))"
+  out=$(page_js "const r = $row(1); const h0 = r.getBoundingClientRect().height, w0 = r.getBoundingClientRect().width; r.querySelector('[data-f=pr-dismiss]').focus(); const b = r.getBoundingClientRect(); const meta = getComputedStyle(document.querySelector('#prBody .pr__m')).color; const foot = document.querySelector('#prFoot span'); return [b.height === h0 && b.width === w0, getComputedStyle(r.querySelector('.pr__acts')).opacity, document.querySelector('#prsSub').textContent || 'none', [...document.querySelectorAll('#prBody .pr .age')].every((e) => getComputedStyle(e).color === meta), foot.scrollWidth <= foot.clientWidth, r.querySelector('[data-f=pr-send]').title].join('|')")
+  assert_contains "$out" "true|1|none|true|true|Send this PR to Firstmate with a note" "focusing a PR shows its actions without resizing the row, ages are neutral, there is no open-count subtitle and the footer fits"
+
+  page_js "$row(1).querySelector('[data-f=pr-dismiss]').click(); return 1" >/dev/null
+  page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Personal repo').click(); return 1" >/dev/null
+  out=$(page_js "const c = document.querySelector('#prBody .pr__comp'); const labels = [...c.querySelectorAll('.pr__scope')]; return [c.querySelector('input[name=pr-scope]:checked').value, labels.map((l) => l.textContent).join('/'), labels.every((l) => l.getBoundingClientRect().height < 26), getComputedStyle($row(1).querySelector('.pr__acts')).opacity].join('|')")
+  assert_contains "$out" "repo|Just this PR/Every PR in acme/web|true|1" "Personal repo picks the whole repo, both scopes read on one line each, and the row keeps its actions while the composer is open"
+  page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Not mine to act on').click(); return 1" >/dev/null
+  assert_contains "$(page_js "return document.querySelector('#prBody .pr__comp input[name=pr-scope]:checked').value")" "pr" "any other reason picks just this PR"
+  page_js "document.querySelector('#prBody .pr__comp [data-f=pr-go]').click(); return 1" >/dev/null
+  sleep 1.5
+  out=$(page_js "return [document.querySelector('.prg--need .n').textContent, document.querySelector('#prTabs [data-prtab=mine]').textContent, document.querySelector('#prStages [data-stage=review] b').textContent, document.querySelector('#ctrs [data-go=prs] b').textContent, !!$row(1), document.querySelector('#prBody .prd summary').textContent, document.querySelector('#prBody .prd li').textContent].join('|')")
+  assert_contains "$out" "2|Yours 5|1|2|false|Dismissed 1|acme/web#1 Change 1 · Not mine to act onRestore" "a dismissed PR leaves Needs you, the tab count, the stage bar and the header, and waits under Dismissed with its reason"
+  page_js "document.querySelector('#prBody .prd li button').click(); return 1" >/dev/null
+  sleep 1.5
+  out=$(page_js "return [document.querySelector('.prg--need .n').textContent, document.querySelector('#prTabs [data-prtab=mine]').textContent, !!$row(1), !!document.querySelector('#prBody .prd')].join('|')")
+  assert_contains "$out" "3|Yours 6|true|false" "Restore puts it back everywhere"
+
+  page_js "$row(5).querySelector('[data-f=pr-send]').click(); return 1" >/dev/null
+  out=$(page_js "return [...document.querySelectorAll('#prBody .pr__comp .chip')].map((b) => b.textContent).join(',')")
+  assert_contains "$out" "Take it out of draft,Close it" "a draft offers to take it out of draft"
+  assert_not_contains "$out" "Fix the conflicts" "a draft without conflicts does not offer to fix them"
+  page_js "$row(4).querySelector('[data-f=pr-send]').click(); return 1" >/dev/null
+  out=$(page_js "return [...document.querySelectorAll('#prBody .pr__comp .chip')].map((b) => b.textContent).join(',')")
+  assert_contains "$out" "Fix the conflicts,Close it" "a conflicted PR offers to fix the conflicts"
+  assert_not_contains "$out" "merge" "no quick note merges"
+  page_js "[...document.querySelectorAll('#prBody .pr__comp .chip')].find((b) => b.textContent === 'Fix the conflicts').click(); return 1" >/dev/null
+  page_js "document.querySelector('#prBody .pr__comp [data-f=pr-go]').click(); return 1" >/dev/null
+  sleep 1.5
+  out=$(page_js "return [$row(4).querySelector('.tag--fm')?.textContent.split(' · ')[0], document.querySelector('.prg--need').textContent.replace(/\\s+/g, ' ').trim(), document.querySelector('#ctrs [data-go=prs] b').textContent, !!document.querySelector('#prBody .pr__comp')].join('|')")
+  assert_contains "$out" "With Firstmate|Needs you 2 · 1 with Firstmate|2|false" "a sent PR stays in place with its tag and leaves the PRs-need-you count"
+  assert_contains "$(cat "$home"/state/inbox/*.note)" "about PR https://github.com/acme/web/pull/4 (Change 4): Fix the conflicts" "firstmate gets the PR with the captain's note"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "PR rows dismiss and send in place"
+}
+
 crew_home() {  # <name>; this home's summary carries stage, last sign of life and status lines
   local home now
   home=$(dash_home "$1")
@@ -3268,6 +3417,8 @@ fm_test_run \
   test_github_off_says_so_and_hides_the_pr_counters \
   test_a_restart_or_a_failed_read_keeps_the_last_known_prs \
   test_a_failed_first_read_still_hides_the_pr_counters \
+  test_pr_dismiss_restore_and_send_reach_firstmate_once \
+  test_page_pr_rows_dismiss_and_send_in_place \
   test_crew_shows_each_workers_stage_last_sign_of_life_and_status_lines \
   test_crew_counts_only_crew_that_need_the_captain \
   test_a_crate_on_the_band_ship_names_its_crew_in_place \

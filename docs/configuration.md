@@ -114,6 +114,7 @@ Each effective `FM_HOME` contains private operational directories.
 - Captain preferences and optional shared captain preferences.
 - Learnings, backlog, briefs, scout reports, optional task status archives, and the optional per-task no-mistakes pipeline-spend ledger.
 - Explicitly installed content-addressed extension packages under `data/extensions/packages/`.
+- The PRs the captain dismissed on the dashboard, with each reason, in `data/dashboard/pr-dismissals.json` (shape in `bin/fm-dashboard.mjs`'s header).
 
 `state/` holds runtime records:
 

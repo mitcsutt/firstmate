@@ -3034,20 +3034,109 @@ function stagePill(p) {
   const cls = { draft: '', review: 'info', changes: 'warn', approved: 'ok', queue: 'acc', merged: 'mrg' }[s.id];
   return h('span', { class: 'pill ' + cls }, s.id === 'queue' && p.merge_queue ? `merge queue #${p.merge_queue.position}` : s.label.toLowerCase());
 }
+// A PR the captain handed to Firstmate carries a tag until Firstmate has it, then a quieter one.
+function prTag(p) {
+  const s = p.with_firstmate;
+  if (!s) return null;
+  return s.acknowledged ? h('span', { class: 'tag tag--fm is-has', title: `You sent: ${s.note || ''}` }, 'Firstmate has it')
+    : h('span', { class: 'tag tag--fm', title: `You sent: ${s.note || ''}` }, 'With Firstmate · ', h('span', { 'data-ago': Date.parse(s.at) }, short(NOW() - Date.parse(s.at))));
+}
 function prRow(p, asked) {
   const need = asked ? null : p.need;
   const w = p.worker && p.live ? p.worker : null;
   const days = Number(p.age_days) || 0;
-  return h('div', {
-    class: 'pr' + (need ? ' need' + (need.level === 'warn' ? ' w' : '') : ''), 'data-key': p.url, 'data-pr': p.url,
+  const pc = BR.pc && BR.pc.url === p.url ? BR.pc : null;
+  const act = (kind) => (e) => { e.stopPropagation(); prCompose(p, kind); };
+  const row = h('div', {
+    class: 'pr' + (need ? ' need' + (need.level === 'warn' ? ' w' : '') : '') + (pc ? ' is-acting' : ''), 'data-key': p.url, 'data-pr': p.url,
     onmouseenter: () => linkRows(w && `#crewBody [data-w="${CSS.escape(w.id)}"]`, true), onmouseleave: () => linkRows(w && `#crewBody [data-w="${CSS.escape(w.id)}"]`, false),
   },
   h('div', { class: 'pr__t' }, h('a', { href: p.url, target: '_blank', rel: 'noopener', class: 'pr__a' }, cut(p.title))),
-  h('div', { class: 'pr__m' }, h('span', { class: 'ref' }, p.ref),
+  h('div', { class: 'pr__m' }, h('span', { class: 'ref' }, p.ref), prTag(p),
     asked ? [h('span', null, `by ${p.author || 'someone'}`), p.why ? h('span', { class: 'why' + (p.review === 'changes' ? ' warn' : '') }, p.why) : null]
       : need ? h('span', { class: 'why ' + need.level }, need.text) : [revPill(p), p.sync === 'conflict' ? h('span', { class: 'pill bad' }, 'conflict') : p.sync === 'behind' ? h('span', { class: 'pill ghost' }, 'behind') : null],
     w ? h('button', { type: 'button', class: 'pr__w', title: 'A worker owns this PR: show it in Crew', onclick: () => goWorker(w.id) }, ico('anchor', 'ico--sm'), w.label) : null),
-  h('div', { class: 'pr__r' }, asked ? null : stagePill(p), h('span', { class: 'pr__ck' }, cks(p), h('span', { class: 'age' }, days ? days + 'd' : 'today'))));
+  h('div', { class: 'pr__r' }, asked ? null : stagePill(p), h('span', { class: 'pr__ck' }, cks(p), h('span', { class: 'age' }, days ? days + 'd' : 'today'))),
+  // The actions float over the pill column, so showing them never resizes the row.
+  h('div', { class: 'pr__acts' },
+    h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'pr-send', title: 'Send this PR to Firstmate with a note', 'aria-pressed': String(pc?.kind === 'send'), onclick: act('send') }, '→ Firstmate'),
+    h('button', { type: 'button', class: 'btn btn--sm', 'data-f': 'pr-dismiss', title: 'Take this PR off your list, with a reason', 'aria-pressed': String(pc?.kind === 'dismiss'), onclick: act('dismiss') }, 'Dismiss')));
+  return pc ? [row, prComposer(p, pc)] : row;
+}
+const PR_REASON_TEXT = { personal: 'Personal repo', 'not-mine': 'Not mine to act on', closing: 'I’ll close it', other: 'Other…' };
+const newRequest = () => Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+function prCompose(p, kind) {
+  if (BR.pc && BR.pc.url === p.url && BR.pc.kind === kind) { BR.pc = null; renderPrs(); return; }
+  BR.pc = { url: p.url, kind, reason: null, scope: 'pr', note: '', request: newRequest(), busy: false, error: null };
+  BR.focus = kind === 'send' ? 'pr-note' : 'pr-reason';
+  renderPrs();
+}
+function prComposer(p, pc) {
+  const close = () => { BR.pc = null; BR.focus = null; renderPrs(); $(`#prBody [data-pr="${CSS.escape(p.url)}"] [data-f="pr-${pc.kind}"]`)?.focus(); };
+  const keys = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
+  const err = pc.error ? h('div', { class: 'pr__err', role: 'alert' }, ico('alert', 'ico--sm'), pc.error) : null;
+  if (pc.kind === 'dismiss') {
+    const chips = h('div', { class: 'chips', role: 'radiogroup', 'aria-label': 'Why' }, Object.entries(PR_REASON_TEXT).map(([k, label], i) => h('button', {
+      type: 'button', class: 'chip', role: 'radio', 'aria-checked': String(pc.reason === k), 'data-f': i ? null : 'pr-reason',
+      onclick: () => { pc.reason = k; pc.scope = k === 'personal' ? 'repo' : 'pr'; BR.focus = k === 'other' ? 'pr-note' : null; renderPrs(); },
+    }, label)));
+    const radio = (v, label) => h('label', { class: 'pr__scope' }, h('input', { type: 'radio', name: 'pr-scope', value: v, checked: pc.scope === v || null, onchange: () => { pc.scope = v; } }), label);
+    const note = pc.reason === 'other' ? h('input', { type: 'text', class: 'pr__note', 'data-f': 'pr-note', maxlength: '300', placeholder: 'Why? Firstmate remembers it', value: pc.note, oninput: (e) => { pc.note = e.target.value; } }) : null;
+    return h('div', { class: 'pr__comp', 'data-comp': p.url, onkeydown: keys }, h('div', { class: 'pr__comp-h' }, 'Dismiss ', h('b', null, p.ref)), chips, note,
+      h('div', { class: 'pr__scopes' }, radio('pr', 'Just this PR'), radio('repo', `Every PR in ${p.repo}`)), err,
+      h('div', { class: 'pr__comp-f' }, h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: close }, 'Cancel'),
+        h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-f': 'pr-go', disabled: !pc.reason || pc.busy || null, 'aria-busy': pc.busy ? 'true' : null, onclick: () => prSubmit(p, pc) }, pc.busy ? 'Dismissing…' : 'Dismiss')));
+  }
+  const quick = [p.stage === 'draft' ? 'Take it out of draft' : null, p.sync === 'conflict' ? 'Fix the conflicts' : null, 'Close it'].filter(Boolean);
+  const ta = h('input', { type: 'text', class: 'pr__note', 'data-f': 'pr-note', maxlength: '500', placeholder: 'What should Firstmate do with it?', value: pc.note,
+    oninput: (e) => { pc.note = e.target.value; const go = $('[data-f="pr-go"]', e.target.closest('.pr__comp')); if (go) go.disabled = !pc.note.trim() || pc.busy; },
+    onkeydown: (e) => { if (e.key === 'Enter' && pc.note.trim()) { e.preventDefault(); prSubmit(p, pc); } } });
+  return h('div', { class: 'pr__comp', 'data-comp': p.url, onkeydown: keys }, h('div', { class: 'pr__comp-h' }, 'Send ', h('b', null, p.ref), ' to Firstmate'),
+    h('div', { class: 'chips' }, quick.map((q) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(pc.note === q), onclick: () => { pc.note = q; BR.focus = 'pr-note'; renderPrs(); } }, q))),
+    ta, err,
+    h('div', { class: 'pr__comp-f' }, h('button', { type: 'button', class: 'btn btn--sm btn--quiet', onclick: close }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn btn--sm btn--primary', 'data-f': 'pr-go', disabled: !pc.note.trim() || pc.busy || null, 'aria-busy': pc.busy ? 'true' : null, onclick: () => prSubmit(p, pc) }, ico('send', 'ico--sm'), pc.busy ? 'Sending…' : 'Send')));
+}
+async function prSubmit(p, pc) {
+  if (pc.busy) return;
+  pc.busy = true; pc.error = null; renderPrs();
+  const body = pc.kind === 'dismiss' ? { url: p.url, scope: pc.scope, reason: pc.reason, note: pc.reason === 'other' ? pc.note.trim() : '', request: pc.request }
+    : { url: p.url, note: pc.note.trim(), request: pc.request };
+  let res = null;
+  try { res = await post(pc.kind === 'dismiss' ? '/api/pr/dismiss' : '/api/pr/send', body); } catch { res = null; }
+  pc.busy = false;
+  if (!res || !res.ok) {
+    // The same request id goes with a retry, so Firstmate never gets the note twice.
+    pc.error = `Didn’t go through: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`;
+    renderPrs(); return;
+  }
+  if (BR.pc === pc) BR.pc = null;
+  BR.focus = null;
+  if (res.body.warning) toast(res.body.warning, { tone: 'warn', sticky: true });
+  else toast(pc.kind === 'dismiss' ? (pc.scope === 'repo' ? `Dismissed every PR in ${p.repo}. Firstmate will remember.` : 'Dismissed. Firstmate will remember why.') : 'Sent to Firstmate.');
+  renderPrs();
+}
+async function prRestore(key, label) {
+  let res = null;
+  try { res = await post('/api/pr/restore', { key, request: newRequest() }); } catch { res = null; }
+  if (!res || !res.ok) { toast(`Couldn’t restore it: ${res ? friendly(String(res.body.error || res.status), res.status) : 'Firstmate’s server isn’t answering'}.`, { tone: 'warn' }); return; }
+  toast(`${label} is back on your list.`);
+}
+// Dismissed PRs live only here, folded at the end: one line per PR, and one per repo.
+function prDismissedFold(p) {
+  const repos = (p.dismissed || []).filter((d) => d.scope === 'repo');
+  const repoSet = new Set(repos.map((d) => d.key));
+  const rows = [...(p.mine || []), ...(p.asked || [])].filter((x) => x.dismissed && !repoSet.has(x.dismissed.key));
+  const n = rows.length + repos.length;
+  if (!n) return null;
+  const reason = (r) => (PR_REASON_TEXT[r] || r).replace('…', '');
+  return h('details', { class: 'prd', open: foldOf('prs:dismissed', false) || null, ontoggle: (e) => setFold('prs:dismissed', e.target.open) },
+    h('summary', null, `Dismissed ${n}`),
+    h('ul', null,
+      repos.map((d) => h('li', { 'data-key': d.key }, h('span', { class: 'grow' }, h('b', null, d.repo || d.key.slice(5)), ` · ${reason(d.reason)} · every PR`),
+        h('button', { type: 'button', class: 'linkbtn', onclick: () => prRestore(d.key, d.repo || d.key.slice(5)) }, 'Restore'))),
+      rows.map((x) => h('li', { 'data-key': x.dismissed.key }, h('span', { class: 'grow' }, h('a', { href: x.url, target: '_blank', rel: 'noopener' }, x.ref), ` ${x.title} · ${reason(x.dismissed.reason)}`),
+        h('button', { type: 'button', class: 'linkbtn', onclick: () => prRestore(x.dismissed.key, x.ref) }, 'Restore')))));
 }
 function mergedRow(m) {
   return h('div', { class: 'pr', 'data-key': m.url },
@@ -3061,7 +3150,7 @@ function renderPrs() {
   if (!p) { pane.hidden = true; return; }
   pane.hidden = false;
   const off = p.status === 'off';
-  const mine = p.mine || [], asked = p.asked || [], merged = p.merged_today || [];
+  const mine = (p.mine || []).filter(FmOrder.prShown), asked = (p.asked || []).filter(FmOrder.prShown), merged = p.merged_today || [];
   pane.dataset.status = p.status;
   $('#prsSub').textContent = off ? 'not read from GitHub' : !p.checked_at ? 'checking GitHub…' : '';
   const tab = (id, label, n) => h('button', { type: 'button', 'data-prtab': id, 'aria-pressed': String(BR.prTab === id), onclick: () => { BR.prTab = id; BR.stage = null; store.set('pr-tab', id); renderPrs(); } }, `${label} ${n}`);
@@ -3087,6 +3176,7 @@ function renderPrs() {
   else if (BR.prTab === 'asked') {
     if (!asked.length) kids.push(h('div', { class: 'empty' }, 'Nobody is waiting on a review from you.'));
     kids.push(...[...asked].sort((a, b) => (b.age_days || 0) - (a.age_days || 0)).map((x) => prRow(x, true)));
+    kids.push(prDismissedFold(p));
   } else if (BR.prTab === 'merged') {
     if (!merged.length) kids.push(h('div', { class: 'empty' }, 'Nothing merged today yet.'));
     kids.push(...merged.map(mergedRow));
@@ -3094,7 +3184,8 @@ function renderPrs() {
   else {
     const need = mine.filter((x) => x.need);
     if (need.length && !BR.stage) {
-      kids.push(h('div', { class: 'prg prg--need' }, 'Needs you ', h('span', { class: 'n' }, String(need.length))));
+      const sent = need.filter((x) => x.with_firstmate && !x.with_firstmate.acknowledged).length;
+      kids.push(h('div', { class: 'prg prg--need' }, 'Needs you ', h('span', { class: 'n' }, String(need.length - sent)), sent ? h('span', { class: 'prg__x' }, ` · ${sent} with Firstmate`) : null));
       kids.push(...need.map((x) => prRow(x, false)));
     }
     for (const s of PR_STAGES) {
@@ -3105,7 +3196,9 @@ function renderPrs() {
       kids.push(...g.map((x) => prRow(x, false)));
     }
   }
-  keepFocus(body, () => body.replaceChildren(...kids));
+  if (BR.prTab === 'mine' && !off) kids.push(prDismissedFold(p));
+  keepFocus(body, () => body.replaceChildren(...kids.flat().filter(Boolean)));
+  if (BR.focus) { const f = body.querySelector(`[data-f="${BR.focus}"]`); BR.focus = null; f?.focus({ preventScroll: true }); }
   cutSoon(body);
   const foot = [];
   if (off) foot.push(h('span', null, 'GitHub read off'));

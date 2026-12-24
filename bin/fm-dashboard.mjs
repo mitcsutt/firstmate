@@ -28,6 +28,10 @@
 //   POST /api/work           ask firstmate to start a queued item, turn a held one into a
 //                            question, or check or stop a wait (see work())
 //   POST /api/work/nudge     remind firstmate of a request it has not picked up (see nudge())
+//   POST /api/pr/dismiss     take one PR, or every PR in its repo, off the captain's list with a
+//                            reason, and tell firstmate (see dismissPr())
+//   POST /api/pr/restore     put a dismissed PR or repo back, and tell firstmate (see restorePr())
+//   POST /api/pr/send        hand one PR to firstmate with a note (see sendPr())
 //   POST /api/open           open a local file the page shows in its default app (see openFile())
 //   GET  /files/<abs path>   a file under a home's data/ folder, read-only (see servable()): each
 //                            path segment percent-encoded, so a page's relative assets resolve; a
@@ -53,7 +57,14 @@
 // {verb, at, note, request_id, note_id, delivery, nudges, nudged_at}) so a reload
 // still shows them. A task holds one request per verb at a time: until firstmate
 // acknowledges it, another request replays it. A wait's latest request is shown
-// as `request` on its ask or waiting hold.
+// as `request` on its ask or waiting hold. A PR sent to firstmate is kept there as "pr:<url>" with
+// its latest send only: two sends with different notes are two instructions, and only a retried
+// request id replays.
+//
+// PR dismissals are a captain preference, so they live in data/dashboard/pr-dismissals.json (mode
+// 600) and outlive a state reset: {v: 1, items: {<pr url> | "repo:<owner>/<name>" (lower case):
+// {reason, note, scope: pr|repo, at, request_id, note_id, delivery, repo, url}}}. A per-PR entry is
+// dropped only when an ok, uncapped read lists that URL nowhere; a repo entry lasts until restored.
 //
 // Backlog rows carry the item's full title (read with `show --full` when the
 // list shortens it, minus the links tasks-axi prints after it), a headline and
@@ -79,10 +90,13 @@
 //   { status: off|pending|ok|error, error, checked_at (last attempt), read_at (last good read),
 //     refresh_s, capped: [mine|review cut at the
 //     page cap], merged_today: [{url, at, repo, number, ref, title}] (from the done feed's GitHub read),
-//     mine: [row], asked: [row] }
+//     mine: [row], asked: [row], dismissed: [{key, scope, reason, at, repo, url}] }
 //   row: { url, repo, number, ref, title, author, draft, stage (fm-prs.sh), age_days, checks,
 //          failing_checks, sync, review, requested, changes_requested_by, threads_open, reply_needed,
-//          merge_queue, base, why, owner, worker {id, home, label, state} | null, live, need }
+//          merge_queue, base, why, owner, worker {id, home, label, state} | null, live, need,
+//          dismissed {key, reason, scope, at} | null, with_firstmate {at, note, acknowledged} | null }
+// A dismissed row has no need and leaves every PR count (order.cjs counts); a row sent to firstmate
+// leaves prs_need while its note is unacknowledged.
 // `mine` are the captain's open PRs and `asked` the reviews others asked of them. live is true while
 // a working, waiting or blocked worker owns the PR (its pr, or fm-prs.sh's owner). need {level:
 // bad|warn, text} says why a PR of the captain's that no live worker owns waits on them (prNeed):
@@ -190,6 +204,8 @@ const WAIT_VERBS = ['check', 'stop'];
 const REQUEST_TEXT = {
   start: 'work on this now', decide: 'make this a question now', close: 'close this if it is already done', check: 'check this wait now', stop: 'stop waiting',
 };
+// Why the captain took a PR off their list, as the page offers it.
+const PR_REASONS = { personal: 'Personal repo', 'not-mine': 'Not mine to act on', closing: 'I\'ll close it', other: 'Other' };
 const NUDGE_NAME = { start: 'start', decide: 'question', close: 'close', check: 'check', stop: 'stop' };
 const DONE_DAYS = 30;
 const DAY_MS = 86400000;
@@ -612,7 +628,7 @@ const prRef = (url) => {
 
 // The prs block from one bin/fm-prs.sh read, joined to the fleet so a PR a live worker owns is not
 // flagged; `mine` are the captain's open PRs, `asked` the ones others asked them to review.
-export function prsBlock(read, fl, merged) {
+export function prsBlock(read, fl, merged, { dismissals = {}, sent = {} } = {}) {
   const byUrl = new Map();
   const byId = new Map();
   for (const hm of fl.homes) {
@@ -624,6 +640,8 @@ export function prsBlock(read, fl, merged) {
   }
   const row = (p) => {
     const w = byUrl.get(p.url) || (p.owner && byId.get(p.owner)) || null;
+    const dk = dismissals[p.url] ? p.url : `repo:${String(p.repo || '').toLowerCase()}`;
+    const d = dismissals[dk] ? { key: dk, ...dismissals[dk] } : null;
     const live = Boolean(w && w.live);
     const sources = p.sources || [];
     return {
@@ -632,7 +650,9 @@ export function prsBlock(read, fl, merged) {
       sync: p.sync, review: p.review, requested: (p.requested || []).map((r) => r.login), changes_requested_by: p.changes_requested_by || [],
       threads_open: p.threads_open || 0, reply_needed: p.reply_needed || 0, merge_queue: p.merge_queue || null, base: p.base || null,
       why: p.why || null, owner: p.owner || null, worker: w ? { id: w.id, home: w.home, label: w.label, state: w.state } : null, live,
-      need: sources.includes('mine') ? prNeed(p, live) : null,
+      need: !d && sources.includes('mine') ? prNeed(p, live) : null,
+      dismissed: d ? { key: d.key, reason: d.reason, scope: d.scope, at: d.at } : null,
+      with_firstmate: sent[p.url] || null,
     };
   };
   const prs = read.prs || [];
@@ -642,6 +662,7 @@ export function prsBlock(read, fl, merged) {
     refresh_s: PRS_TTL_MS / 1000, capped: read.capped || [],
     mine: prs.filter((p) => (p.sources || []).includes('mine')).map(row),
     asked: prs.filter((p) => (p.sources || []).includes('review') && !(p.sources || []).includes('mine')).map(row),
+    dismissed: Object.entries(dismissals).map(([key, v]) => ({ key, scope: v.scope, reason: v.reason, at: v.at, repo: v.repo || null, url: v.url || null })),
     merged_today: merged,
   };
 }
@@ -659,6 +680,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
   const dirs = homeDirs(env);
   const dataDir = env.FM_DATA_OVERRIDE || path.join(dirs.home, 'data');
   const workFile = path.join(dirs.state, 'dashboard', 'work.json');
+  const dismissFile = path.join(dataDir, 'dashboard', 'pr-dismissals.json');
   const repliesDir = path.join(dirs.state, 'inbox', '.replies');
   let backlogCache = { at: 0, sig: '', value: null };
   let github = { at: 0, status: 'pending', items: [], running: false, error: null };
@@ -1152,6 +1174,7 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     const finish = (status, doc, error) => {
       const at = Date.now();
       prRead = { ...prRead, at, ok_at: status === 'ok' ? at : prRead.ok_at, status, prs: status === 'ok' ? doc.prs : prRead.prs, capped: status === 'ok' ? doc.capped || [] : prRead.capped, running: false, error };
+      if (status === 'ok' && !(doc.capped || []).length) pruneDismissals(new Set(doc.prs.map((p) => p.url)));
       if (status === 'ok') {
         try {
           fs.mkdirSync(path.dirname(prsCacheFile), { recursive: true });
@@ -1344,13 +1367,15 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
       return w ? { ...i, work: { ...w, verb: w.verb || 'start', acknowledged: noteHandled(w.note_id), reply: noteReply(w.note_id) } } : i;
     });
     const fl = fleet();
-    let prs = { status: 'off', error: null, checked_at: null, refresh_s: PRS_TTL_MS / 1000, capped: [], mine: [], asked: [], merged_today: [] };
+    let prs = { status: 'off', error: null, checked_at: null, refresh_s: PRS_TTL_MS / 1000, capped: [], mine: [], asked: [], dismissed: [], merged_today: [] };
     if (githubSetting() !== 'off') {
       const merged = github.items.filter((g) => new Date(g.at) >= startOfDay).map((g) => {
         const r = prRef(g.url);
         return { url: g.url, at: g.at, repo: r ? r.repo : null, number: r ? r.number : null, ref: r ? r.ref : null, title: r ? g.title.replace(/^\S+ \d+: /, '') : g.title };
       });
-      prs = prsBlock(prRead, fl, merged);
+      const sent = {};
+      for (const [k, v] of Object.entries(work)) if (k.startsWith('pr:') && v && v.note_id) sent[k.slice(3)] = { at: v.at, note: v.note, acknowledged: noteHandled(v.note_id) };
+      prs = prsBlock(prRead, fl, merged, { dismissals: readDismissals().items, sent });
       const open = new Map(prs.mine.map((p) => [p.url, p]));
       const mergedUrls = new Set(github.items.map((g) => g.url));
       for (const hm of fl.homes) hm.workers = hm.workers.map((w) => ({ ...w, stage: prStage(w, open, mergedUrls) }));
@@ -1957,6 +1982,134 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
     });
   }
 
+  function readDismissals() {
+    try {
+      const v = JSON.parse(fs.readFileSync(dismissFile, 'utf8'));
+      if (v && v.items && typeof v.items === 'object' && !Array.isArray(v.items)) return { v: 1, items: v.items };
+    } catch {
+      // none yet
+    }
+    return { v: 1, items: {} };
+  }
+
+  function writeDismissals(change) {
+    withLock(dirs.asks, () => {
+      const all = readDismissals();
+      if (change(all.items) === false) return;
+      fs.mkdirSync(path.dirname(dismissFile), { recursive: true });
+      const tmp = `${dismissFile}.tmp.${process.pid}`;
+      fs.writeFileSync(tmp, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+      fs.renameSync(tmp, dismissFile);
+    });
+  }
+
+  // After an ok, uncapped read: a per-PR dismissal whose PR the read no longer lists has closed or
+  // merged, so it goes. Repo dismissals stay until the captain restores them.
+  function pruneDismissals(listed) {
+    const gone = Object.entries(readDismissals().items).filter(([k, v]) => v.scope !== 'repo' && !k.startsWith('repo:') && !listed.has(k));
+    if (!gone.length) return;
+    try {
+      writeDismissals((items) => { for (const [k] of gone) delete items[k]; });
+    } catch (err) {
+      process.stderr.write(`fm-dashboard: PR dismissal cleanup failed: ${err.message}\n`);
+    }
+  }
+
+  const readPr = (url) => {
+    const p = (prRead.prs || []).find((x) => x.url === url);
+    if (!p) throw new HttpError(409, 'that PR is not in the current read from GitHub');
+    return p;
+  };
+
+  // POST /api/pr/dismiss {url, scope: pr|repo, reason, note?, request}
+  // Tells firstmate first, then records the dismissal, so a failed note stores nothing and the
+  // page's retry with the same request id replays the same note. A key already dismissed returns
+  // its record (reused: true).
+  function dismissPr(d) {
+    const p = readPr(d.url);
+    const key = d.scope === 'repo' ? `repo:${String(p.repo).toLowerCase()}` : p.url;
+    const have = readDismissals().items[key];
+    if (have) return { key, reused: true, ...have };
+    const requestId = `dash-dismiss-${requestToken(key)}-${d.request}`;
+    const what = d.scope === 'repo' ? `every PR in ${p.repo}` : `${p.url} (${p.title})`;
+    const text = `Captain dismissed ${what} from the dashboard: ${PR_REASONS[d.reason]}`
+      + ` (${d.scope === 'repo' ? 'every PR in this repo' : 'this PR'})${d.note ? ` | note: ${d.note}` : ''}`;
+    const { receipt, status } = inbox(['note', '--request-id', requestId, '--json', '--', text]);
+    const record = {
+      reason: d.reason, note: d.note || null, scope: d.scope, at: now().toISOString(), request_id: requestId, note_id: receipt.id,
+      delivery: status === 3 ? 'saved' : 'announced', repo: p.repo, url: d.scope === 'repo' ? null : p.url,
+    };
+    writeDismissals((items) => { items[key] = record; });
+    return { key, reused: false, text, ...record };
+  }
+
+  // POST /api/pr/restore {key, request}
+  function restorePr(r) {
+    if (!readDismissals().items[r.key]) throw new HttpError(404, 'nothing is dismissed under that key');
+    const what = r.key.startsWith('repo:') ? r.key.slice(5) : r.key;
+    const text = `Captain restored ${what} on the dashboard; drop any preference recorded from that dismissal`;
+    const { receipt, status } = inbox(['note', '--request-id', `dash-restore-${requestToken(r.key)}-${r.request}`, '--json', '--', text]);
+    writeDismissals((items) => { delete items[r.key]; });
+    return { key: r.key, note_id: receipt.id, delivery: status === 3 ? 'saved' : 'announced' };
+  }
+
+  // POST /api/pr/send {url, note, request}
+  // Hands one PR to firstmate. Idempotent by request id only: a second send with another note is
+  // a second instruction, and the record keeps the latest.
+  function sendPr(s) {
+    const p = readPr(s.url);
+    const key = `pr:${p.url}`;
+    const requestId = `dash-work-${requestToken(key)}-${s.request}`;
+    const text = `Captain from the dashboard: about PR ${p.url} (${p.title}): ${s.note}`;
+    const { receipt, status } = inbox(['note', '--request-id', requestId, '--json', '--', text]);
+    const record = {
+      verb: 'pr', at: now().toISOString(), note: s.note, request_id: requestId, note_id: receipt.id,
+      delivery: status === 3 ? 'saved' : 'announced', nudges: 0, nudged_at: null,
+    };
+    writeWork(key, record);
+    return { url: p.url, text, ...record };
+  }
+
+  function parsePrBody(raw) {
+    let body;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new HttpError(400, 'the request body is not JSON');
+    }
+    if (!body || typeof body !== 'object') throw new HttpError(400, 'the request body must be an object');
+    const request = String(body.request || '');
+    if (!/^[A-Za-z0-9]{6,40}$/.test(request)) throw new HttpError(400, 'request must be a short random id');
+    return { body, request };
+  }
+  const prUrl = (raw) => {
+    const url = String(raw || '');
+    if (url.length > 300 || !prRef(url)) throw new HttpError(400, 'url must be a GitHub pull request URL');
+    return url;
+  };
+
+  function parseDismiss(raw) {
+    const { body, request } = parsePrBody(raw);
+    const scope = body.scope === 'repo' ? 'repo' : body.scope === 'pr' ? 'pr' : null;
+    if (!scope) throw new HttpError(400, 'scope must be pr or repo');
+    if (!Object.hasOwn(PR_REASONS, String(body.reason))) throw new HttpError(400, `reason must be one of ${Object.keys(PR_REASONS).join(', ')}`);
+    return { url: prUrl(body.url), scope, reason: String(body.reason), note: oneLine(body.note, 300), request };
+  }
+
+  function parseRestore(raw) {
+    const { body, request } = parsePrBody(raw);
+    const key = String(body.key || '');
+    if (!(/^repo:[a-z0-9._-]+\/[a-z0-9._-]+$/.test(key) || (key.length <= 300 && prRef(key)))) throw new HttpError(400, 'key must be a PR URL or repo:<owner>/<name>');
+    return { key, request };
+  }
+
+  function parseSend(raw) {
+    const { body, request } = parsePrBody(raw);
+    const note = oneLine(body.note, 500);
+    if (!note) throw new HttpError(400, 'say what firstmate should do with the PR');
+    return { url: prUrl(body.url), note, request };
+  }
+
   // POST /api/work {task, request, verb?, note?}
   // Hands one request to firstmate as an inbox note, then records it. verb is
   // start (the default; a queued item), decide (a captain-held item becomes a
@@ -2312,6 +2465,18 @@ export function createDashboard({ env = process.env, now = () => new Date() } = 
         throw new HttpError(415, 'send the request as application/json');
       }
       return sendJson(res, 200, { ok: true, opened: openFile(parseOpen(await readBody(req))) });
+    }
+    const prRoutes = { '/api/pr/dismiss': [parseDismiss, dismissPr], '/api/pr/restore': [parseRestore, restorePr], '/api/pr/send': [parseSend, sendPr] };
+    if (req.method === 'POST' && prRoutes[url.pathname]) {
+      if (!originAllowed(req)) throw new HttpError(403, 'requests are accepted only from this page');
+      if (!/^application\/json(;|$)/.test(req.headers['content-type'] || '')) {
+        throw new HttpError(415, 'send the request as application/json');
+      }
+      const [parse, act] = prRoutes[url.pathname];
+      const done = act(parse(await readBody(req)));
+      refresh();
+      const warning = done.delivery === 'saved' ? 'Saved for firstmate, but it was not alerted; mention it in the terminal.' : null;
+      return sendJson(res, 200, { ok: true, result: done, warning });
     }
     if (req.method === 'POST' && url.pathname === '/api/work/nudge') {
       if (!originAllowed(req)) throw new HttpError(403, 'requests are accepted only from this page');
