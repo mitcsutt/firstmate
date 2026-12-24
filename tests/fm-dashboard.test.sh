@@ -3652,6 +3652,22 @@ deck_settled() {  # <mast count>; true once the band has that many masts and non
   deck_geo "'n=' + g.masts + ' moving=' + (g.raising.length + g.striking.length + g.walking.length)" | grep -q "n=$1 moving=0"
 }
 
+test_page_muster_never_calls_a_filtered_fleet_quiet() {
+  local home cap="document.querySelector('#flDeckModal .is-cap .dk-cnt').textContent"
+  command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
+  export CHROME_DEVTOOLS_AXI_SESSION="fm-dash-muster-$$"
+  home=$(deck_home muster-filter 1)
+  deck_mate "$home" '[]' || fail "rest the main home"
+  deck_open "$home" muster >/dev/null
+  page_js "document.querySelector('#flExpand').click(); return 1" >/dev/null
+  sleep 0.5
+  assert_contains "$(page_js "return $cap")" "1 running · 1 ready" "the captain's card counts a second mate's crew"
+  page_js "[...document.querySelectorAll('#flModal button[aria-pressed]')].find((b) => /^Firstmate/.test(b.textContent)).click(); return 1" >/dev/null
+  assert_contains "$(page_js "return [FmFleet.state.homes.join(), $cap].join('|')")" "main|Filtered out" "with only Firstmate shown, the card does not say nothing is running"
+  chrome-devtools-axi stop >/dev/null 2>&1
+  pass "Muster never calls the fleet quiet when a filter hides its crew"
+}
+
 test_page_ship_sails_sky_and_size_follow_the_fleet() {
   local home url out tod
   command -v chrome-devtools-axi >/dev/null 2>&1 || { pass "skip: chrome-devtools-axi not found"; return 0; }
@@ -3951,6 +3967,7 @@ fm_test_run \
   test_page_ship_zooms_in_whole_steps_without_moving_the_page \
   test_saved_layouts_load_safely \
   test_page_ship_and_muster_put_the_fleet_on_one_ship \
+  test_page_muster_never_calls_a_filtered_fleet_quiet \
   test_ship_layout_holds_together_for_every_fleet \
   test_page_ship_sails_sky_and_size_follow_the_fleet \
   test_ship_holds_its_scale_through_a_change \

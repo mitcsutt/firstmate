@@ -1914,7 +1914,7 @@
       scene.style.setProperty('--s', '2');
       const all = homes.flatMap((h) => live(h.workers));
       const capCard = el('div', 'dk-card is-cap', [el('span', 'dk-stripe'), el('div', 'dk-por', [captainBtn(homes)]),
-        el('div', 'dk-body', [el('h3', null, [document.createTextNode('Captain '), txt('small', null, 'you')]), txt('div', 'dk-cnt', all.length ? sentence(all) : 'All quiet. Nothing running.')])]);
+        el('div', 'dk-body', [el('h3', null, [document.createTextNode('Captain '), txt('small', null, 'you')]), txt('div', 'dk-cnt', all.length ? sentence(all) : st.fleet.homes.some((h) => h.workers.length) ? 'Filtered out' : 'All quiet. Nothing running.')])]);
       capCard.style.setProperty('--hue', GOLD);
       scene.append(capCard);
       for (const hm of homes) {
