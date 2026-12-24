@@ -1061,12 +1061,69 @@ fm_dod_nm_custody_returned() {  # <worktree>
   return 0
 }
 
+# Prints the https form of a github.com ssh URL; 1 for any other URL.
+fm_dod_github_ssh_to_https() {  # <url>
+  local scp='^([^@/:]+@)?github\.com:/*(.+)$' ssh='^ssh://([^@/]+@)?github\.com(:[0-9]+)?/+(.+)$'
+  if [[ $1 =~ $scp ]]; then
+    printf 'https://github.com/%s\n' "${BASH_REMATCH[2]}"
+  elif [[ $1 =~ $ssh ]]; then
+    printf 'https://github.com/%s\n' "${BASH_REMATCH[3]}"
+  else
+    return 1
+  fi
+}
+
+# 0 while either away record exists in the caller's $STATE: the daemon flag
+# (bin/fm-wake-lib.sh fm_afk_mode, which the caller sources) or the posture
+# record (bin/fm-afk-contract.sh mode). A record that cannot be read is away.
+fm_dod_captain_away() {
+  local state=${STATE:-}
+  [ -n "$state" ] || return 1
+  if [ -e "$state/.afk" ] && [ "$(fm_afk_mode "$state" 2>/dev/null)" != quiet ]; then
+    return 0
+  fi
+  [ -e "$state/.afk-contract" ] || return 1
+  [ "$(FM_STATE_OVERRIDE="$state" "$(dirname "${BASH_SOURCE[0]}")/fm-afk-contract.sh" mode 2>/dev/null)" != quiet ]
+}
+
+# Fetches <refspec> from <remote> into <repo>, bounded to <seconds>, with no
+# prompt from git and, where one could be waiting on nobody, none from ssh. Every
+# fetch bin/fm-teardown.sh makes to judge landed work goes through here. Nonzero
+# when the fetch failed or was not made. No git config is written.
+# A github.com ssh remote is fetched over https with the GitHub CLI's login, for
+# this command only, so no ssh agent is involved whether or not anyone is there.
+# While the captain is away, ssh to any other host runs without an agent, because
+# an agent such as 1Password asks for approval even under BatchMode, and without
+# a jump host or proxy command, because the ssh that ProxyJump starts does not
+# inherit IdentityAgent=none. That replaces the user's own ssh command, which
+# could name an agent; ~/.ssh/config still applies.
+fm_dod_fetch() {  # <seconds> <repo> <remote> <refspec> [<fetch-option>...]
+  local seconds=$1 repo=$2 remote=$3 refspec=$4 url https configured
+  local -a environment=(GIT_TERMINAL_PROMPT=0) config=(-C "$repo")
+  shift 4
+  if fm_dod_captain_away; then
+    environment+=("GIT_SSH_COMMAND=ssh -o BatchMode=yes -o IdentityAgent=none -o ProxyJump=none -o ProxyCommand=none")
+  fi
+  url=$(git -C "$repo" remote get-url "$remote" 2>/dev/null) || url=
+  if https=$(fm_dod_github_ssh_to_https "$url"); then
+    # Git applies the longest matching insteadOf, so naming the whole configured
+    # URL outranks a user rewrite of https://github.com/ to ssh.
+    configured=$(git -C "$repo" config --get-all "remote.$remote.url" 2>/dev/null | head -n 1)
+    config+=(-c "url.$https.insteadOf=$configured" -c credential.helper= -c 'credential.helper=!gh auth git-credential')
+    [ "$(git "${config[@]}" remote get-url "$remote" 2>/dev/null)" = "$https" ] || return 1
+    # Empty turns off every askpass program, which GIT_TERMINAL_PROMPT does not.
+    environment+=(GIT_ASKPASS=)
+  fi
+  fm_run_timed "$seconds" env "${environment[@]}" git "${config[@]}" fetch --quiet --no-recurse-submodules "$@" \
+    "$remote" "$refspec" </dev/null >/dev/null 2>&1
+}
+
 # Refreshes <repo>'s remote-tracking refs from every remote except the local
 # no-mistakes gate, which is a validation copy on this machine: fetching it
 # would count work that no real remote holds. When <project> is given, its
 # remotes are refreshed the same way after <repo>'s. In each repository origin,
 # when there is one, is fetched first, then the other remotes. Each fetch is
-# bounded to <seconds> (default 30) and is non-interactive. When <deadline>
+# bounded to <seconds> (default 30) and made by fm_dod_fetch. When <deadline>
 # (epoch seconds) is given, each fetch is also bounded to an even share of the
 # time left before it among the remotes still to fetch in both repositories,
 # so one remote that hangs cannot take the time of the ones after it, <project>'s
@@ -1112,8 +1169,7 @@ EOF
     fi
     pending=$((pending - 1))
     [ "$bound" -gt 0 ] \
-      && GIT_TERMINAL_PROMPT=0 fm_run_timed "$bound" git -C "$dir" fetch --quiet --no-prune --no-tags --no-recurse-submodules \
-        "$remote" "+refs/heads/*:refs/remotes/$remote/*" </dev/null >/dev/null 2>&1 \
+      && fm_dod_fetch "$bound" "$dir" "$remote" "+refs/heads/*:refs/remotes/$remote/*" --no-prune --no-tags \
       || FM_DOD_REFRESH_FAILED="$FM_DOD_REFRESH_FAILED${FM_DOD_REFRESH_FAILED:+, }$remote$label"
   done <<EOF
 $remotes

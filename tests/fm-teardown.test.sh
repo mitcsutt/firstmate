@@ -78,10 +78,14 @@
 #   (ah) hung fetch                                               -> bounded, REFUSE
 #   (ai) commits held only by the no-mistakes gate                -> REFUSE, gate not fetched
 #   (aj) file saved during the refresh, work landed                -> REFUSE, file intact
+#   (ak) GitHub ssh origin                                        -> judged over https, never ssh
+#   (al) other ssh origin, away, agent needed                     -> REFUSE, agent not reached
 set -u
 
 # shellcheck source=tests/lib.sh disable=SC1091
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/git-transport-fixture.sh disable=SC1091
+. "$(dirname "${BASH_SOURCE[0]}")/git-transport-fixture.sh"
 fm_git_identity fmtest fmtest@example.invalid
 
 TEARDOWN="$ROOT/bin/fm-teardown.sh"
@@ -1310,6 +1314,76 @@ test_hung_fetch_is_bounded_and_refuses() {
   [ "$elapsed" -ge 29 ] || fail "hung-fetch: teardown gave up after ${elapsed}s, before the 30-second bound"
   [ "$elapsed" -lt 60 ] || fail "hung-fetch: teardown waited ${elapsed}s, past the 30-second bound"
   pass "a hung refresh is cut off at its bound and refuses"
+}
+
+# A direct-PR task whose PR 7 is merged at a head this copy has not fetched and
+# that does not hold the task's work, so teardown tries every fetch it can make
+# before it refuses. Sets PR_HEAD_UNFETCHED. Args: case_dir origin_url
+make_unlanded_pr_case() {
+  local case_dir=$1 url=$2 other="$1/_other"
+  write_meta "$case_dir" direct-PR ship
+  printf '%s\n' 'pr=https://github.com/example/repo/pull/7' >> "$case_dir/state/task-x1.meta"
+  wt_commit_file "$case_dir" feature.txt never-landed
+  land_on_origin_main "$case_dir" other.txt unrelated
+  git clone -q "$case_dir/origin.git" "$other"
+  git -C "$other" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "someone else's PR"
+  PR_HEAD_UNFETCHED=$(git -C "$other" rev-parse HEAD)
+  git -C "$other" push -q origin HEAD:refs/pull/7/head
+  add_gh_pr_merged_for_head "$case_dir" "$PR_HEAD_UNFETCHED"
+  git -C "$case_dir/project" remote set-url origin "$url"
+  install_git_transport_fixture "$case_dir/net" "$case_dir/origin.git"
+}
+
+test_github_ssh_origin_is_judged_without_ssh() {
+  local case_dir rc
+  case_dir=$(make_case github-ssh-unlanded)
+  make_unlanded_pr_case "$case_dir" git@github.com:example/repo.git
+  set +e
+  PATH="$case_dir/net/bin:$PATH" GIT_EXEC_PATH="$case_dir/net/libexec" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  assert_absent "$case_dir/net/ssh.log" "github-ssh-unlanded: teardown ran ssh"
+  expect_code 1 "$rc" "github-ssh-unlanded: work on no remote must refuse"
+  assert_grep REFUSED "$case_dir/stderr" "github-ssh-unlanded: no REFUSED line"
+  assert_equals 3 "$(wc -l < "$case_dir/net/https.log" | tr -d ' ')" \
+    "github-ssh-unlanded: the refresh, the PR head, and the default branch were not all fetched over https"
+  git -C "$case_dir/wt" cat-file -e "$PR_HEAD_UNFETCHED^{commit}" 2>/dev/null \
+    || fail "github-ssh-unlanded: the PR head was not fetched"
+
+  case_dir=$(make_case github-ssh-landed)
+  write_meta "$case_dir" local-only ship
+  wt_commit_file "$case_dir" feature.txt landed
+  land_task_commits_from_other_clone "$case_dir" release
+  git -C "$case_dir/project" remote set-url origin git@github.com:example/repo.git
+  install_git_transport_fixture "$case_dir/net" "$case_dir/origin.git"
+  set +e
+  PATH="$case_dir/net/bin:$PATH" GIT_EXEC_PATH="$case_dir/net/libexec" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "github-ssh-landed: work on origin should be proven landed"
+  assert_absent "$case_dir/net/ssh.log" "github-ssh-landed: teardown ran ssh"
+  pass "landed work behind a GitHub ssh origin is judged over https, and teardown never runs ssh to judge it"
+}
+
+test_other_ssh_origin_while_away_refuses_without_the_agent() {
+  local case_dir rc
+  case_dir=$(make_case other-ssh-away)
+  make_unlanded_pr_case "$case_dir" ssh://git@git.example.com/example/repo.git
+  printf 'away\n' > "$case_dir/state/.afk"
+  set +e
+  PATH="$case_dir/net/bin:$PATH" GIT_EXEC_PATH="$case_dir/net/libexec" \
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  assert_absent "$case_dir/net/agent.log" "other-ssh-away: teardown reached the ssh agent"
+  expect_code 1 "$rc" "other-ssh-away: a refused login must refuse"
+  assert_equals 3 "$(wc -l < "$case_dir/net/ssh.log" | tr -d ' ')" \
+    "other-ssh-away: the refresh, the PR head, and the default branch were not all tried"
+  assert_grep 'Could not refresh remote: origin' "$case_dir/stderr" "other-ssh-away: refusal does not name the remote"
+  assert_present "$case_dir/state/task-x1.meta" "other-ssh-away: a refused teardown removed the task record"
+  pass "while away, an ssh origin that needs the agent refuses, names the remote, and never reaches the agent"
 }
 
 test_gate_remote_is_not_refreshed_into_landed() {
@@ -6898,6 +6972,8 @@ test_no_remote_project_refuses_without_fetching
 test_refresh_never_prunes_a_dropped_branch
 test_reachable_work_needs_no_fetch
 test_hung_fetch_is_bounded_and_refuses
+test_github_ssh_origin_is_judged_without_ssh
+test_other_ssh_origin_while_away_refuses_without_the_agent
 test_gate_remote_is_not_refreshed_into_landed
 test_no_mistakes_origin_remote_allows
 test_no_mistakes_truly_unpushed_refuses

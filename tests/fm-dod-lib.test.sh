@@ -6,6 +6,8 @@ set -u
 
 # shellcheck source=tests/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=tests/git-transport-fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/git-transport-fixture.sh"
 # shellcheck source=bin/fm-dod-lib.sh
 . "$ROOT/bin/fm-dod-lib.sh"
 
@@ -272,6 +274,151 @@ test_hanging_copy_remote_leaves_the_project_clone_its_refresh() {
     || fail "the hanging remote was not named as not refreshed: '$FM_DOD_REFRESH_FAILED'"
   [ "$(date +%s)" -le $((start + 8)) ] || fail "the refresh outlived its deadline"
   pass "a hanging remote in a standalone copy cannot take the project clone's refresh; its origin's head is accepted and failed remotes name their repository"
+}
+
+# Sets T, REPO, WT and SHA: a task copy whose origin is <url>, served by the
+# stand-in transports from a bare repository holding SHA on an unfetched branch.
+# The user's git config carries a credential helper that answers decoy-login.
+transport_case() {  # <name> <url>
+  T="$TMP_ROOT/transport-$1"
+  REPO="$T/repo"
+  WT="$T/wt"
+  mkdir -p "$T/state"
+  fm_git_worktree "$REPO" "$WT" fm/transport
+  git -C "$WT" commit -q --allow-empty -m 'landed from another copy'
+  SHA=$(git -C "$WT" rev-parse HEAD)
+  git -C "$REPO.origin.git" fetch -q "$WT" "fm/transport:refs/heads/landed"
+  git -C "$REPO" remote set-url origin "$2"
+  # shellcheck disable=SC2016 # git's shell expands the helper, not this one.
+  printf '[credential]\n\thelper = "!f() { [ \\"$1\\" != get ] || printf %s; }; f"\n' \
+    "'username=decoy-login\\\\npassword=placeholder\\\\n'" > "$T/gitconfig"
+  install_git_transport_fixture "$T" "$REPO.origin.git"
+}
+
+# Refreshes WT and prints the remotes that could not be refreshed.
+transport_refresh() (
+  FM_STATE_OVERRIDE="$T/state"
+  # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+  . "$ROOT/bin/fm-wake-lib.sh"
+  STATE="$T/state"
+  FM_DOD_REFRESH_FAILED=
+  PATH="$T/bin:$PATH" GIT_EXEC_PATH="$T/libexec" GIT_CONFIG_GLOBAL="$T/gitconfig" \
+    fm_dod_refresh_remote_refs "$WT" 30
+  printf '%s\n' "$FM_DOD_REFRESH_FAILED"
+)
+
+assert_transport_refreshed() {  # <label>
+  [ "$(git -C "$WT" rev-parse -q --verify refs/remotes/origin/landed)" = "$SHA" ] \
+    || fail "$1: the refresh did not bring in origin's branch"
+}
+
+test_github_ssh_remote_is_refreshed_without_ssh() {
+  local url path away failed config n=0
+  for url in git@github.com:acme/web.git ssh://git@github.com/acme/web.git ssh://git@github.com:22/acme/web; do
+    path=${url##*github.com}
+    path=${path#:22}
+    for away in '' away; do
+      n=$((n + 1))
+      transport_case "github-$n" "$url"
+      [ -z "$away" ] || printf 'away\n' > "$T/state/.afk"
+      config=$(cat "$REPO/.git/config" "$T/gitconfig")
+      failed=$(transport_refresh)
+      assert_absent "$T/ssh.log" "$url${away:+ while away}: the refresh ran ssh"
+      assert_equals '' "$failed" "$url: the refresh failed"
+      assert_transport_refreshed "$url"
+      assert_equals "https://github.com/${path#[:/]} gh-login" "$(cat "$T/https.log")" \
+        "$url: not fetched over https with the GitHub CLI login"
+      assert_equals "$config" "$(cat "$REPO/.git/config" "$T/gitconfig")" "$url: the refresh changed a git config"
+    done
+  done
+  pass "a github.com ssh remote is refreshed over https with the GitHub CLI login, never ssh, and no config changes"
+}
+
+test_github_https_remote_rewritten_to_ssh_is_refreshed_without_ssh() {
+  local failed
+  transport_case github-rewritten https://github.com/acme/web.git
+  git config --file "$T/gitconfig" url.git@github.com:.insteadOf https://github.com/
+  failed=$(transport_refresh)
+  assert_absent "$T/ssh.log" "a user rewrite to ssh made the refresh run ssh"
+  assert_equals '' "$failed" "the rewritten remote was not refreshed"
+  assert_transport_refreshed "rewritten to ssh"
+  pass "a github.com https remote the user's config rewrites to ssh is refreshed without ssh"
+}
+
+test_failed_github_https_fetch_never_falls_back_to_ssh() {
+  local reason rc
+  transport_case github-refused git@github.com:acme/web.git
+  : > "$T/https-refused"
+  reason=$(PATH="$T/bin:$PATH" GIT_EXEC_PATH="$T/libexec" FM_DOD_REFRESH_REMOTES=1 \
+    accept_done ship no-mistakes "$WT" "$REPO" "done: PR https://gitlab.example.test/g/r/-/merge_requests/11 checks green")
+  rc=$?
+  expect_code 1 "$rc" "a head was accepted although its GitHub fetch was refused"
+  assert_contains "$reason" "could not refresh remote: origin, so this verdict used the last-known refs" \
+    "the refusal did not name the remote"
+  assert_absent "$T/ssh.log" "a refused https fetch fell back to ssh"
+  pass "a refused GitHub fetch refuses the head, names the remote, and never tries ssh"
+}
+
+test_other_ssh_host_while_away_never_reaches_the_agent() {
+  local record host failed config
+  for record in .afk .afk-contract; do
+    for host in git.example.com jumped.example.com; do
+      transport_case "away$record-$host" "ssh://git@$host/acme/web.git"
+      # shellcheck disable=SC2088 # a literal path in the user's own setting.
+      git -C "$REPO" config core.sshCommand 'ssh -o IdentityAgent=~/agent.sock'
+      : > "$T/state/$record"
+      config=$(cat "$REPO/.git/config" "$T/gitconfig")
+      failed=$(transport_refresh)
+      assert_present "$T/ssh.log" "$host with $record: no ssh ran, so the case proves nothing"
+      assert_absent "$T/agent.log" "$host with $record: the refresh reached the ssh agent"
+      assert_equals origin "$failed" "$host with $record: a refused login was not reported"
+      assert_grep 'BatchMode=yes' "$T/ssh.log" "$host with $record: ssh could prompt"
+      assert_equals "$config" "$(cat "$REPO/.git/config" "$T/gitconfig")" "$host: the refresh changed a git config"
+      : > "$T/key-file"
+      assert_equals '' "$(transport_refresh)" "$host with $record: a login that needs no agent was refused"
+      assert_transport_refreshed "$host with $record"
+      assert_absent "$T/agent.log" "$host with $record: the key-file login reached the ssh agent"
+    done
+  done
+  pass "while away, another ssh host is fetched with no agent, prompt, or jump host, and fails when it needs one"
+}
+
+test_other_ssh_host_is_unchanged_with_nobody_away() {
+  local record failed
+  for record in none quiet; do
+    transport_case "present-$record" ssh://git@git.example.com/acme/web.git
+    git -C "$REPO" config core.sshCommand 'ssh -o User=alice'
+    [ "$record" = none ] || printf 'quiet\n' > "$T/state/.afk"
+    PATH="$T/bin:$PATH" GIT_EXEC_PATH="$T/libexec" git -C "$WT" fetch -q origin main:refs/plain/main \
+      || fail "fixture: a plain fetch failed"
+    failed=$(transport_refresh)
+    assert_equals '' "$failed" "$record: the refresh failed"
+    assert_transport_refreshed "$record"
+    assert_equals 1 "$(sort -u "$T/ssh.log" | wc -l | tr -d ' ')" "$record: the refresh ran ssh differently from a plain fetch"
+    assert_equals 2 "$(wc -l < "$T/agent.log" | tr -d ' ')" "$record: the refresh did not use the ordinary agent"
+  done
+  pass "with nobody away, another ssh host is fetched with the user's own ssh command and agent"
+}
+
+test_https_and_local_remotes_are_unchanged() {
+  local away
+  for away in '' away; do
+    transport_case "https-${away:-present}" https://github.com/acme/web.git
+    [ -z "$away" ] || printf 'away\n' > "$T/state/.afk"
+    assert_equals '' "$(transport_refresh)" "https${away:+ while away}: the refresh failed"
+    assert_transport_refreshed "https${away:+ while away}"
+    assert_equals "https://github.com/acme/web.git decoy-login" "$(cat "$T/https.log")" \
+      "https${away:+ while away}: the user's own credential helper was not used"
+
+    transport_case "local-${away:-present}" placeholder
+    git -C "$REPO" remote set-url origin "$REPO.origin.git"
+    [ -z "$away" ] || printf 'away\n' > "$T/state/.afk"
+    assert_equals '' "$(transport_refresh)" "local path${away:+ while away}: the refresh failed"
+    assert_transport_refreshed "local path${away:+ while away}"
+    assert_absent "$T/ssh.log" "local path: the refresh ran ssh"
+    assert_absent "$T/https.log" "local path: the refresh used https"
+  done
+  pass "https and local-path remotes are refreshed as before, whether or not anyone is away"
 }
 
 test_local_only_branch_beside_gate_mirror_is_accepted() {
@@ -693,6 +840,12 @@ test_passed_refresh_deadline_refuses_with_last_known_refs
 test_failed_refresh_refuses_with_last_known_refs
 test_remote_hanging_before_origin_leaves_origin_its_refresh
 test_hanging_copy_remote_leaves_the_project_clone_its_refresh
+test_github_ssh_remote_is_refreshed_without_ssh
+test_github_https_remote_rewritten_to_ssh_is_refreshed_without_ssh
+test_failed_github_https_fetch_never_falls_back_to_ssh
+test_other_ssh_host_while_away_never_reaches_the_agent
+test_other_ssh_host_is_unchanged_with_nobody_away
+test_https_and_local_remotes_are_unchanged
 test_local_only_branch_beside_gate_mirror_is_accepted
 test_moved_branch_without_named_head_is_refused
 test_free_text_sha_is_not_the_named_head
