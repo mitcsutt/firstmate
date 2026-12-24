@@ -1808,7 +1808,7 @@ test_pr_dismiss_restore_and_send_reach_firstmate_once() {
   assert_equals '200 true 1' "$code $(jq -r .result.reused "$POST_OUT") $(inbox_notes "$home")" "a replayed dismissal reuses the record and firstmate gets one note"
   assert_contains "$(cat "$home"/state/inbox/*.note)" "Captain dismissed $pr1 (" "the note names the PR"
   assert_contains "$(cat "$home"/state/inbox/*.note)" "Not mine to act on (this PR)" "the note gives the reason and the scope"
-  assert_equals '-rw-------' "$(ls -l "$file" | cut -c1-10)" "the dismissals file is private"
+  assert_equals "$file" "$(find "$file" -maxdepth 0 -perm 600)" "the dismissals file is private"
   assert_equals 'not-mine|pr|null' "$(jq -r --arg u "$pr1" '.items[$u] | [.reason, .scope, (.note // "null")] | join("|")' "$file")" "the dismissal is kept under the PR's URL"
   assert_equals '5|2|0|1' "$(pr_counts "$url")" "a dismissed PR leaves every PR count"
   assert_equals 'not-mine|null' "$(curl -sf "${url}api/state" | jq -r '.prs.mine[] | select(.number == 1) | [.dismissed.reason, (.need | tostring)] | join("|")')" "the row carries its dismissal and no need"
@@ -2102,6 +2102,7 @@ test_a_crate_on_the_band_ship_names_its_crew_in_place() {
 # page check catches sizes an element inherits.
 test_the_stylesheet_uses_only_the_type_tokens() {
   local out
+  # shellcheck disable=SC2016
   out=$(node -e '
     const css = require("fs").readFileSync(process.argv[1], "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     // Text that sizes itself against its surroundings, on purpose.
